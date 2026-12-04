@@ -28,7 +28,7 @@ def action_target(frame, action):
     else:
         return None
     label = frame.find(*labels)
-    if label is None:
+    if label is None or not 0.70 <= label.confidence <= 1.0:
         return None
     x, y = label.point
     if not (isfinite(x) and isfinite(y) and 0 <= x < 1920 and 0 <= y < 1080):

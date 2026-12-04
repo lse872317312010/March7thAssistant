@@ -12662,3 +12662,23 @@ def test_touch_game_action_refuses_stale_frame(monkeypatch, world):
         world.war._send_game_action(other, "back")
     world.auto.click_element_with_pos.assert_not_called()
     world.auto.press_key.assert_not_called()
+
+
+def test_touch_menu_uses_real_control_location_for_stability(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = Frame(Image.new("RGB", (1280, 720)), labels(("返回", 100, 100)))
+    frame.__dict__.update(page=Page.MODES)
+    assert world.war._locate_game_action(frame, "back") == ((100, 100),)
+    frame.labels = (Label("返回", (100, 100), 0.60),)
+    assert world.war._locate_game_action(frame, "back") is None
+
+
+def test_touch_experience_purchase_preserves_zero_budget(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = page(Page.BOARD, stage="1-1")
+    drive(monkeypatch, world, frame)
+    finished = board(exp=(4, 4))
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._buy_exp(frame, finished, 4)
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()

@@ -513,6 +513,18 @@ class CurrencyWars:
             before_input()
         return send(*args, **kwargs)
 
+    def _locate_game_action(self, frame, action):
+        """Give _action a real control to compare across fresh touch frames."""
+        profile = get_ui_profile(cfg).name
+        if profile == "pc_1080":
+            return ()
+        if profile != "touch_720":
+            return None
+        from tasks.weekly.currency_wars_touch import action_target
+
+        target = action_target(frame, action)
+        return (target,) if target is not None else None
+
     def _send_game_action(self, frame, action, *, mark_sent=None, before_input=None):
         """Keep desktop shortcuts intact; touch actions require visible, unique controls.
 
@@ -525,12 +537,10 @@ class CurrencyWars:
         if get_ui_profile(cfg).name == "pc_1080":
             return self._dispatch_input(auto.press_key, keys[action], mark_sent=mark_sent,
                                         before_input=before_input)
-        from tasks.weekly.currency_wars_touch import action_target
-
-        target = action_target(frame, action) if frame is self.frame else None
-        if target is None:
+        target = self._locate_game_action(frame, action) if frame is self.frame else None
+        if not target:
             raise CurrencyWarsActionUnready("触屏模式未确认当前动作的可见控件")
-        return self._tap(frame, target, mark_sent=mark_sent, before_click=before_input)
+        return self._tap(frame, target[0], mark_sent=mark_sent, before_click=before_input)
 
     def _tap(self, frame, point, *, enable_auto=False, hold=CLICK_HOLD, before_click=None, mark_sent=None):
         self._check_budget()
@@ -753,10 +763,10 @@ class CurrencyWars:
         # 只有已确认的赛季菜单、积分窗口及旧局结算提示可用返回键。
         if frame.page not in (Page.RANK, Page.MODES, Page.WEEKLY, Page.END_MATCH_CONFIRM):
             raise CurrencyWarsError("未识别可返回的货币战争菜单")
-        def escape(f, *, mark_sent):
+        def escape(f, *target, mark_sent):
             return self._send_game_action(f, "back", mark_sent=mark_sent)
 
-        return self._action(frame, lambda f: (), escape,
+        return self._action(frame, lambda f: self._locate_game_action(f, "back"), escape,
                             lambda f: f.page == expected, "未确认返回货币战争菜单",
                             seconds=10, attempts=3)
 
@@ -2460,7 +2470,9 @@ class CurrencyWars:
         overlays = PREP_OVERLAYS - {frame.page}
         population = board.used, board.capacity
         probe = board.exp is None
-        purchases = 1 if probe or get_ui_profile(cfg).name == "touch_720" else board.purchases_to_level
+        purchases = 1 if probe else board.purchases_to_level
+        if get_ui_profile(cfg).name == "touch_720":
+            purchases = min(purchases, 1)
         if not purchases or price is None or board.gold is None or board.gold < purchases * price:
             raise CurrencyWarsActionUnready("未确认本批经验的预算")
         sent = unread = 0
@@ -2475,7 +2487,7 @@ class CurrencyWars:
             ready = (same_board(f) and f.capacity == population and f.gold == board.gold
                      and f.experience == board.exp and f.experience_cost == price)
             unread = unread + 1 if ready and probe else 0
-            return () if ready and (not probe or unread >= 2) else None
+            return self._locate_game_action(f, "buy_experience") if ready and (not probe or unread >= 2) else None
 
         def mark_purchase():
             nonlocal sent
@@ -2485,7 +2497,7 @@ class CurrencyWars:
             if defer_at_node:
                 self.deferred_operations.add((board.stage, "经验"))
 
-        def send(f, *, mark_sent):
+        def send(f, *target, mark_sent):
             nonlocal notice_cleared
             notice_cleared = not f.experience_gain
             for _ in range(purchases):
