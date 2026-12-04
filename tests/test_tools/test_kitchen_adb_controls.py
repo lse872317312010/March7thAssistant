@@ -50,6 +50,8 @@ def test_release_failure_blocks_further_actions(session):
     send.side_effect = [True, False]
     assert dispatcher.dispatch(lambda: TouchTarget("business", (.5, .5)), hold=.1) is Result.UNCERTAIN
     assert dispatcher.dispatch(lambda: TouchTarget("business", (.5, .5))) is Result.BLOCKED
+    assert dispatcher.recover_release() is Result.BLOCKED
+    assert dispatcher.recover_release() is Result.BLOCKED
     assert send.call_count == 2
 
 

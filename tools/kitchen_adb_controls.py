@@ -34,9 +34,8 @@ def build_adb_dispatcher(input_handler, *, cancelled=lambda: False,
         return input_handler.mouse_drag(*pixel(start), *pixel(end), duration=duration)
 
     # Raw release must not enter a blocking pause checkpoint.
-    # An unacknowledged release remains blocked; the current controller can
-    # clear its pointer flag even if the device never acknowledged release.
-    # In that case abandon this session and reconnect; do not replay input.
+    # The controller and dispatcher both latch an unacknowledged release.
+    # Abandon this session and reconnect; do not replay an uncertain UP.
     options = {}
     if clock is not None:
         options["clock"] = clock

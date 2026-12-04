@@ -97,16 +97,24 @@ def test_dispatch_exception_preserved_and_release_attempted(controls):
     locate.assert_not_called()
 
 
-def test_failed_release_latches_until_explicit_success(controls):
+def test_failed_release_latches_without_retry(controls):
     dispatcher, cb, _ = controls
     cb["up"].return_value = False
     assert dispatcher.dispatch(lambda: BUTTON, hold=.1) is Result.UNCERTAIN
     assert dispatcher.dispatch(lambda: BUTTON) is Result.BLOCKED
     assert dispatcher.recover_release() is Result.BLOCKED
     cb["up"].return_value = True
+    assert dispatcher.recover_release() is Result.BLOCKED
+    assert dispatcher.dispatch(lambda: BUTTON) is Result.BLOCKED
+    cb["up"].assert_called_once()
+    cb["tap"].assert_not_called()
+
+
+def test_release_status_check_never_injects_input(controls):
+    dispatcher, cb, _ = controls
     assert dispatcher.recover_release() is Result.SENT
-    assert dispatcher.dispatch(lambda: BUTTON) is Result.SENT
-    cb["tap"].assert_called_once()
+    for name in ("tap", "down", "up", "drag"):
+        cb[name].assert_not_called()
 
 
 def test_concurrent_hold_owns_pointer_until_release():

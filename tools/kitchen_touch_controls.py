@@ -69,13 +69,16 @@ class SingleFingerDispatcher:
         return not self._blocked
 
     def recover_release(self):
-        """Only retry raw release, never replay an uncertain game operation."""
+        """Report release state without re-sending an unconfirmed UP.
+
+        After a failed release, abandon the session and create a new dispatcher
+        only after the device controller has been closed and prepared again.
+        A local dispatcher cannot establish that a physical pointer is released.
+        """
         if not self._owner.acquire(blocking=False):
             return DispatchResult.BUSY
         try:
-            if not self._blocked or self._release():
-                return DispatchResult.SENT
-            return DispatchResult.BLOCKED
+            return DispatchResult.BLOCKED if self._blocked else DispatchResult.SENT
         finally:
             self._owner.release()
 
