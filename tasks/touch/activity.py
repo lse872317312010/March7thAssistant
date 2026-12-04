@@ -263,14 +263,16 @@ def plan_double_drop(first, second, event, config, *, max_attempts):
     return kind, name, min(quota.remaining, max_attempts)
 
 
-def run_selected_double_drop(event, *, max_attempts):
+def run_selected_double_drop(event, *, max_attempts, reopen_event=None):
     """Experimental adapter for an already-selected mobile event.
 
-    Return None if no authorized plan, otherwise confirmed normal dungeon
-    settlements. This is NOT proof of bonus rewards: the caller must separately
-    confirm event quota changes before reporting activity completion.
+    Return None if no authorized plan or verified event return adapter is
+    supplied; otherwise return the bounded batch and independent quota receipt.
+    The injected navigation callback must return to the exact selected event.
     Never register this adapter until mobile evidence gates are satisfied.
     """
+    if not callable(reopen_event):
+        return None
     import time
 
     from module.automation import auto
@@ -278,6 +280,7 @@ def run_selected_double_drop(event, *, max_attempts):
     from module.config import cfg
     from module.config.platform import get_ui_profile
     from tasks.touch import power
+    from tasks.touch.activity_receipt import execute_quota_batch
     from utils.pause import pause_ctl
 
     if get_ui_profile(cfg).name != "touch_720":
@@ -300,4 +303,9 @@ def run_selected_double_drop(event, *, max_attempts):
         return None
     if plan[0] == power.ORNAMENT:
         return None  # Payment selection is not yet verified on mobile.
-    return power.run_event_instance(*plan)
+    return execute_quota_batch(
+        read_double_drop_quota(first, event), plan,
+        run_instance=power.run_event_instance, reopen_event=reopen_event,
+        read_quota=lambda name: read_double_drop_quota(observe(), name),
+        wait=lambda: time.sleep(0.35),
+    )
