@@ -84,10 +84,22 @@ def test_unstable_entry_rejected(second):
     tap.assert_not_called()
 
 
-def test_uncertain_delivery_checks_receipt_without_resending():
-    result, edge, tap = run([MENU, MENU, JOURNAL, JOURNAL, SELECTED, SELECTED], delivered=False)
-    assert result
-    assert tap.call_count == 2
+@pytest.mark.parametrize("delivered", [False, None, 1, "ok"])
+@pytest.mark.parametrize("initial", [MENU, JOURNAL, MAIN])
+def test_uncertain_delivery_stops_without_poll_or_followup(delivered, initial):
+    # A later target frame must not turn a rejected input into navigation success.
+    observe = Mock(side_effect=[initial, initial, SELECTED, SELECTED])
+    edge = Mock(return_value=delivered)
+    tap = Mock(return_value=delivered)
+    assert reopen_event(EVENT, observe=observe, switch_edge=edge, tap=tap,
+                        wait=lambda: None, attempts=2) is False
+    assert observe.call_count == 2
+    if initial is MAIN:
+        edge.assert_called_once_with("main", "menu")
+        tap.assert_not_called()
+    else:
+        edge.assert_not_called()
+        tap.assert_called_once_with(ENTRY[1:] if initial is MENU else SIDE[1:])
 
 
 def test_no_journal_receipt_no_repeat():

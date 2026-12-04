@@ -27,6 +27,8 @@ def reopen_event(event, *, observe, switch_edge, tap, wait, attempts=12):
 
     Return True only when two consecutive frames show the exact selected event.
     Unknown pages and overlays are not recovered; no reward is claimed here.
+    A rejected dispatch (including auto-wake) stops this invocation even if
+    a later frame might happen to show the intended page.
     """
     if event not in EVENT_NAMES:
         raise ValueError("Unknown event")
@@ -62,7 +64,8 @@ def reopen_event(event, *, observe, switch_edge, tap, wait, attempts=12):
             second = current.activity.unique(_ENTRY)
             if not _stable_target(first, second):
                 return False
-            tap(second)
+            if tap(second) is not True:
+                return False
             current = poll(lambda f: f.activity.journal)
             if current is None:
                 return False
@@ -79,7 +82,8 @@ def reopen_event(event, *, observe, switch_edge, tap, wait, attempts=12):
             break
         if current.screen != origin:
             return False
-        switch_edge(origin, target)
+        if switch_edge(origin, target) is not True:
+            return False
         current = poll(lambda f: f.screen == target or f.activity.journal)
         if current is None:
             return False
@@ -96,7 +100,8 @@ def reopen_event(event, *, observe, switch_edge, tap, wait, attempts=12):
             second = current.activity.unique((event,), region="side")
             if not _stable_target(first, second):
                 return False
-            tap(second)
+            if tap(second) is not True:
+                return False
             current = poll(lambda f: selected_event(f.activity, event))
             if current is None:
                 return False
