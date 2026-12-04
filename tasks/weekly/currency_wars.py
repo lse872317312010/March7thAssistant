@@ -513,6 +513,25 @@ class CurrencyWars:
             before_input()
         return send(*args, **kwargs)
 
+    def _send_game_action(self, frame, action, *, mark_sent=None, before_input=None):
+        """Keep desktop shortcuts intact; touch actions require visible, unique controls.
+
+        The production touch start guard is retained until mobile screenshots,
+        templates and receipts have passed the device acceptance gates.
+        """
+        keys = {"back": "esc", "interact": "f", "buy_experience": "f"}
+        if action not in keys:
+            raise ValueError(action)
+        if get_ui_profile(cfg).name == "pc_1080":
+            return self._dispatch_input(auto.press_key, keys[action], mark_sent=mark_sent,
+                                        before_input=before_input)
+        from tasks.weekly.currency_wars_touch import action_target
+
+        target = action_target(frame, action) if frame is self.frame else None
+        if target is None:
+            raise CurrencyWarsActionUnready("触屏模式未确认当前动作的可见控件")
+        return self._tap(frame, target, mark_sent=mark_sent, before_click=before_input)
+
     def _tap(self, frame, point, *, enable_auto=False, hold=CLICK_HOLD, before_click=None, mark_sent=None):
         self._check_budget()
         if point is None or frame is not self.frame:
@@ -540,7 +559,7 @@ class CurrencyWars:
 
         def drag():
             delivered = auto.drag_mouse(src, dst, duration=0.5, end_pause=0.10, take_screenshot=False)
-            if delivered is not False:
+            if delivered is not False and get_ui_profile(cfg).name == "pc_1080":
                 # 指针停在卡片上会让卡面抬起，移开后再读棋盘。
                 auto.park_mouse(rest)
             return delivered
@@ -553,6 +572,8 @@ class CurrencyWars:
         用户光标；光标原本落在游戏画面范围内时（即使游戏被其他窗口盖住）留在左上角，否则商店卡、棋盘卡会一直按
         用户光标的位置悬停。"""
         self.pointer_parked_stage = stage
+        if get_ui_profile(cfg).name != "pc_1080":
+            return
         rest = POINTER_REST[0] / 1920, POINTER_REST[1] / 1080
         try:
             with self._recovery_input_wait():
@@ -732,8 +753,8 @@ class CurrencyWars:
         # 只有已确认的赛季菜单、积分窗口及旧局结算提示可用返回键。
         if frame.page not in (Page.RANK, Page.MODES, Page.WEEKLY, Page.END_MATCH_CONFIRM):
             raise CurrencyWarsError("未识别可返回的货币战争菜单")
-        def escape(_, *, mark_sent):
-            return self._dispatch_input(auto.press_key, "esc", mark_sent=mark_sent)
+        def escape(f, *, mark_sent):
+            return self._send_game_action(f, "back", mark_sent=mark_sent)
 
         return self._action(frame, lambda f: (), escape,
                             lambda f: f.page == expected, "未确认返回货币战争菜单",
@@ -763,6 +784,8 @@ class CurrencyWars:
 
             attempt = MAX_ENTRY_ESCAPES - remaining + 1
             log.warning(f"货币战争入口超时，按 ESC 尝试关闭弹窗（{attempt}/{MAX_ENTRY_ESCAPES}）")
+            if get_ui_profile(cfg).name != "pc_1080":
+                return False  # Unknown mobile page: never send blind back input.
             auto.press_key("esc")
             frame = self._wait(entry_settled, 6)
             if frame is None:
@@ -807,8 +830,8 @@ class CurrencyWars:
         if self.lineup and self.lineup.a820 and self._at_world_entry(frame):
             log.info("已确认朝露公馆的货币战争交互入口，直接进入")
 
-            def interact(_, *, mark_sent):
-                return self._dispatch_input(auto.press_key, "f", mark_sent=mark_sent)
+            def interact(f, *, mark_sent):
+                return self._send_game_action(f, "interact", mark_sent=mark_sent)
 
             return self._action(frame, lambda f: () if self._at_world_entry(f) else None, interact,
                                 lambda f: f.page == Page.HOME, "未确认从朝露公馆进入货币战争",
@@ -983,9 +1006,9 @@ class CurrencyWars:
         remaining = CAPTURE_SECONDS if self.deadline is None else self.deadline - time.monotonic()
         return input_wait_limit(min(CAPTURE_SECONDS, remaining), deadline=self.deadline)
 
-    def _send_recovery_escape(self, _, *, mark_sent=None):
+    def _send_recovery_escape(self, frame, *, mark_sent=None):
         with self._recovery_input_wait():
-            return self._dispatch_input(auto.press_key, "esc", mark_sent=mark_sent)
+            return self._send_game_action(frame, "back", mark_sent=mark_sent)
 
     def _settle_saved_match(self, frame, *, current_match=False):
         log.info("结束未完成的货币战争对局并核对结算")
@@ -2154,7 +2177,7 @@ class CurrencyWars:
 
         def close(f, *target, mark_sent):
             if not target:
-                return self._dispatch_input(auto.press_key, "esc", mark_sent=mark_sent)
+                return self._send_game_action(f, "back", mark_sent=mark_sent)
 
             def remember_click():
                 nonlocal closes
@@ -2437,7 +2460,7 @@ class CurrencyWars:
         overlays = PREP_OVERLAYS - {frame.page}
         population = board.used, board.capacity
         probe = board.exp is None
-        purchases = 1 if probe else board.purchases_to_level
+        purchases = 1 if probe or get_ui_profile(cfg).name == "touch_720" else board.purchases_to_level
         if not purchases or price is None or board.gold is None or board.gold < purchases * price:
             raise CurrencyWarsActionUnready("未确认本批经验的预算")
         sent = unread = 0
@@ -2466,7 +2489,7 @@ class CurrencyWars:
             nonlocal notice_cleared
             notice_cleared = not f.experience_gain
             for _ in range(purchases):
-                if self._dispatch_input(auto.press_key, "f", mark_sent=mark_sent, before_input=mark_purchase) is False:
+                if self._send_game_action(f, "buy_experience", mark_sent=mark_sent, before_input=mark_purchase) is False:
                     return False
             return True
 
@@ -7351,6 +7374,8 @@ class CurrencyWars:
             log.warning(f"货币战争通知发送失败：{exc}")
 
     def process_ornament(self):
+        if get_ui_profile(cfg).name != "pc_1080":
+            raise CurrencyWarsActionUnready("触屏饰品快速提取尚未验证")
         instance_name = cfg.instance_names["饰品提取"]
         # 使用培养目标的副本配置（如果启用）
         try:

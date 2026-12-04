@@ -1,8 +1,7 @@
-"""Read-only activity journal discovery for the Android touch profile.
+"""Android activity discovery and experimental visible sign-in flow.
 
-No click, navigation or reward claim is permitted by this module. Mobile
-layout and reward receipts must be verified on-device before adding actions.
-The supported titles mirror the desktop ActivityManager plus the kitchen event.
+The flow is deliberately not registered in the Android task entry until
+mobile journal navigation, layout and reward receipts have been verified.
 """
 from dataclasses import dataclass
 from unicodedata import normalize
@@ -61,3 +60,135 @@ def scan_current_activity_page():
         return ActivityScan(False)
     auto.perform_ocr(raise_on_error=True)
     return scan_activity_labels(auto.ocr_result)
+
+
+@dataclass(frozen=True)
+class ActivityLabel:
+    text: str
+    point: tuple[float, float]
+
+
+@dataclass(frozen=True)
+class ActivityFrame:
+    labels: tuple[ActivityLabel, ...]
+
+    @classmethod
+    def from_ocr(cls, image_size, rows):
+        if image_size != (1280, 720):
+            return cls(())
+        width, height = image_size
+        labels = []
+        for box, (text, confidence) in rows or ():
+            if not isinstance(text, str) or confidence < 0.70 or box is None or not len(box):
+                continue
+            x = sum(p[0] for p in box) / len(box) / width
+            y = sum(p[1] for p in box) / len(box) / height
+            if 0 <= x < 1 and 0 <= y < 1:
+                labels.append(ActivityLabel(_normalized(text), (x, y)))
+        return cls(tuple(labels))
+
+    @property
+    def journal(self):
+        return JOURNAL_MARKERS.issubset(label.text for label in self.labels)
+
+    def unique(self, names, *, region="all"):
+        # Candidate side/detail split; validate against real touch journal frames.
+        candidates = [
+            label for label in self.labels if label.text in names
+            and (region == "all" or (label.point[0] < 0.40 if region == "side" else label.point[0] >= 0.40))
+        ]
+        return candidates[0].point if len(candidates) == 1 else None
+
+    @property
+    def reward_receipt(self):
+        return (self.unique(("获得物品", "获得奖励")) is not None
+                and self.unique(("点击空白处关闭", "点击空白处继续")) is not None)
+
+
+def _stable_target(first, second):
+    return first is not None and second is not None and max(abs(a - b) for a, b in zip(first, second)) <= 0.015
+
+
+def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
+    """Select and claim a visible sign-in once, with fresh-frame checks.
+
+    Returns a diagnostic status; only "claimed" is evidence of a receipt.
+    No repeated claim after a missing receipt. No generic "confirm" buttons.
+    The user must already be in the activity journal.
+    """
+    if event not in CHECK_IN_EVENTS:
+        raise ValueError("Only sign-in activities are supported")
+    if type(attempts) is not int or not 1 <= attempts <= 60:
+        raise ValueError("Invalid observation limit")
+
+    def selected(frame):
+        return frame.journal and frame.unique((event,), region="detail") is not None
+
+    def select_target(frame):
+        return frame.unique((event,), region="side") if frame.journal and not frame.reward_receipt else None
+
+    def claim_target(frame):
+        if not selected(frame) or frame.reward_receipt:
+            return None
+        return frame.unique(("领取", "领取奖励"), region="detail")
+
+    frame = observe()
+    if not frame.journal or frame.reward_receipt:
+        return "journal_unconfirmed"
+    if not selected(frame):
+        first = select_target(frame)
+        wait()
+        frame = observe()
+        second = select_target(frame)
+        if not _stable_target(first, second):
+            return "event_unconfirmed"
+        if tap(second) is False:
+            return "selection_unconfirmed"
+        for _ in range(attempts):
+            wait()
+            frame = observe()
+            if selected(frame):
+                break
+        else:
+            return "selection_unconfirmed"
+    first = claim_target(frame)
+    wait()
+    frame = observe()
+    second = claim_target(frame)
+    if not _stable_target(first, second):
+        return "claim_unconfirmed"
+    # Only one claim is dispatched. An uncertain delivery is checked, not retried.
+    tap(second)
+    for _ in range(attempts):
+        wait()
+        frame = observe()
+        if frame.reward_receipt:
+            return "claimed"
+    return "receipt_unconfirmed"
+
+
+def run_visible_check_in(event):
+    """Device adapter for an already-open journal; not a released task entry."""
+    import time
+
+    from module.automation import auto
+    from module.automation.automation import screenshot_retry_timeout
+    from module.config import cfg
+    from module.config.platform import get_ui_profile
+    from utils.pause import pause_ctl
+
+    if get_ui_profile(cfg).name != "touch_720":
+        raise ValueError("Activity action requires touch_720")
+
+    def observe():
+        pause_ctl.checkpoint()
+        with screenshot_retry_timeout(3):
+            image, _, _ = auto.take_screenshot()
+            auto.perform_ocr(raise_on_error=True)
+        return ActivityFrame.from_ocr(image.size, auto.ocr_result)
+
+    def tap(point):
+        pause_ctl.checkpoint()
+        return auto.click_element((*point, 0, 0), "crop", take_screenshot=False, need_ocr=False)
+
+    return claim_visible_check_in(event, observe=observe, tap=tap, wait=lambda: time.sleep(0.35))

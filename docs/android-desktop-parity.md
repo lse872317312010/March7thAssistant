@@ -35,3 +35,10 @@ Run `uv run pytest tests/test_tasks/test_touch_activity.py tests/test_tasks/test
 Build the existing Android Gradle pipeline, then test on Android with Shizuku and native Star Rail. Do not mark a feature supported based only on imports, synthetic frames or a successful build.
 
 Current PR intentionally does not expose unfinished tasks in the Android UI or change the desktop feature set. Actual gameplay requires mobile observations, screenshots, and device tests.
+
+## Increment 2: observed actions and sign-in
+
+- Package the full S2 engine and weekly reward module for isolated imports. This does not package or validate the PC-only template set for mobile.
+- Introduce task-level semantic back/interact/experience actions. PC behavior remains unchanged; touch uses a unique observed label, rejects unsafe page contexts, never parks a pointer and purchases experience one operation per receipt. World interaction and unknown recovery still fail closed. The public PC-only start guard remains.
+- Add an experimental sign-in flow for an already-open journal: stable selection, stable claim target, one dispatch, receipt confirmation. The side/detail split and receipt markers are provisional and require device screenshots. Do not register this flow as a production task until verified.
+- Add focused unit tests, shared-controller regression cases and isolated APK imports. CI and real-device execution remain separate release gates.

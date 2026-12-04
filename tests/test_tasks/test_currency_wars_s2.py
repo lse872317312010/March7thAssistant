@@ -12625,3 +12625,40 @@ def test_default_swap_history_preserves_new_deployments(monkeypatch, world, chan
                      "新角色" if change == "new_card" else "云璃")
     assert state.frame.cards[outgoing] == expected_name
     assert not state.clicks and not state.keys
+
+
+
+def test_touch_drag_does_not_park_pointer(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = page(Page.BOARD, stage="1-1")
+    drive(monkeypatch, world, frame)
+    world.auto.drag_mouse.return_value = True
+    assert world.war._drag(frame, (735, 910), (735, 405))
+    world.war._park_pointer("1-1")
+    world.auto.park_mouse.assert_not_called()
+    assert world.war.pointer_parked_stage == "1-1"
+
+
+def test_touch_game_action_never_uses_pc_key(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = Frame(Image.new("RGB", (1280, 720)), labels(("返回", 100, 100)))
+    frame.__dict__.update(page=Page.MODES)
+    drive(monkeypatch, world, frame)
+    assert world.war._send_game_action(frame, "back")
+    world.auto.click_element_with_pos.assert_called_once()
+    world.auto.press_key.assert_not_called()
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._send_game_action(frame, "interact")
+
+
+def test_touch_game_action_refuses_stale_frame(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = Frame(Image.new("RGB", (1280, 720)), labels(("返回", 100, 100)))
+    frame.__dict__.update(page=Page.MODES)
+    drive(monkeypatch, world, frame)
+    other = Frame(frame.image, frame.labels)
+    other.__dict__.update(page=Page.MODES)
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._send_game_action(other, "back")
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()

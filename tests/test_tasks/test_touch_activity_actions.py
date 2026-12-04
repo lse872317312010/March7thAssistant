@@ -1,0 +1,79 @@
+from unittest.mock import Mock
+
+import pytest
+
+from tasks.touch.activity import ActivityFrame, ActivityLabel, claim_visible_check_in
+
+
+def frame(*entries):
+    return ActivityFrame(tuple(ActivityLabel(text, (x, y)) for text, x, y in entries))
+
+
+JOURNAL = (("旅情事记", .1, .05), ("活动札记", .2, .1))
+EVENT = ("巡星之礼", .2, .3)
+DETAIL = ("巡星之礼", .6, .3)
+CLAIM = ("领取", .8, .6)
+LIST = frame(*JOURNAL, EVENT)
+READY = frame(*JOURNAL, EVENT, DETAIL, CLAIM)
+RECEIPT = frame(("获得物品", .5, .2), ("点击空白处关闭", .5, .8))
+
+
+def run(frames, *, attempts=2, tap=None):
+    if tap is None:
+        tap = Mock(return_value=True)
+    result = claim_visible_check_in("巡星之礼", observe=Mock(side_effect=frames),
+                                   tap=tap, wait=lambda: None, attempts=attempts)
+    return result, tap
+
+
+def test_select_confirm_and_claim_once():
+    result, tap = run([LIST, LIST, READY, READY, RECEIPT])
+    assert result == "claimed"
+    assert [call.args[0] for call in tap.call_args_list] == [EVENT[1:], CLAIM[1:]]
+
+
+def test_already_selected_without_duplicate_selection():
+    result, tap = run([READY, READY, RECEIPT])
+    assert result == "claimed"
+    tap.assert_called_once_with(CLAIM[1:])
+
+
+def test_wrong_or_ambiguous_screen_is_not_clicked():
+    result, tap = run([frame(EVENT)])
+    assert result == "journal_unconfirmed"
+    tap.assert_not_called()
+    ambiguous = frame(*JOURNAL, EVENT, DETAIL, CLAIM, ("领取奖励", .9, .7))
+    result, tap = run([ambiguous, ambiguous])
+    assert result == "claim_unconfirmed"
+    tap.assert_not_called()
+
+
+def test_page_changes_before_claim():
+    result, tap = run([READY, LIST])
+    assert result == "claim_unconfirmed"
+    tap.assert_not_called()
+
+
+def test_missing_receipt_never_retries_claim():
+    result, tap = run([READY, READY, READY, READY])
+    assert result == "receipt_unconfirmed"
+    tap.assert_called_once()
+
+
+def test_uncertain_dispatch_still_checks_receipt():
+    result, tap = run([READY, READY, RECEIPT], tap=Mock(return_value=False))
+    assert result == "claimed"
+    tap.assert_called_once()
+
+
+def test_only_whitelisted_sign_in_tasks():
+    with pytest.raises(ValueError):
+        claim_visible_check_in("欢闹厨房", observe=Mock(), tap=Mock(), wait=Mock())
+
+
+def test_ocr_points_are_normalized_and_invalid_frames_rejected():
+    box = [(100, 100), (156, 100), (156, 116), (100, 116)]
+    rows = [(box, ("巡 星 之 礼", .95))]
+    parsed = ActivityFrame.from_ocr((1280, 720), rows)
+    assert parsed.labels == (ActivityLabel("巡星之礼", (128 / 1280, 108 / 720)),)
+    assert ActivityFrame.from_ocr((1920, 1080), rows).labels == ()

@@ -111,8 +111,10 @@ class Bridge:
         assert strategy.LINEUPS[strategy.A820_ANAXA].a820
         assert equipment.A820_RECIPES[frozenset((equipment.RED_DIAMOND, "生命之花"))] == equipment.DREAM_EMBLEM
         assert not scan_activity_labels(()).confirmed
-        assert "tasks.weekly.currency_wars" not in sys.modules
-        assert "tasks.weekly.currency_wars_ui" not in sys.modules
+        from tasks.weekly.currency_wars import CurrencyWars
+        from tasks.weekly.currency_wars_touch import action_target
+        assert callable(CurrencyWars.start)
+        assert action_target(None, "back") is None
         from module.accounts.errors import AccountError
         account_error = AccountError("account_mismatch", "测试账号不符")
         class WrongAccountConfig:
