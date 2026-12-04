@@ -71,3 +71,8 @@ The experimental double-drop adapter now requires an explicit verified return-to
 ## Increment 7: candidate journal navigation
 
 Added an isolated reopen-event adapter reusing existing touch screen graph edges from calyx/cavern/guide/main to menu. Only a unique stable OCR entry label can open the journal; event selection requires a unique stable sidebar label and two successive exact detail confirmations. Unknown screens, reward overlays, missing controls and timeouts fail closed, with no repeated dispatch. No additional screen graph entries or PC templates were introduced. The adapter is an explicit candidate callback for the quota coordinator, not a production default; verify real mobile entry and event layout before connecting it to spending operations. The synthetic navigation tests are not a substitute for device evidence.
+
+
+## Increment 8: single-event controller
+
+Added an explicit-adapter activity controller for one selected event at a time. It checks existing global and per-event enable flags before navigation, requires literal confirmed navigation, forwards an explicit cap and the same return adapter to the bounded bonus-drop flow, and preserves the independent quota result without retrying. Ornament payment and kitchen remain unsupported. Sign-in, navigation and quota parsing now share exact selected-event confirmation, including conflicting detail title rejection; invalid sign-in captures are rejected before OCR. No production task entry, automatic popup dismissal, event enumeration or live spending default was added. Device validation of adapters and the full APK/CI gates remain outstanding.

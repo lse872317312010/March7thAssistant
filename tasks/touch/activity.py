@@ -110,6 +110,14 @@ def _stable_target(first, second):
     return first is not None and second is not None and max(abs(a - b) for a, b in zip(first, second)) <= 0.015
 
 
+def selected_event(frame, event):
+    """The exact detail title must be unique and no other known event visible there."""
+    return (event in EVENT_NAMES and frame.journal and not frame.reward_receipt
+            and frame.unique((event,), region="detail") is not None
+            and not any(label.point[0] >= 0.40 and label.text in EVENT_NAMES
+                        and label.text != event for label in frame.labels))
+
+
 def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
     """Select and claim a visible sign-in once, with fresh-frame checks.
 
@@ -123,7 +131,7 @@ def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
         raise ValueError("Invalid observation limit")
 
     def selected(frame):
-        return frame.journal and frame.unique((event,), region="detail") is not None
+        return selected_event(frame, event)
 
     def select_target(frame):
         return frame.unique((event,), region="side") if frame.journal and not frame.reward_receipt else None
@@ -185,6 +193,8 @@ def run_visible_check_in(event):
         pause_ctl.checkpoint()
         with screenshot_retry_timeout(3):
             image, _, _ = auto.take_screenshot()
+            if image is None or image.size != (1280, 720):
+                return ActivityFrame(())
             auto.perform_ocr(raise_on_error=True)
         return ActivityFrame.from_ocr(image.size, auto.ocr_result)
 
@@ -208,12 +218,7 @@ def read_double_drop_quota(frame, event):
     Require the counter label and ratio in the same OCR line. Split or
     ambiguous counters stay unknown until mobile capture evidence is available.
     """
-    if event not in DOUBLE_REWARD_EVENTS or not frame.journal or frame.reward_receipt:
-        return None
-    if frame.unique((event,), region="detail") is None:
-        return None
-    if any(label.point[0] >= 0.40 and label.text in EVENT_NAMES and label.text != event
-           for label in frame.labels):
+    if event not in DOUBLE_REWARD_EVENTS or not selected_event(frame, event):
         return None
     matches = []
     for label in frame.labels:

@@ -5,7 +5,7 @@ journal entry label and detail layout are candidates pending device evidence.
 """
 from dataclasses import dataclass
 
-from tasks.touch.activity import ActivityFrame, EVENT_NAMES, _stable_target
+from tasks.touch.activity import ActivityFrame, EVENT_NAMES, _stable_target, selected_event
 
 
 # Only navigation edges already present in touch_720/screens.json.
@@ -20,13 +20,6 @@ _ENTRY = ("旅情事记",)
 class NavigationFrame:
     screen: str | None
     activity: ActivityFrame
-
-
-def _selected(frame, event):
-    return (frame.journal and not frame.reward_receipt
-            and frame.unique((event,), region="detail") is not None
-            and not any(label.point[0] >= 0.40 and label.text in EVENT_NAMES
-                        and label.text != event for label in frame.labels))
 
 
 def reopen_event(event, *, observe, switch_edge, tap, wait, attempts=12):
@@ -93,22 +86,22 @@ def reopen_event(event, *, observe, switch_edge, tap, wait, attempts=12):
 
     if current.activity.reward_receipt:
         return False
-    if not _selected(current.activity, event):
+    if not selected_event(current.activity, event):
         first = current.activity.unique((event,), region="side")
         wait()
         current = observe()
         if not current.activity.journal or current.activity.reward_receipt:
             return False
-        if not _selected(current.activity, event):
+        if not selected_event(current.activity, event):
             second = current.activity.unique((event,), region="side")
             if not _stable_target(first, second):
                 return False
             tap(second)
-            current = poll(lambda f: _selected(f.activity, event))
+            current = poll(lambda f: selected_event(f.activity, event))
             if current is None:
                 return False
     wait()
-    return _selected(observe().activity, event)
+    return selected_event(observe().activity, event)
 
 
 def reopen_visible_event(event):

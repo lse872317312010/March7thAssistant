@@ -77,3 +77,10 @@ def test_ocr_points_are_normalized_and_invalid_frames_rejected():
     parsed = ActivityFrame.from_ocr((1280, 720), rows)
     assert parsed.labels == (ActivityLabel("巡星之礼", (128 / 1280, 108 / 720)),)
     assert ActivityFrame.from_ocr((1920, 1080), rows).labels == ()
+
+
+def test_conflicting_detail_before_claim_never_dispatches():
+    conflict = frame(*JOURNAL, EVENT, DETAIL, CLAIM, ("异器盈界", .7, .2))
+    result, tap = run([READY, conflict])
+    assert result == "claim_unconfirmed"
+    tap.assert_not_called()
