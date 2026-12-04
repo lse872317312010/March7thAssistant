@@ -135,6 +135,18 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      # Test the embedded source, not a reconstruction from the checkout.
+      # Keep the debug artifact available for diagnosis even if this check fails.
+      - name: Verify packaged Python cold start
+        if: ${{ !inputs.version-code }}
+        env:
+          M7A_ANDROID_PROJECT_ZIP: ${{ runner.temp }}/embedded-project.zip
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          unzip -p Android/app/build/universal/outputs/apk/debug/app-debug.apk assets/project.zip > "$M7A_ANDROID_PROJECT_ZIP"
+          cmp "$M7A_ANDROID_PROJECT_ZIP" Android/app/build/universal/generated/project-assets/project.zip
+          uv run --locked --group dev --python 3.14.8 python -m pytest tests/test_tasks/test_android_package.py
+
       - name: Sign and verify release APK
         if: inputs.version-code
         env:
