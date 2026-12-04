@@ -3,11 +3,12 @@ name: Android CI
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, feature/android-desktop-parity]
     paths: &android_paths
       - 'Android/**'
       - 'module/**'
       - 'tasks/**'
+      - 'tests/test_tasks/test_android_package.py'
       - 'utils/**'
       - 'assets/config/**'
       - 'assets/images/share/**'
