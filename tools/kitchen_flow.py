@@ -17,6 +17,7 @@ from PIL import Image
 
 from utils.autoplot_config import Crop, Img, Threshold
 from utils.image_utils import ImageUtils
+from tools.kitchen_controls import CookingAction, production_action, send_desktop_action
 from tools.kitchen_home_guide import HOME_GUIDE_POINTS, identify_home_guide
 from tools.kitchen_intro import identify_intro_step, run_intro_step
 from tools.kitchen import (
@@ -300,7 +301,7 @@ def _finish_tofu_intro(snapshot, directory: Path) -> None:
     hwnd = snapshot[0]
 
     def read_after(key, condition, error):
-        if _send_input("press_key", key, wait_time=.085) is False:
+        if send_desktop_action(_send_input, production_action(key), duration=.085) is False:
             raise _PageActionUnconfirmed(f"新菜谱教学的 {key} 按键未发送")
         deadline = time.monotonic() + 2
         confirmed = False
@@ -323,7 +324,7 @@ def _finish_tofu_intro(snapshot, directory: Path) -> None:
             "e", lambda image: _tofu_plate_state(image)[1] == index, f"未确认第 {index} 块油豆腐落盘",
         )
         _save_sample(snapshot[1][0], directory / f"recipe-tofu-{index}.jpg")
-    if _send_input("press_key", "space", wait_time=.085) is False:
+    if send_desktop_action(_send_input, CookingAction.FINISH_PLATE, duration=.085) is False:
         raise _PageActionUnconfirmed("豆豆豆教学未能添加白巧片")
     time.sleep(.35)
     snapshot = capture_game()
