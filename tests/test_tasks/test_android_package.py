@@ -104,6 +104,15 @@ class Bridge:
         # 培养目标读完后会走真实通知入口，关闭推送也不能依赖 APK 外的模块。
         from tasks.base.base import Base
         Base.send_notification_with_screenshot("培养目标已读取", screenshot=Image.new("RGB", (1280, 720)))
+        # The Android build must import the very same S2 decision modules as Windows.
+        from tasks.weekly import currency_wars_strategy as strategy, currency_wars_equipment as equipment
+        from tasks.touch.activity import scan_activity_labels
+        assert strategy.resolve_strategy(strategy.A820_ANAXA) == strategy.A820_ANAXA
+        assert strategy.LINEUPS[strategy.A820_ANAXA].a820
+        assert equipment.A820_RECIPES[frozenset((equipment.RED_DIAMOND, "生命之花"))] == equipment.DREAM_EMBLEM
+        assert not scan_activity_labels(()).confirmed
+        assert "tasks.weekly.currency_wars" not in sys.modules
+        assert "tasks.weekly.currency_wars_ui" not in sys.modules
         from module.accounts.errors import AccountError
         account_error = AccountError("account_mismatch", "测试账号不符")
         class WrongAccountConfig:

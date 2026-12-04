@@ -141,6 +141,8 @@ def stage = tasks.register('stageProjectAssets', Zip) {
         include 'tasks/power/instance.py', 'tasks/power/character.py', 'tasks/power/relicset.py'
         include 'tasks/power/battle.py', 'tasks/power/policy.py', 'tasks/power/readout.py', 'tasks/power/supplement.py', 'tasks/power/team.py'
         include 'tasks/reward/menu_alert.py', 'tasks/reward/receipt.py', 'tasks/reward/sms.py'
+        // Share the desktop S2 decision engine, not its PC-only UI or input controller.
+        include 'tasks/weekly/__init__.py', 'tasks/weekly/currency_wars_strategy.py', 'tasks/weekly/currency_wars_equipment.py'
         include 'assets/config/config.example.yaml', 'assets/config/version.txt'
         include 'assets/config/ocr_replacements.json', 'assets/config/task_mappings.json'
         include 'assets/config/instance_drops.json', 'assets/config/redemption_codes.json'
