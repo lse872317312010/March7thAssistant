@@ -1409,6 +1409,8 @@ class CurrencyWars:
         return frame.card_stars(slot)
 
     def _board_layout(self, frame, *, bench_only=False):
+        if get_ui_profile(cfg).name != "pc_1080":
+            raise CurrencyWarsActionUnready("触屏棋盘卡位及部署人数尚未验证")
         if not frame.capacity:
             raise CurrencyWarsReadTimeout("备战页未能确认部署人数")
         board_page = frame.page
@@ -6465,6 +6467,8 @@ class CurrencyWars:
         return self._click_to(frame, same_button, progressed, "幕后茶歇对话未推进", seconds=12, attempts=2)
 
     def _record_a820_grade(self, frame):
+        if get_ui_profile(cfg).name != "pc_1080":
+            return  # Unverified mobile result layout is not a receipt.
         grade = frame.match_grade
         if not grade or grade == self.a820_match_grade:
             return
@@ -6476,6 +6480,8 @@ class CurrencyWars:
             log.warning("A820 游戏结算评分：冲突，留待核对")
 
     def _record_match_result(self, frame):
+        if get_ui_profile(cfg).name != "pc_1080":
+            return  # Do not persist a desktop-derived mobile match receipt.
         if frame.page != Page.MATCH_RESULT:
             return
         win = frame.has(*ui.MATCH_WINS, area=ui.RESULT_TITLE) or (
@@ -6497,6 +6503,8 @@ class CurrencyWars:
             self._on_match_result(frame)
 
     def _result_page(self, frame, *, ending_saved_match=False):
+        if get_ui_profile(cfg).name != "pc_1080":
+            raise CurrencyWarsActionUnready("触屏对局结算及转场控件尚未验证")
         page = frame.page
         button_area = (520, 735, 1900, 1055) if page == Page.MATCH_RESULT else ui.RESULT_BUTTON
         later = {Page.MATCH_RESULT, Page.HOME, Page.MODES} if ending_saved_match else PLAY_PAGES | {Page.HOME}

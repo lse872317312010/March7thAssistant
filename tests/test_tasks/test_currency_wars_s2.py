@@ -12749,3 +12749,56 @@ def test_desktop_reward_check_keeps_existing_success_path(monkeypatch, world):
     assert world.war._check_weekly_reward(frame) == (frame, (100, 100), True)
     assert world.war.weekly_reward_pending is False
     world.war.get_reward.assert_called_once_with(frame)
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("bench_only", (False, True))
+def test_unverified_board_profile_never_reads_desktop_slots(monkeypatch, world, profile, bench_only):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = Mock()
+    frame.capacity = (1, 3)
+    frame.page = Page.BOARD
+    frame.slots.return_value = (slot("front", 0, CORE),)
+    frame.bench_slots.return_value = (slot("bench", 0, CORE),)
+    frame.field_count_matches.return_value = True
+    monkeypatch.setattr(world.war, "_expect", Mock())
+    with pytest.raises(task.CurrencyWarsActionUnready, match="触屏棋盘"):
+        world.war._board_layout(frame, bench_only=bench_only)
+    assert not frame.mock_calls
+    world.war._expect.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+def test_unverified_match_profile_never_records_desktop_receipt(monkeypatch, world, profile):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = Mock()
+    frame.page = Page.MATCH_RESULT
+    frame.has.side_effect = [True, False]
+    frame.match_grade = "S"
+    world.war.result = None
+    world.war.screenshot = None
+    world.war.a820_match_grade = None
+    monkeypatch.setattr(world.war, "_on_match_result", Mock())
+    world.war._record_match_result(frame)
+    world.war._record_a820_grade(frame)
+    assert world.war.result is None and world.war.screenshot is None
+    assert world.war.a820_match_grade is None
+    assert not frame.mock_calls
+    world.war._on_match_result.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("result_page", (Page.NODE_RESULT, Page.MATCH_RESULT))
+@pytest.mark.parametrize("ending_saved_match", (False, True))
+def test_unverified_result_profile_refuses_desktop_navigation(monkeypatch, world, profile, result_page, ending_saved_match):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = Mock()
+    frame.page = result_page
+    monkeypatch.setattr(world.war, "_click_to", Mock())
+    monkeypatch.setattr(world.war, "_wait", Mock())
+    with pytest.raises(task.CurrencyWarsActionUnready, match="触屏对局结算"):
+        world.war._result_page(frame, ending_saved_match=ending_saved_match)
+    assert not frame.mock_calls
+    world.war._click_to.assert_not_called()
+    world.war._wait.assert_not_called()
+    world.auto.click_element_with_pos.assert_not_called()
