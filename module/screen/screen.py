@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import json
+import re
 import threading
 from collections import deque
 from functools import cached_property
@@ -608,15 +609,17 @@ class Screen(metaclass=SingletonMeta):
                 return action.get("actions_list_on_timeout", [])
         return []
 
-    def perform_operations(self, operations):
+    def perform_operations(self, operations, *, require_confirmation=False):
+        """Execute graph operations; strict callers require confirmed input.
+
+        Legacy callers retain best-effort execution. In strict mode, only a
+        standalone literal sleep is neutral; a conditional action returning
+        False is unconfirmed, even if its optional target was absent.
         """
-        执行一系列操作，每个操作是一个可执行的函数调用字符串
-        :param operations: 包含可执行函数调用的字符串列表
-        """
+        confirmed = False
         for operation_str in operations:
             try:
-                # 使用eval执行字符串表示的函数调用，提供配置变量的访问
-                eval(
+                result = eval(
                     operation_str,
                     {
                         "__builtins__": __builtins__,
@@ -626,12 +629,22 @@ class Screen(metaclass=SingletonMeta):
                         "cfg": cfg,
                     },
                 )
+                if require_confirmation:
+                    if result is True:
+                        confirmed = True
+                    elif not (result is None and re.fullmatch(
+                            r"time\.sleep\(\s*\d+(?:\.\d+)?\s*\)", operation_str.strip())):
+                        return False
                 self.logger.debug("执行了一个操作")
             except (AdbError, InputInterrupted, TouchProfileInputError, ProfileAssetNotFoundError):
                 # 用户需处理的输入中断、触屏不支持的操作和缺少素材都直接报告。
                 raise
             except Exception as e:
                 self.logger.debug(f"未知的操作: {e}")
+                if require_confirmation:
+                    return False
+        if require_confirmation:
+            return confirmed
 
     def wait_for_screen_change(self, next_screen, max_recursion=2, timeout_operations=None, *,
                                autotry=True, on_timeout=None):

@@ -143,8 +143,8 @@ def reopen_visible_event(event):
         # Use the upstream graph operation, then our bounded receipt poll.
         if not screen.can_change_from(origin, target):
             return False
-        screen.perform_operations(screen.get_operations(origin, target))
-        return True
+        return screen.perform_operations(screen.get_operations(origin, target),
+                                         require_confirmation=True)
 
     def tap(point):
         pause_ctl.checkpoint()
