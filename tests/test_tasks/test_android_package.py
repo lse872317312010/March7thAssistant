@@ -115,6 +115,30 @@ class Bridge:
         from tasks.weekly.currency_wars_touch import action_target
         assert callable(CurrencyWars.start)
         assert action_target(None, "back") is None
+        # Experimental activity and kitchen adapters must also be importable from
+        # the staged project, including their shared and lazily imported dependencies.
+        # Do not register or run the unverified mobile tasks.
+        from tasks.touch.activity_controller import run_activity
+        from tasks.touch.activity_navigation import reopen_visible_event
+        from tasks.touch.activity_receipt import execute_quota_batch
+        from module.automation.adb_input import AdbInput
+        from tools.kitchen_adb_controls import build_adb_dispatcher
+        from tools.kitchen_controls import CookingAction
+        from tools.kitchen_touch_controls import DispatchResult, send_cooking_action
+
+        assert callable(run_activity)
+        assert callable(reopen_visible_event)
+        assert callable(execute_quota_batch)
+        # A controller with no send_input method makes any accidental dispatch fail.
+        dispatcher = build_adb_dispatcher(AdbInput(object()), cancelled=lambda: True)
+        assert send_cooking_action(
+            dispatcher, lambda action: None, CookingAction.TAKE_PLATE
+        ) is DispatchResult.CANCELLED
+        for name in ("tools.kitchen_controls", "tools.kitchen_touch_controls",
+                     "tools.kitchen_adb_controls"):
+            assert Path(sys.modules[name].__file__).resolve() == workspace / (
+                name.replace(".", "/") + ".py"
+            ), name
         from module.accounts.errors import AccountError
         account_error = AccountError("account_mismatch", "测试账号不符")
         class WrongAccountConfig:
@@ -176,3 +200,15 @@ def test_missing_paths_cannot_fall_back_to_the_checkout(packaged_project):
     result = cold_start(packaged_project, "ROUTINE")
     assert result.returncode != 0
     assert "cannot import name 'paths'" in result.stderr
+
+
+@pytest.mark.parametrize("path, missing", [
+    ("tasks/touch/activity_receipt.py", "tasks.touch.activity_receipt"),
+    ("tools/kitchen_touch_controls.py", "tools.kitchen_touch_controls"),
+])
+def test_missing_parity_dependency_cannot_fall_back_to_checkout(packaged_project, path, missing):
+    (packaged_project / path).unlink()
+    result = cold_start(packaged_project, "ROUTINE")
+    assert result.returncode != 0
+    assert "ModuleNotFoundError" in result.stdout + result.stderr
+    assert missing in result.stdout + result.stderr
