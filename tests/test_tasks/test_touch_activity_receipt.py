@@ -87,3 +87,38 @@ def test_missing_return_adapter_never_spends():
         execute_quota_batch(Quota(), ("kind", "name", 3), run_instance=run,
                             reopen_event=None, read_quota=Mock(), wait=Mock())
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("ack", [1, "ok", object(), None])
+def test_return_requires_literal_true(ack):
+    read = Mock(return_value=Quota(remaining=5))
+    run = Mock(return_value=3)
+    result = execute_quota_batch(Quota(), ("kind", "name", 3), run_instance=run,
+                                 reopen_event=Mock(return_value=ack), read_quota=read, wait=Mock())
+    assert result.status == "return_unconfirmed"
+    read.assert_not_called()
+    run.assert_called_once()
+
+
+@pytest.mark.parametrize("quota", [Quota(remaining=8.0), Quota(total=12.0), Quota(remaining=True)])
+def test_non_integer_initial_quota_never_spends(quota):
+    run = Mock()
+    with pytest.raises(ValueError):
+        execute_quota_batch(quota, ("kind", "name", 1), run_instance=run,
+                            reopen_event=Mock(), read_quota=Mock(), wait=Mock())
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("frames", [
+    (Quota(remaining=5.0), Quota(remaining=5)),
+    (Quota(remaining=5), Quota(remaining=5.0)),
+    (Quota(remaining=5, total=12.0), Quota(remaining=5)),
+    (Quota(remaining=5), Quota(remaining=5, total=12.0)),
+])
+def test_numeric_equality_is_not_integer_quota_evidence(frames):
+    run = Mock(return_value=3)
+    result = execute_quota_batch(Quota(), ("kind", "name", 3), run_instance=run,
+                                 reopen_event=Mock(return_value=True),
+                                 read_quota=Mock(side_effect=frames), wait=Mock())
+    assert result.status == "quota_unconfirmed"
+    run.assert_called_once()
