@@ -4,6 +4,7 @@ The flow is deliberately not registered in the Android task entry until
 mobile journal navigation, layout and reward receipts have been verified.
 """
 from dataclasses import dataclass
+import re
 from unicodedata import normalize
 
 
@@ -79,7 +80,7 @@ class ActivityFrame:
         width, height = image_size
         labels = []
         for box, (text, confidence) in rows or ():
-            if not isinstance(text, str) or confidence < 0.70 or box is None or not len(box):
+            if not isinstance(text, str) or not 0.70 <= confidence <= 1.0 or box is None or not len(box):
                 continue
             x = sum(p[0] for p in box) / len(box) / width
             y = sum(p[1] for p in box) / len(box) / height
@@ -192,3 +193,111 @@ def run_visible_check_in(event):
         return auto.click_element((*point, 0, 0), "crop", take_screenshot=False, need_ocr=False)
 
     return claim_visible_check_in(event, observe=observe, tap=tap, wait=lambda: time.sleep(0.35))
+
+
+@dataclass(frozen=True)
+class DoubleDropQuota:
+    event: str
+    remaining: int
+    total: int
+
+
+def read_double_drop_quota(frame, event):
+    """Read a quota only on an unambiguous selected event detail panel.
+
+    Require the counter label and ratio in the same OCR line. Split or
+    ambiguous counters stay unknown until mobile capture evidence is available.
+    """
+    if event not in DOUBLE_REWARD_EVENTS or not frame.journal or frame.reward_receipt:
+        return None
+    if frame.unique((event,), region="detail") is None:
+        return None
+    if any(frame.unique((other,), region="detail") is not None
+           for other in EVENT_NAMES if other != event):
+        return None
+    matches = []
+    for label in frame.labels:
+        if label.point[0] < 0.40:
+            continue
+        if match := re.fullmatch(r"奖励剩余次数[:：]?(\d{1,3})/(\d{1,3})", label.text):
+            matches.append(tuple(map(int, match.groups())))
+    if len(matches) != 1:
+        return None
+    remaining, total = matches[0]
+    if not 0 <= remaining <= total or total <= 0:
+        return None
+    return DoubleDropQuota(event, remaining, total)
+
+
+def plan_double_drop(first, second, event, config, *, max_attempts):
+    """Return (instance_type, instance_name, attempts) or None.
+
+    Use the existing desktop activity enable flags and configured instance.
+    Require two identical quota readings and an explicit per-run cap.
+    This does not authorize spending additional resources.
+    """
+    if type(max_attempts) is not int or max_attempts <= 0:
+        raise ValueError("A positive explicit attempt cap is required")
+    quota = read_double_drop_quota(first, event)
+    if quota is None or quota != read_double_drop_quota(second, event) or not quota.remaining:
+        return None
+    from module.instance_limits import GOLDEN_CALYX, CRIMSON_CALYX, CAVERN, ORNAMENT
+
+    if event == "花藏繁生":
+        if not getattr(config, "activity_gardenofplenty_enable", False):
+            return None
+        kind = getattr(config, "activity_gardenofplenty_instance_type", None)
+        if kind not in (GOLDEN_CALYX, CRIMSON_CALYX):
+            return None
+    elif event in ("异器盈界", "异器盈界300%"):
+        if not getattr(config, "activity_realmofthestrange_enable", False):
+            return None
+        kind = CAVERN
+    else:
+        if not getattr(config, "activity_planarfissure_enable", False):
+            return None
+        kind = ORNAMENT
+    name = config.instance_names.get(kind)
+    if not isinstance(name, str) or not name.strip() or name == "无":
+        return None
+    return kind, name, min(quota.remaining, max_attempts)
+
+
+def run_selected_double_drop(event, *, max_attempts):
+    """Experimental adapter for an already-selected mobile event.
+
+    Return None if no authorized plan, otherwise confirmed normal dungeon
+    settlements. This is NOT proof of bonus rewards: the caller must separately
+    confirm event quota changes before reporting activity completion.
+    Never register this adapter until mobile evidence gates are satisfied.
+    """
+    import time
+
+    from module.automation import auto
+    from module.automation.automation import screenshot_retry_timeout
+    from module.config import cfg
+    from module.config.platform import get_ui_profile
+    from tasks.touch import power
+    from utils.pause import pause_ctl
+
+    if get_ui_profile(cfg).name != "touch_720":
+        raise ValueError("Activity action requires touch_720")
+
+    def observe():
+        pause_ctl.checkpoint()
+        with screenshot_retry_timeout(3):
+            image, _, _ = auto.take_screenshot()
+            if image is None or image.size != (1280, 720):
+                return ActivityFrame(())
+            auto.perform_ocr(raise_on_error=True)
+        return ActivityFrame.from_ocr(image.size, auto.ocr_result)
+
+    first = observe()
+    time.sleep(0.35)
+    second = observe()
+    plan = plan_double_drop(first, second, event, cfg, max_attempts=max_attempts)
+    if plan is None:
+        return None
+    if plan[0] == power.ORNAMENT:
+        return None  # Payment selection is not yet verified on mobile.
+    return power.run_event_instance(*plan)

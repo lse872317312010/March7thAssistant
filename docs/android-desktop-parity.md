@@ -52,3 +52,10 @@ Keep actual captures outside Git until account identifiers, chat and private dat
 - kitchen/: entry, intro, business, settlement (4 PNGs).
 
 Run `uv run python -m tools.inspect_touch_parity <private-capture-directory>` to check missing frames, original dimensions, PNG decoding and duplicate RGB pixel hashes. Exit 0 means the inventory is complete and requires human review, not that it is authentic or device-verified. The tool does not send input, upload images or install templates. A human-reviewed capture plus observed action/receipt is still required before enabling any task. Synthetic tests validate only the inventory tool.
+
+## Increment 4: guarded bonus-drop planning
+
+- Added selected-event quota parsing and a two-observation, explicit-cap planner. Only an exact labelled quota in the selected detail panel is accepted; unreadable/split/ambiguous counters never mean zero.
+- Existing touch power settlement runner is reused for golden/crimson calyx and cavern. The experimental bounded path disables supplementation and inventory salvage. Ordinary touch power behavior remains the default. Ornament payment selection is unverified and remains blocked rather than assuming the game can be forced to consume natural power instead of immersifiers.
+- Configured activity enable flags and instance names are reused; build-target substitution is not yet integrated. The adapter requires an already-selected journal event and is not exposed in Android task entries. Confirmed dungeon settlements are not proof of bonus-drop receipts; separate post-run event quota verification is still required.
+- Synthetic unit and runner regression tests added; real-device validation, full CI and APK build remain pending.
