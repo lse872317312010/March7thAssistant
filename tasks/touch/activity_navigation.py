@@ -37,7 +37,7 @@ def reopen_event(event, *, observe, switch_edge, tap, wait, attempts=12):
         for _ in range(attempts):
             wait()
             seen = observe()
-            if seen.activity.reward_receipt:
+            if seen.activity.reward_overlay:
                 return None
             if predicate(seen):
                 return seen
@@ -46,14 +46,14 @@ def reopen_event(event, *, observe, switch_edge, tap, wait, attempts=12):
     current = observe()
     visited = set()
     while not current.activity.journal:
-        if current.activity.reward_receipt:
+        if current.activity.reward_overlay:
             return False
         origin = current.screen
         if origin == "menu":
             first = current.activity.unique(_ENTRY)
             wait()
             current = observe()
-            if current.activity.reward_receipt:
+            if current.activity.reward_overlay:
                 return False
             if current.activity.journal:
                 break
@@ -73,7 +73,7 @@ def reopen_event(event, *, observe, switch_edge, tap, wait, attempts=12):
         visited.add(origin)
         wait()
         current = observe()
-        if current.activity.reward_receipt:
+        if current.activity.reward_overlay:
             return False
         if current.activity.journal:
             break
@@ -84,13 +84,13 @@ def reopen_event(event, *, observe, switch_edge, tap, wait, attempts=12):
         if current is None:
             return False
 
-    if current.activity.reward_receipt:
+    if current.activity.reward_overlay:
         return False
     if not selected_event(current.activity, event):
         first = current.activity.unique((event,), region="side")
         wait()
         current = observe()
-        if not current.activity.journal or current.activity.reward_receipt:
+        if not current.activity.journal or current.activity.reward_overlay:
             return False
         if not selected_event(current.activity, event):
             second = current.activity.unique((event,), region="side")
@@ -126,7 +126,7 @@ def reopen_visible_event(event):
                 return NavigationFrame(None, ActivityFrame(()))
             auto.perform_ocr(raise_on_error=True)
             frame = ActivityFrame.from_ocr(image.size, auto.ocr_result)
-            if frame.journal or frame.reward_receipt:
+            if frame.journal or frame.reward_overlay:
                 return NavigationFrame(None, frame)
             known = screen.get_current_screen(autotry=False, take_screenshot=False)
             return NavigationFrame(screen.current_screen if known else None, frame)

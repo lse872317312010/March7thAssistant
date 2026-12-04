@@ -118,3 +118,25 @@ def test_overlay_interrupts_selection_poll():
 def test_unknown_event_rejected():
     with pytest.raises(ValueError):
         run([], event="陌生活动")
+
+
+@pytest.mark.parametrize("marker", ["获得物品", "获得奖励", "点击空白处关闭", "点击空白处继续"])
+def test_partial_overlay_blocks_navigation(marker):
+    blocked_menu = view("menu", ENTRY, (marker, .5, .8))
+    result, edge, tap = run([blocked_menu])
+    assert not result
+    edge.assert_not_called()
+    tap.assert_not_called()
+    blocked_journal = view(None, *MARKERS, SIDE, (marker, .5, .8))
+    result, edge, tap = run([JOURNAL, blocked_journal])
+    assert not result
+    edge.assert_not_called()
+    tap.assert_not_called()
+
+
+def test_partial_overlay_interrupts_graph_transition():
+    blocked = view("menu", ENTRY, ("获得物品", .5, .2))
+    result, edge, tap = run([MAIN, MAIN, blocked])
+    assert not result
+    edge.assert_called_once_with("main", "menu")
+    tap.assert_not_called()

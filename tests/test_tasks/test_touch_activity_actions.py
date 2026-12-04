@@ -84,3 +84,37 @@ def test_conflicting_detail_before_claim_never_dispatches():
     result, tap = run([READY, conflict])
     assert result == "claim_unconfirmed"
     tap.assert_not_called()
+
+
+@pytest.mark.parametrize("overlay", [
+    ("获得物品", .5, .2),
+    ("点击空白处关闭", .5, .8),
+    ("获得奖励", .5, .2),
+    ("点击空白处继续", .5, .8),
+])
+def test_partial_reward_overlay_blocks_claim(overlay):
+    blocked = frame(*JOURNAL, EVENT, DETAIL, CLAIM, overlay)
+    assert blocked.reward_overlay and not blocked.reward_receipt
+    result, tap = run([blocked])
+    assert result == "journal_unconfirmed"
+    tap.assert_not_called()
+    result, tap = run([READY, blocked])
+    assert result == "claim_unconfirmed"
+    tap.assert_not_called()
+
+
+def test_duplicate_overlay_markers_never_authorize_claim_or_receipt():
+    blocked = frame(*JOURNAL, EVENT, DETAIL, CLAIM,
+                    ("获得物品", .5, .2), ("获得物品", .6, .2),
+                    ("点击空白处关闭", .5, .8))
+    assert blocked.reward_overlay and not blocked.reward_receipt
+    result, tap = run([blocked])
+    assert result == "journal_unconfirmed"
+    tap.assert_not_called()
+
+
+def test_partial_reward_overlay_is_not_a_success_receipt():
+    partial = frame(("获得物品", .5, .2))
+    result, tap = run([READY, READY, partial, partial])
+    assert result == "receipt_unconfirmed"
+    tap.assert_called_once()

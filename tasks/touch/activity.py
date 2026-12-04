@@ -101,6 +101,13 @@ class ActivityFrame:
         return candidates[0].point if len(candidates) == 1 else None
 
     @property
+    def reward_overlay(self):
+        # A single or duplicate OCR marker is enough to block input, but
+        # not enough to prove that a reward was received.
+        return any(label.text in ("获得物品", "获得奖励", "点击空白处关闭", "点击空白处继续")
+                   for label in self.labels)
+
+    @property
     def reward_receipt(self):
         return (self.unique(("获得物品", "获得奖励")) is not None
                 and self.unique(("点击空白处关闭", "点击空白处继续")) is not None)
@@ -112,7 +119,7 @@ def _stable_target(first, second):
 
 def selected_event(frame, event):
     """The exact detail title must be unique and no other known event visible there."""
-    return (event in EVENT_NAMES and frame.journal and not frame.reward_receipt
+    return (event in EVENT_NAMES and frame.journal and not frame.reward_overlay
             and frame.unique((event,), region="detail") is not None
             and not any(label.point[0] >= 0.40 and label.text in EVENT_NAMES
                         and label.text != event for label in frame.labels))
@@ -134,15 +141,15 @@ def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
         return selected_event(frame, event)
 
     def select_target(frame):
-        return frame.unique((event,), region="side") if frame.journal and not frame.reward_receipt else None
+        return frame.unique((event,), region="side") if frame.journal and not frame.reward_overlay else None
 
     def claim_target(frame):
-        if not selected(frame) or frame.reward_receipt:
+        if not selected(frame) or frame.reward_overlay:
             return None
         return frame.unique(("领取", "领取奖励"), region="detail")
 
     frame = observe()
-    if not frame.journal or frame.reward_receipt:
+    if not frame.journal or frame.reward_overlay:
         return "journal_unconfirmed"
     if not selected(frame):
         first = select_target(frame)
