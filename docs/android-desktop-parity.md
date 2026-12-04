@@ -8,11 +8,11 @@ Goal: continuously integrate desktop features into Android; use existing Chaquop
 | Priority | Feature | Current state | Release gate |
 | --- | --- | --- | --- |
 | P0 | Currency Wars S2 policy and equipment | Shared APK packaging + packaged import tests | APK build and Android import pass |
-| P0 | Activity journal discovery | Read-only touch OCR probe + unit tests | Real 1280x720 journal frames confirm markers and titles |
-| P1 | Currency Wars S2 automation | PC-only guard retained | Touch entry/back/interact, mobile UI evidence, full observed match and weekly reward confirmation |
+| P1 | Activity journal discovery | Read-only touch OCR probe + unit tests | Real 1280x720 journal frames confirm markers and titles |
+| P0 | Currency Wars S2 automation | PC-only guard retained | Touch entry/back/interact, mobile UI evidence, full observed match and weekly reward confirmation |
 | P1 | Event sign-in / bonus drops | Not exposed to users | Verify selected event and reward receipt; cap retries; bonus drops reuse touch power runner |
-| P1 | Kitchen special event | Not ported | Mobile UI and interaction adapter, complete story and one business round |
-| P2 | Memory of Chaos / Pure Fiction / Apocalyptic Shadow | Not ported | Shared challenge policy, touch navigation and battle settlement |
+| P2 | Kitchen special event | Not ported | Mobile UI and interaction adapter, complete story and one business round |
+| Later | Memory of Chaos / Pure Fiction / Apocalyptic Shadow | Not ported | Shared challenge policy, touch navigation and battle settlement |
 
 ## Currency Wars port strategy
 
@@ -42,3 +42,13 @@ Current PR intentionally does not expose unfinished tasks in the Android UI or c
 - Introduce task-level semantic back/interact/experience actions. PC behavior remains unchanged; touch uses a unique observed label, rejects unsafe page contexts, never parks a pointer and purchases experience one operation per receipt. World interaction and unknown recovery still fail closed. The public PC-only start guard remains.
 - Add an experimental sign-in flow for an already-open journal: stable selection, stable claim target, one dispatch, receipt confirmation. The side/detail split and receipt markers are provisional and require device screenshots. Do not register this flow as a production task until verified.
 - Add focused unit tests, shared-controller regression cases and isolated APK imports. CI and real-device execution remain separate release gates.
+
+## Increment 3: mobile evidence inventory
+
+Keep actual captures outside Git until account identifiers, chat and private data have been reviewed. Use original 1280x720 frames from the native game or M7A virtual display, never resized PC captures. Start with currency entry/home/board/shop and activity journal; record game version and capture source separately. Label screenshots manually with the following paths under a private directory:
+
+- currency/: entry, home, modes, rank, board, shop, battle, node_result, match_result, weekly, weekly_receipt, exit_prompt (12 PNGs).
+- activity/: entry, journal, sign_in, sign_in_receipt, double_drop (5 PNGs).
+- kitchen/: entry, intro, business, settlement (4 PNGs).
+
+Run `uv run python -m tools.inspect_touch_parity <private-capture-directory>` to check missing frames, original dimensions, PNG decoding and duplicate RGB pixel hashes. Exit 0 means the inventory is complete and requires human review, not that it is authentic or device-verified. The tool does not send input, upload images or install templates. A human-reviewed capture plus observed action/receipt is still required before enabling any task. Synthetic tests validate only the inventory tool.
