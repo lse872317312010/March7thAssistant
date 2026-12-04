@@ -7168,6 +7168,10 @@ class CurrencyWars:
         self.weekly_reward_pending = True
         try:
             self._check_budget()
+            if get_ui_profile(cfg).name != "pc_1080":
+                # Do not recover through PC-only reward navigation or infer a mobile score.
+                self._log_pending_reward(CurrencyWarsActionUnready("触屏周奖励尚未验证"))
+                return frame, None, False
             try:
                 frame, score, claimed = self.get_reward(frame)
             except CurrencyWarsTerminalError:
@@ -7203,6 +7207,9 @@ class CurrencyWars:
         log.warning(f"{prefix}本次领奖仍待核对：{error}")
 
     def _recover_weekly_reward(self, error):
+        if get_ui_profile(cfg).name != "pc_1080":
+            raise CurrencyWarsActionUnready("触屏周奖励尚未验证，禁止恢复导航")
+
         def read_reward_page():
             return self._expect(lambda f: f.page in REWARD_PAGES, 10, "未确认领奖后仍在积分或赛季页面")
 

@@ -12706,3 +12706,46 @@ def test_unverified_reward_profile_stops_before_input_or_receipt(monkeypatch, wo
     world.auto.click_element_with_pos.assert_not_called()
     world.auto.press_key.assert_not_called()
     assert world.war.reward_state.receipt is None
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("reward_page", (Page.HOME, Page.WEEKLY, Page.REWARD_LIMIT, Page.REWARD_RECEIPT))
+def test_unverified_reward_check_never_enters_desktop_recovery(monkeypatch, world, profile, reward_page):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = page(reward_page)
+    drive(monkeypatch, world, frame)
+    monkeypatch.setattr(frame, "ratio", Mock(return_value=(100, 100)))
+    monkeypatch.setattr(world.war, "get_reward", Mock(side_effect=task.CurrencyWarsActionUnready("blocked")))
+    monkeypatch.setattr(world.war, "_expect", Mock())
+    monkeypatch.setattr(world.war, "_homepage", Mock())
+    world.war.weekly_score = (100, 100)
+    assert world.war._check_weekly_reward(frame) == (frame, None, False)
+    assert world.war.weekly_score is None
+    assert world.war.weekly_reward_pending is True
+    world.war.get_reward.assert_not_called()
+    world.war._expect.assert_not_called()
+    world.war._homepage.assert_not_called()
+    frame.ratio.assert_not_called()
+    world.cfg.save_timestamp.assert_not_called()
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+def test_unverified_reward_recovery_rejects_direct_entry(monkeypatch, world, profile):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    monkeypatch.setattr(world.war, "_expect", Mock())
+    monkeypatch.setattr(world.war, "_homepage", Mock())
+    with pytest.raises(task.CurrencyWarsActionUnready, match="禁止恢复导航"):
+        world.war._recover_weekly_reward(RuntimeError("blocked"))
+    world.war._expect.assert_not_called()
+    world.war._homepage.assert_not_called()
+
+
+def test_desktop_reward_check_keeps_existing_success_path(monkeypatch, world):
+    frame = page(Page.HOME)
+    drive(monkeypatch, world, frame)
+    monkeypatch.setattr(world.war, "get_reward", Mock(return_value=(frame, (100, 100), True)))
+    assert world.war._check_weekly_reward(frame) == (frame, (100, 100), True)
+    assert world.war.weekly_reward_pending is False
+    world.war.get_reward.assert_called_once_with(frame)
