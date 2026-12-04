@@ -37,7 +37,7 @@ def test_missing_or_unreliable_counter(counter):
 def test_ambiguity_and_wrong_event_are_rejected():
     other = ActivityLabel("位面分裂", (.8, .3))
     duplicate = ActivityLabel("奖励剩余次数:8/12", (.8, .5))
-    for extra in ((other,), (duplicate,)):
+    for extra in ((other,), (other, other), (duplicate,)):
         assert read_double_drop_quota(frame(extra=extra), "花藏繁生") is None
     assert read_double_drop_quota(frame(), "位面分裂") is None
 

@@ -212,8 +212,8 @@ def read_double_drop_quota(frame, event):
         return None
     if frame.unique((event,), region="detail") is None:
         return None
-    if any(frame.unique((other,), region="detail") is not None
-           for other in EVENT_NAMES if other != event):
+    if any(label.point[0] >= 0.40 and label.text in EVENT_NAMES and label.text != event
+           for label in frame.labels):
         return None
     matches = []
     for label in frame.labels:
