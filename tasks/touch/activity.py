@@ -158,11 +158,13 @@ def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
         second = select_target(frame)
         if not _stable_target(first, second):
             return "event_unconfirmed"
-        if tap(second) is False:
+        if tap(second) is not True:
             return "selection_unconfirmed"
         for _ in range(attempts):
             wait()
             frame = observe()
+            if frame.reward_overlay:
+                return "selection_unconfirmed"
             if selected(frame):
                 break
         else:
@@ -173,8 +175,10 @@ def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
     second = claim_target(frame)
     if not _stable_target(first, second):
         return "claim_unconfirmed"
-    # Only one claim is dispatched. An uncertain delivery is checked, not retried.
-    tap(second)
+    # A rejected/stale input (including upstream auto-wake) is not a claim.
+    # Do not attribute a later unrelated reward popup to an unconfirmed tap.
+    if tap(second) is not True:
+        return "claim_dispatch_unconfirmed"
     for _ in range(attempts):
         wait()
         frame = observe()

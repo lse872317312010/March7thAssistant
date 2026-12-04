@@ -60,10 +60,18 @@ def test_missing_receipt_never_retries_claim():
     tap.assert_called_once()
 
 
-def test_uncertain_dispatch_still_checks_receipt():
-    result, tap = run([READY, READY, RECEIPT], tap=Mock(return_value=False))
-    assert result == "claimed"
+@pytest.mark.parametrize("ack", [False, None, 1, "ok"])
+def test_unconfirmed_dispatch_cannot_claim_unrelated_receipt(ack):
+    result, tap = run([READY, READY, RECEIPT], tap=Mock(return_value=ack))
+    assert result == "claim_dispatch_unconfirmed"
     tap.assert_called_once()
+
+
+@pytest.mark.parametrize("overlay", [RECEIPT, frame(("获得物品", .5, .2))])
+def test_selection_overlay_aborts_even_if_event_reappears(overlay):
+    result, tap = run([LIST, LIST, overlay, READY, READY, RECEIPT])
+    assert result == "selection_unconfirmed"
+    tap.assert_called_once_with(EVENT[1:])
 
 
 def test_only_whitelisted_sign_in_tasks():
