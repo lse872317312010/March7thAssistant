@@ -1,7 +1,7 @@
 package top.m7a
 
-/** 与 Windows 的入口一一对应：日常、每日实训、清体力和兑换码。 */
-enum class TaskId { ROUTINE, DAILY, POWER, REDEEM }
+/** 可在安卓任务页启动的任务。 */
+enum class TaskId { ROUTINE, DAILY, POWER, REDEEM, CURRENCY_WARS }
 
 /**
  * typeName 对应共享配置的副本类型，声明顺序与 Windows 的副本清单相同。
@@ -29,6 +29,7 @@ enum class InstanceType(val typeName: String, val cost: Int, val maxBatch: Int) 
 
 /** 界面上显示的步骤，顺序与 tasks.touch.rewards.routine 相同。pythonName 是 Python 报来的步骤名。 */
 enum class StepId(val pythonName: String) {
+    CURRENCY_WARS("货币战争"),
     REDEMPTION("兑换码"),
     BUILD_TARGET("培养目标"),
     ECHO("历战余响"),

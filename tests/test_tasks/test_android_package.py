@@ -113,6 +113,8 @@ class Bridge:
         assert not scan_activity_labels(()).confirmed
         from tasks.weekly.currency_wars import CurrencyWars
         from tasks.weekly.currency_wars_touch import action_target
+        from tasks.touch.currency_wars import TouchCurrencyWars
+        assert TouchCurrencyWars.ui_profile == "touch_720"
         assert callable(CurrencyWars.start)
         assert action_target(None, "back") is None
         # Experimental activity and kitchen adapters must also be importable from
@@ -188,7 +190,7 @@ def cold_start(workspace, task):
     )
 
 
-@pytest.mark.parametrize("task", ["ROUTINE", "DAILY", "POWER", "REDEEM"])
+@pytest.mark.parametrize("task", ["ROUTINE", "DAILY", "POWER", "REDEEM", "CURRENCY_WARS"])
 def test_packaged_android_tasks_finish_python_initialization(packaged_project, task):
     result = cold_start(packaged_project, task)
     assert result.returncode == 0, result.stdout + result.stderr

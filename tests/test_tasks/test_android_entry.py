@@ -42,7 +42,7 @@ WINDOWS_TARGETS = {
 }
 # 兑换码沿用 Windows 的 main.py redemption 子任务。
 WINDOWS_REDEEM = "tasks.daily.redemption.Redemption.start"
-APP_TASKS = {"ROUTINE": "routine", "DAILY": "daily", "POWER": "power", "REDEEM": "redemption"}
+APP_TASKS = {"ROUTINE": "routine", "DAILY": "daily", "POWER": "power", "REDEEM": "redemption", "CURRENCY_WARS": "currencywarsloop"}
 # 界面契约里设置对照表的 41 个键。
 SETTING_KEYS = {
     "power_enable", "power_plan", "power_plan_keep", "power_plan_continue", "instance_type", "instance_names",
@@ -96,6 +96,7 @@ def payload(**changes):
 
 def test_targets_are_the_windows_entries(entry):
     targets = {APP_TASKS[task]: ".".join(target) for task, target in entry.TASK_TARGETS.items()}
+    assert targets.pop("currencywarsloop") == "tasks.touch.currency_wars.run_loop"
     assert targets.pop("redemption") == WINDOWS_REDEEM
     assert WINDOWS_REDEEM.endswith("." + main_sub_task("redemption"))
     assert targets == WINDOWS_TARGETS
@@ -110,7 +111,7 @@ def test_single_steps_use_the_routine_step_names(entry):
     from module.overview.plan import STEP_NAMES
 
     assert entry.SINGLE_STEPS.keys() == entry.TASK_TARGETS.keys() - {"ROUTINE"}
-    assert set(entry.SINGLE_STEPS.values()) <= set(STEP_NAMES.values())
+    assert set(entry.SINGLE_STEPS.values()) <= set(STEP_NAMES.values()) | {"货币战争"}
 
 
 def test_setting_keys_match_the_contract_and_exist_in_the_template(entry):

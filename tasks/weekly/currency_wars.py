@@ -270,6 +270,8 @@ class HaloSelection:
 
 
 class CurrencyWars:
+    ui_profile = "pc_1080"
+
     def __init__(self):
         self.deadline = None
         self.frame = None
@@ -837,6 +839,9 @@ class CurrencyWars:
             return frame
         if frame.page in ACTIVE_PAGES:
             raise CurrencyWarsError("当前存在进行中的货币战争对局，请使用「货币战争中途接管」继续")
+        return self._open_homepage(frame)
+
+    def _open_homepage(self, frame):
         if self.lineup and self.lineup.a820 and self._at_world_entry(frame):
             log.info("已确认朝露公馆的货币战争交互入口，直接进入")
 
@@ -7239,8 +7244,8 @@ class CurrencyWars:
             selected = strategy.resolve_strategy(configured)
         except ValueError as exc:
             raise CurrencyWarsError(str(exc)) from exc
-        if get_ui_profile(cfg).name != "pc_1080":
-            raise CurrencyWarsError("货币战争 S2 目前需要简体中文 PC 游戏界面")
+        if get_ui_profile(cfg).name != self.ui_profile:
+            raise CurrencyWarsError(f"当前入口需要简体中文 {self.ui_profile} 游戏界面")
         mode = cfg.currencywars_type
         if mode not in ("normal", "overclock") or cfg.currencywars_rank_difficulty not in (
                 "lowest", "current", "highest", strategy.PROMOTION_CAP_DIFFICULTY):

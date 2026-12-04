@@ -27,6 +27,7 @@ fun plannedSteps(task: TaskId, config: TaskConfig, today: Int): List<StepResult>
                 step(StepId.DAILY, daily),
             )
         }
+        TaskId.CURRENCY_WARS -> listOf(step(StepId.CURRENCY_WARS, true))
         TaskId.DAILY -> listOf(step(StepId.DAILY, daily))
         // 单独运行清体力不受「启用清体力」影响。
         TaskId.POWER -> listOf(step(StepId.POWER, true))

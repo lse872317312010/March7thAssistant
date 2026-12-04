@@ -38,6 +38,7 @@ internal val TaskId.title: Int
         TaskId.DAILY -> R.string.daily
         TaskId.POWER -> R.string.power
         TaskId.REDEEM -> R.string.redemption
+        TaskId.CURRENCY_WARS -> R.string.currency_wars
     }
 
 internal val TaskId.icon: ImageVector
@@ -46,11 +47,13 @@ internal val TaskId.icon: ImageVector
         TaskId.DAILY -> M7Icons.Daily
         TaskId.POWER -> M7Icons.Bolt
         TaskId.REDEEM -> M7Icons.Ticket
+        TaskId.CURRENCY_WARS -> M7Icons.Play
     }
 
 internal val StepId.title: Int
     get() = when (this) {
         StepId.REDEMPTION -> R.string.redemption
+        StepId.CURRENCY_WARS -> R.string.currency_wars
         StepId.BUILD_TARGET -> R.string.step_build_target
         StepId.ECHO -> R.string.instance_echo
         StepId.POWER -> R.string.power

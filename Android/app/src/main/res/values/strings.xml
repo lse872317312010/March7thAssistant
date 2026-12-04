@@ -4,6 +4,9 @@
     <string name="app_name">三月七小助手</string>
 
     <!-- 任务和步骤。步骤名里的「领取奖励」对应 Python 的「日常领奖」，「读取培养目标」对应「培养目标」。 -->
+    <string name="currency_wars">货币战争</string>
+    <string name="currency_wars_start">一键开刷货币战争</string>
+    <string name="currency_wars_brief">实验功能：简体中文 S2，胜利后继续下一局，可随时停止。</string>
     <string name="routine">日常</string>
     <string name="daily">每日实训</string>
     <string name="rewards">领取奖励</string>
@@ -197,7 +200,7 @@
     <string name="tasks_settings">设置</string>
     <string name="tasks_settings_shared">日常、每日实训和清体力共用，改一次就行</string>
     <string name="tasks_order_note">「日常」按兑换码、读取培养目标、历战余响、清体力、领取奖励、每日实训的顺序执行。某一步没完成，后面的照常继续。</string>
-    <string name="tasks_scope_note">货币战争和差分宇宙等其他任务尚未支持，请使用电脑版。</string>
+    <string name="tasks_scope_note">差分宇宙请使用电脑版。</string>
     <string name="task_expand">展开选项</string>
     <string name="task_collapse">收起选项</string>
     <string name="state_expanded">已展开</string>
