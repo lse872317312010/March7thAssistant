@@ -1087,6 +1087,64 @@ def test_review_emulator_releases_held_touch_after_backgrounding(adb, s1):
     assert [request["action"] for request in s1.requests if request["cmd"] == "touch"] == ["down", "up"]
 
 
+
+@pytest.mark.parametrize("outcome", ["not_delivered", "temporary_error", "inject_failed", "reply_lost", "invalid_ack"])
+def test_unconfirmed_touch_release_blocks_further_input(adb, s1, monkeypatch, outcome):
+    controller, _ = adb
+    controller.start_game_process()
+    inputs = controller.get_input_handler()
+    assert inputs.mouse_down(38, 59)
+    reply = s1.reply
+
+    def release_reply(header):
+        if header.get("cmd") == "touch" and header.get("action") == "up":
+            if outcome == "temporary_error":
+                return {"error": {"code": "game_not_on_display", "message": "game moved"}}, b""
+            if outcome == "inject_failed":
+                return {"error": {"code": "inject_failed", "message": "release failed"}}, b""
+            if outcome in ("not_delivered", "invalid_ack"):
+                return dict(delivered=False if outcome == "not_delivered" else "true", input_ns=500), b""
+        return reply(header)
+
+    monkeypatch.setattr(s1, "reply", release_reply)
+    if outcome == "reply_lost":
+        s1.drop_command = "touch"
+    if outcome in ("inject_failed", "reply_lost"):
+        with pytest.raises(transport.AdbError):
+            inputs.mouse_up()
+    else:
+        assert inputs.mouse_up() is False
+
+    assert controller.get_runtime_status().error_code == "touch_release_uncertain"
+    assert inputs.mouse_up() is False
+    assert inputs.mouse_move(80, 110) is False
+    for operation in (lambda: inputs.mouse_click(38, 59),
+                      lambda: inputs.mouse_down(38, 59),
+                      lambda: inputs.mouse_drag(38, 59, 80, 110),
+                      lambda: controller.copy("test")):
+        with pytest.raises(transport.AdbError) as error:
+            operation()
+        assert error.value.code == "touch_release_uncertain"
+    assert [request["action"] for request in s1.requests if request["cmd"] == "touch"] == ["down", "up"]
+    assert not {"tap", "swipe", "clipboard"}.intersection(request["cmd"] for request in s1.requests)
+    controller.close()
+    assert controller.get_runtime_status().error_code is None
+
+
+def test_confirmed_touch_release_allows_next_gesture(adb, s1):
+    controller, _ = adb
+    controller.start_game_process()
+    inputs = controller.get_input_handler()
+    assert inputs.mouse_down(38, 59)
+    assert inputs.mouse_up()
+    assert inputs.mouse_up() is False
+    assert inputs.mouse_down(80, 110)
+    assert inputs.mouse_up()
+    assert [request["action"] for request in s1.requests if request["cmd"] == "touch"] == [
+        "down", "up", "down", "up",
+    ]
+
+
 def test_review_adb_close_waits_for_owned_instance_before_reopening(adb):
     controller, fake = adb
     controller.connect()
