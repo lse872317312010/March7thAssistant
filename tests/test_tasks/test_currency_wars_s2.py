@@ -12694,3 +12694,15 @@ def test_touch_experience_purchase_preserves_zero_budget(monkeypatch, world):
         world.war._buy_exp(frame, finished, 4)
     world.auto.click_element_with_pos.assert_not_called()
     world.auto.press_key.assert_not_called()
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("reward_page", (Page.HOME, Page.WEEKLY, Page.REWARD_LIMIT, Page.REWARD_RECEIPT))
+def test_unverified_reward_profile_stops_before_input_or_receipt(monkeypatch, world, profile, reward_page):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = page(reward_page)
+    drive(monkeypatch, world, frame)
+    with pytest.raises(task.CurrencyWarsActionUnready, match="触屏周奖励尚未验证"):
+        world.war.get_reward(frame)
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()
+    assert world.war.reward_state.receipt is None

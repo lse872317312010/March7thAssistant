@@ -7096,6 +7096,8 @@ class CurrencyWars:
 
     def get_reward(self, frame):
         """返回首页、奖励已处理时的积分与本次是否领取到奖励。"""
+        if get_ui_profile(cfg).name != "pc_1080":
+            raise CurrencyWarsActionUnready("触屏周奖励尚未验证，不使用 PC 领奖坐标、助燃券清理或完成回执")
         if frame.page == Page.HOME:
             frame = self._click_to(
                 frame, lambda f: ui.point(f.find("积分", area=ui.HOME_POINTS)),

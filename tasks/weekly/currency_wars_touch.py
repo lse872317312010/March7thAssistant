@@ -25,6 +25,11 @@ def action_target(frame, action):
     elif action == "buy_experience" and page in ("BOARD", "BENCH_FULL") and not frame.shop_open:
         # The shared controller verifies budget, price, node and receipt.
         labels = ("购买经验",)
+    elif action == "weekly_claim" and page == "WEEKLY":
+        # Candidate control only; a mobile reward receipt is not yet verified.
+        labels = ("一键领取",)
+    elif action == "weekly_close" and page == "REWARD_RECEIPT":
+        labels = ("点击空白处关闭",)
     else:
         return None
     label = frame.find(*labels)
