@@ -145,6 +145,8 @@ def stage = tasks.register('stageProjectAssets', Zip) {
         include 'tasks/weekly/__init__.py', 'tasks/weekly/currency_wars_strategy.py', 'tasks/weekly/currency_wars_equipment.py'
         // Importable for touch adaptation; no unfinished task is exposed in TASK_TARGETS.
         include 'tasks/weekly/currency_wars.py', 'tasks/weekly/currency_wars_ui.py', 'tasks/weekly/currency_wars_touch.py', 'tasks/weekly/weekly_reward.py'
+        // Experimental kitchen input adapter only; the task remains PC-only.
+        include 'tools/kitchen_controls.py', 'tools/kitchen_touch_controls.py', 'tools/kitchen_adb_controls.py'
         include 'utils/screenshot_util.py'
         include 'assets/config/config.example.yaml', 'assets/config/version.txt'
         include 'assets/config/ocr_replacements.json', 'assets/config/task_mappings.json'
