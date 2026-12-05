@@ -473,3 +473,24 @@ def test_mobile_entry_tap_requires_valid_stable_label(monkeypatch, size, confide
         with pytest.raises(touch.CurrencyWarsUnavailable):
             war._tap_visible(lambda f: f.label, "entry unconfirmed")
         assert not clicks
+
+
+@pytest.mark.parametrize("count,required,size,confidence,point,enabled,accepted", [
+    ((1, 1), 1, (1280, 720), 0.9, (1658, 988), True, True),
+    (None, 1, (1280, 720), 0.9, (1658, 988), True, False),
+    (None, None, (1280, 720), 0.9, (1658, 988), True, True),
+    ((1, 2), 2, (1280, 720), 0.9, (1658, 988), True, False),
+    ((2, 2), 1, (1280, 720), 0.9, (1658, 988), True, False),
+    ((1, 1), 1, (1920, 1080), 0.9, (1658, 988), True, False),
+    ((1, 1), 1, (1280, 720), 1.01, (1658, 988), True, False),
+    ((1, 1), 1, (1280, 720), 0.9, (1920, 988), True, False),
+    ((1, 1), 1, (1280, 720), 0.9, (1658, 988), False, False),
+])
+def test_mobile_supply_confirmation_rechecks_known_count_and_point(count, required, size, confidence, point, enabled, accepted):
+    button = SimpleNamespace(point=point, confidence=confidence)
+    frame = SimpleNamespace(image=SimpleNamespace(size=size),
+                            supply_selection=lambda: count,
+                            find=lambda *args, **kwargs: button,
+                            enabled_button=lambda label: label if enabled else None)
+    result = touch.TouchCurrencyWars._supply_confirm(frame, required)
+    assert result is (button if accepted else None)

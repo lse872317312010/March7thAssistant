@@ -208,10 +208,12 @@ class TouchCurrencyWars(CurrencyWars):
     @staticmethod
     def _supply_confirm(frame, required=None):
         count = frame.supply_selection()
+        if count is None and required is not None:
+            return None
         if count is not None and (count[0] != count[1] or required not in (None, count[1])):
             return None
         button = frame.find("确认", area=SUPPLY_CONFIRM)
-        if button and button.confidence >= 0.70:
+        if observed_point(frame, button) is not None:
             return frame.enabled_button(button)
         return None
 
