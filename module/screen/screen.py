@@ -1,3 +1,4 @@
+import ast
 import os
 import sys
 import time
@@ -612,23 +613,44 @@ class Screen(metaclass=SingletonMeta):
     def perform_operations(self, operations, *, require_confirmation=False):
         """Execute graph operations; strict callers require confirmed input.
 
-        Legacy callers retain best-effort execution. In strict mode, only a
-        standalone literal sleep is neutral; a conditional action returning
-        False is unconfirmed, even if its optional target was absent.
+        Legacy callers retain best-effort execution. In strict mode a literal
+        sleep is neutral. A terminal find-and-click may also be skipped after
+        confirmed input; callers must still verify the destination page.
         """
         confirmed = False
-        for operation_str in operations:
+        if require_confirmation:
+            operations = list(operations)
+        for index, operation_str in enumerate(operations):
             try:
-                result = eval(
-                    operation_str,
-                    {
-                        "__builtins__": __builtins__,
-                        "auto": auto,
-                        "screen": self,
-                        "time": time,
-                        "cfg": cfg,
-                    },
-                )
+                scope = {
+                    "__builtins__": __builtins__,
+                    "auto": auto,
+                    "screen": self,
+                    "time": time,
+                    "cfg": cfg,
+                }
+                if require_confirmation and confirmed and index == len(operations) - 1:
+                    # The touch graph uses a final conditional click to close an
+                    # intermediate page. Distinguish an absent target from a
+                    # dispatched click that failed (e.g. device auto-wake).
+                    node = ast.parse(operation_str.strip(), mode="eval").body
+                    if (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And)
+                            and len(node.values) == 2
+                            and all(isinstance(call, ast.Call)
+                                    and isinstance(call.func, ast.Attribute)
+                                    and isinstance(call.func.value, ast.Name)
+                                    and call.func.value.id == "auto"
+                                    for call in node.values)
+                            and [call.func.attr for call in node.values]
+                            == ["find_element", "click_element"]):
+                        guard, action = node.values
+                        if not eval(compile(ast.Expression(guard), "<screen guard>", "eval"), scope):
+                            return True
+                        result = eval(compile(ast.Expression(action), "<screen action>", "eval"), scope)
+                    else:
+                        result = eval(operation_str, scope)
+                else:
+                    result = eval(operation_str, scope)
                 if require_confirmation:
                     if result is True:
                         confirmed = True
