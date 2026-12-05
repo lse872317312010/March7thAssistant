@@ -29,18 +29,41 @@ def test_wins_saved_on_first_result_even_if_last_run_stops(monkeypatch):
 
 def test_visible_control_requires_two_fresh_matching_frames(monkeypatch):
     war = touch.TouchCurrencyWars()
-    labels = [None, (400, 600), (960, 540), (961, 541)]
+    points = [None, (400, 600), (960, 540), (961, 541)]
+    frames = [SimpleNamespace(image=SimpleNamespace(size=(1280, 720)),
+                              label=SimpleNamespace(text="货币战争", point=p, confidence=0.94) if p else None)
+              for p in points]
     def expect(predicate, timeout, message):
-        assert [bool(predicate(point)) for point in labels] == [False, False, False, True]
+        assert [bool(predicate(frame)) for frame in frames] == [False, False, False, True]
+        return frames[-1]
     monkeypatch.setattr(war, "_expect", expect)
     taps = []
     def click(point, kind, **kwargs):
         taps.append(point)
         return True
     monkeypatch.setattr(touch.auto, "click_element", click)
-    war._tap_visible(lambda p: SimpleNamespace(point=p, confidence=0.94) if p else None, "入口未确认")
+    war._tap_visible(lambda f: f.label, "入口未确认")
     assert taps == [(961 / 1920, 541 / 1080, 0, 0)]
 
+
+def test_mobile_entry_does_not_dispatch_after_deadline(monkeypatch):
+    from tasks.weekly.currency_wars import CurrencyWarsBudgetExceeded
+
+    war = touch.TouchCurrencyWars()
+    frames = [SimpleNamespace(image=SimpleNamespace(size=(1280, 720)),
+                              label=SimpleNamespace(text="货币战争", point=(960, 540), confidence=0.94))
+              for _ in range(2)]
+    def expect(predicate, timeout, message):
+        assert not predicate(frames[0])
+        assert predicate(frames[1])
+        war.deadline = 0
+        return frames[1]
+    monkeypatch.setattr(war, "_expect", expect)
+    taps = []
+    monkeypatch.setattr(touch.auto, "click_element", lambda *a, **kw: taps.append(a) or True)
+    with pytest.raises(CurrencyWarsBudgetExceeded):
+        war._tap_visible(lambda f: f.label, "入口未确认")
+    assert not taps
 
 
 def test_phone_preparation_board_uses_mobile_shop_and_bench():

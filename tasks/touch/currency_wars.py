@@ -268,8 +268,8 @@ class TouchCurrencyWars(CurrencyWars):
 
         self._expect(stable, 12, message)
         x, y = previous[1]
-        if not auto.click_element((x / 1920, y / 1080, 0, 0), "crop",
-                                  take_screenshot=False, need_ocr=False):
+        if not self._dispatch_input(auto.click_element, (x / 1920, y / 1080, 0, 0), "crop",
+                                    take_screenshot=False, need_ocr=False):
             raise CurrencyWarsUnavailable(message)
 
     def _guide_label(self, frame, *labels, area):
