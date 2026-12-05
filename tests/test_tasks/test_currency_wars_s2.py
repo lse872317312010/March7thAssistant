@@ -3205,17 +3205,22 @@ def test_auto_toggle_retries_only_while_the_game_still_shows_auto_off(monkeypatc
     assert not state.keys
 
 
-def test_auto_retry_limit_survives_the_next_battle_watch_window(monkeypatch, world):
+def test_stalled_battle_keeps_its_deadline_until_result(monkeypatch, world):
     off = battle(False)
     state = drive(monkeypatch, world, off)
     monkeypatch.setattr(task, "BATTLE_SECONDS", 15)
-
-    assert world.war._watch_battle(off) is off
-    assert world.war._watch_battle(off) is off
+    with pytest.raises(task.CurrencyWarsUnavailable, match="单场战斗超时"):
+        world.war._watch_battle(off)
+    expired = world.now[0]
+    with pytest.raises(task.CurrencyWarsUnavailable, match="单场战斗超时"):
+        world.war._watch_battle(off)
+    assert world.now[0] == expired
     assert state.clicks == [(Page.BATTLE, ui.AUTO_TOGGLE)] * task.MAX_AUTO_ATTEMPTS
 
     assert world.war._watch_battle(page(Page.NODE_RESULT)).page == Page.NODE_RESULT
-    assert world.war._watch_battle(off) is off
+    with pytest.raises(task.CurrencyWarsUnavailable, match="单场战斗超时"):
+        world.war._watch_battle(off)
+    assert world.now[0] >= expired + 15
     assert state.clicks == [(Page.BATTLE, ui.AUTO_TOGGLE)] * (2 * task.MAX_AUTO_ATTEMPTS)
 
 

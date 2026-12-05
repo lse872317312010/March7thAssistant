@@ -446,6 +446,8 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
         def keep_summary(text):
             nonlocal summary
             summary = text
+            if task == "CURRENCY_WARS":
+                bridge.reportSummary(text)
 
         def report_step(name, state, step_summary=None):
             if state == "started":
@@ -470,7 +472,7 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
             return "stopped"
         if succeeded is False:
             return "task_failed"
-        if summary:
+        if summary and task != "CURRENCY_WARS":
             bridge.reportSummary(summary)
         return "success"
     except RunStopRequested:

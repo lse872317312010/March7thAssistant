@@ -4,7 +4,7 @@ from functools import cached_property
 from module.automation import auto
 from module.logger import log
 from module.screen import screen
-from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsRecoverable, CurrencyWarsUnavailable
+from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsReadTimeout, CurrencyWarsRecoverable, CurrencyWarsUnavailable
 from tasks.weekly.currency_wars_ui import BoardLayout, Frame, Page, ShopLayout
 from utils.pause import pause_ctl
 
@@ -151,6 +151,13 @@ class TouchCurrencyWars(CurrencyWars):
         return None
 
     def _open_homepage(self, frame):
+        if self._world_interaction(frame):
+            try:
+                return self._enter_from_world()
+            except CurrencyWarsReadTimeout:
+                if self.frame is not None and self.frame.page == Page.HOME:
+                    return self.frame
+                log.info("公馆交互未确认，改由星际和平指南进入")
         screen.change_to("guide5", max_recursion=0, autotry=False)
         self._tap_visible(
             lambda f: self._guide_label(f, "货币战争", area=(0, 130, 950, 1050)),
@@ -165,10 +172,11 @@ class TouchCurrencyWars(CurrencyWars):
         self._tap_visible(participate, "未确认货币战争详情和前往参与按钮")
         frame = self._expect(lambda f: f.page == Page.HOME or self._world_interaction(f),
                              25, "未识别到货币战争首页或朝露公馆交互提示")
-        if frame.page != Page.HOME:
-            self._tap_visible(self._world_interaction, "未确认朝露公馆的货币战争交互提示")
-            frame = self._expect(lambda f: f.page == Page.HOME, 15, "未识别到货币战争首页")
-        return frame
+        return frame if frame.page == Page.HOME else self._enter_from_world()
+
+    def _enter_from_world(self):
+        self._tap_visible(self._world_interaction, "未确认朝露公馆的货币战争交互提示")
+        return self._expect(lambda f: f.page == Page.HOME, 15, "未识别到货币战争首页")
 
     @staticmethod
     def _world_interaction(frame):

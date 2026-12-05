@@ -345,6 +345,7 @@ class CurrencyWars:
         self.default_sale_skips = set()
         self.overflow_moves = set()
         self.reserve_sales = {}
+        self.battle_deadline = None
         self.battle_auto_attempts = 0
         self.battle_auto_retry_at = None
         self.deferred_operations = set()
@@ -559,7 +560,9 @@ class CurrencyWars:
                                 take_screenshot=False, need_ocr=False)
         if pos is None:
             raise CurrencyWarsActionUnready("未能映射游戏窗口点击坐标")
-        return self._dispatch_input(auto.click_element_with_pos, pos, press_duration=hold,
+        # 手机普通点击由设备端一次完成按下和释放；箱子等显式长按保留专用时长。
+        duration = 0 if self.ui_profile == "touch_720" and hold == CLICK_HOLD else hold
+        return self._dispatch_input(auto.click_element_with_pos, pos, press_duration=duration,
                                     mark_sent=mark_sent, before_input=before_click)
 
     def _drag(self, frame, start, end, *, page=Page.BOARD, mark_sent=None, before_drag=None):
@@ -4491,7 +4494,8 @@ class CurrencyWars:
         return self._advance_board(frame, fight)
 
     def _watch_battle(self, frame):
-        started = time.monotonic()
+        if self.battle_deadline is None:
+            self.battle_deadline = time.monotonic() + BATTLE_SECONDS
         auto_enabled = game_option_enabled(cfg, "auto_battle_detect_enable")
         off_frames = 0
         next_context = None
@@ -4501,7 +4505,7 @@ class CurrencyWars:
             self.battle_auto_retry_at = time.monotonic() + AUTO_RETRY_SECONDS
 
         # 游戏开着自动且战斗 HUD 始终存活时，仍有整局和单场的有界超时。
-        while time.monotonic() - started < BATTLE_SECONDS:
+        while True:
             if frame.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
                 break
             if frame.page != Page.BATTLE:
@@ -4510,7 +4514,9 @@ class CurrencyWars:
                 if current is not None and current == next_context:
                     break
                 next_context = current
-            elif frame.auto_off:
+            if time.monotonic() >= self.battle_deadline:
+                raise CurrencyWarsUnavailable("单场战斗超时，未确认结算或转场，已保留当前对局")
+            if frame.page == Page.BATTLE and frame.auto_off:
                 next_context = None
                 off_frames += 1
                 retry_at = self.battle_auto_retry_at
@@ -4523,14 +4529,12 @@ class CurrencyWars:
                         log.debug(f"自动战斗输入尚未发出：{error}")
                 elif off_frames == 2 and not auto_enabled:
                     log.warning("游戏自动战斗已关闭，等待当前战斗结束")
-            else:
+            elif frame.page == Page.BATTLE:
                 next_context = None
                 off_frames = 0
             time.sleep(1)
             frame = self._observe()
-        else:
-            log.warning("当前战斗耗时较长，重新读取战斗与结算画面")
-            return frame
+        self.battle_deadline = None
         self.battle_auto_attempts = 0
         self.battle_auto_retry_at = None
         return frame
@@ -6814,6 +6818,7 @@ class CurrencyWars:
         self.default_sale_skips.clear()
         self.overflow_moves.clear()
         self.reserve_sales.clear()
+        self.battle_deadline = None
         self.battle_auto_attempts = 0
         self.battle_auto_retry_at = None
         self._reset_supply()
@@ -6884,6 +6889,8 @@ class CurrencyWars:
             if tried_conflict is not None and frame.page != Page.BOARD:
                 same_stage = prepare_failures = preparation_fallbacks = 0
                 tried_conflict = None
+            if frame.page in ACTIVE_PAGES and frame.page != Page.BATTLE:
+                self.battle_deadline = None
             if frame.page in ACTIVE_PAGES:
                 self._last_match_page = frame.page
             if frame.page in (Page.HOME, Page.WEEKLY):

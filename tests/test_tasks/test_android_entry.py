@@ -1482,3 +1482,22 @@ def test_close_still_shuts_down_when_restoring_audio_fails(entry, monkeypatch):
     client.close.assert_called_once_with()
     # 恢复没有确认，下次打开 App 时还要再检查一遍音频。
     assert ("audioRecoveryPending", False) not in bridge.calls
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_currency_wins_reported_before_a_later_stop_or_failure(entry, device, monkeypatch, stopped):
+    from tasks.touch import currency_wars
+    from utils.pause import RunStopRequested
+
+    bridge = Bridge()
+    def run(*, on_summary):
+        on_summary("货币战争已胜利 1 局")
+        assert bridge.summary == "货币战争已胜利 1 局"
+        on_summary("货币战争已胜利 2 局")
+        if stopped:
+            raise RunStopRequested()
+        return False
+
+    monkeypatch.setattr(currency_wars, "run_loop", run)
+    assert start(entry, "CURRENCY_WARS", bridge) == ("stopped" if stopped else "task_failed")
+    assert bridge.summary == "货币战争已胜利 2 局"

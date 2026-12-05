@@ -325,6 +325,7 @@ private fun Timeline(state: TaskState) {
         else -> StepState.PENDING to tr(R.string.timeline_result)
     }
     StepItem(5, text, result, last = true) {
+        if (state.phase != TaskPhase.SUCCEEDED) state.summary?.let { BodyText(it) }
         when (state.phase) {
             TaskPhase.SUCCEEDED -> state.summary?.let { BodyText(it) }
             TaskPhase.FAILED -> BodyText(

@@ -214,3 +214,21 @@ def test_missing_parity_dependency_cannot_fall_back_to_checkout(packaged_project
     assert result.returncode != 0
     assert "ModuleNotFoundError" in result.stdout + result.stderr
     assert missing in result.stdout + result.stderr
+
+
+def test_packaged_reward_dialog_can_close_when_ocr_misses_footer(packaged_project, monkeypatch):
+    from PIL import Image
+    from tasks.touch.currency_wars import TouchFrame
+    from tasks.weekly import currency_wars_ui as ui
+
+    image = Image.new("RGB", (1920, 1080), "#303030")
+    with Image.open(ROOT / "assets/images/zh_CN/base/click_close.png") as icon:
+        image.paste(icon.convert("RGB"), (815, 890))
+    monkeypatch.chdir(packaged_project)
+    ui.template.cache_clear()
+    try:
+        frame = TouchFrame(image.resize((1280, 720)), (ui.Label("获得物品", (950, 425)),))
+        assert frame.page == ui.Page.REWARD_RECEIPT
+        assert frame.reward_close() is not None
+    finally:
+        ui.template.cache_clear()

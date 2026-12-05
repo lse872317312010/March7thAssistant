@@ -188,3 +188,37 @@ def test_mobile_encounter_confirms_the_lowest_highlighted_card(monkeypatch):
     observations = iter([correct, board])
     assert war._play_step(correct) is board
     assert clicks == [(961, 990)]
+
+
+def test_world_entry_uses_visible_interaction_before_guide(monkeypatch):
+    war = touch.TouchCurrencyWars()
+    image = Image.new("RGB", (1280, 720))
+    world = touch.TouchFrame(image, (Label("朝露公馆", (120, 50)), Label("货币战争", (1300, 600))))
+    home = touch.TouchFrame(image, ())
+    home.__dict__["page"] = Page.HOME
+    observations = iter([world, world, home])
+    monkeypatch.setattr(war, "_observe", lambda: next(observations))
+    clicks = []
+    def click(point, *args, **kwargs):
+        clicks.append(point)
+        return True
+    monkeypatch.setattr(touch.auto, "click_element", click)
+    assert war._open_homepage(world) is home
+    assert clicks == [(1300 / 1920, 600 / 1080, 0, 0)]
+
+
+def test_mobile_click_uses_device_tap_but_preserves_box_hold(monkeypatch):
+    from tasks.weekly import currency_wars as shared
+    war = touch.TouchCurrencyWars()
+    frame = touch.TouchFrame(Image.new("RGB", (1280, 720)), ())
+    frame.__dict__["page"] = Page.BOARD
+    war.frame = frame
+    monkeypatch.setattr(touch.auto, "find_element", lambda *args, **kwargs: (100, 100))
+    durations = []
+    def click(pos, *, press_duration):
+        durations.append(press_duration)
+        return True
+    monkeypatch.setattr(touch.auto, "click_element_with_pos", click)
+    assert war._tap(frame, (150, 150))
+    assert war._tap(frame, (150, 150), hold=shared.BOX_HOLD)
+    assert durations == [0, shared.BOX_HOLD]
