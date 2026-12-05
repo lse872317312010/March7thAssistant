@@ -1710,6 +1710,68 @@ def test_team_selection_preserves_existing_characters(runtime, partial):
     auto.press_key.assert_not_called()
 
 
+def _render_team_slots(filled_indices, *, bg_rgb=(70, 28, 28)):
+    import cv2
+    import numpy as np
+
+    image = Image.new("RGB", (1920, 1080), (20, 15, 18))
+    pixels = np.asarray(image).copy()
+    sample = cv2.cvtColor(ui.template("./assets/images/share/universe/empty_character_slot.png"), cv2.COLOR_BGR2RGB)
+    height, width = sample.shape[:2]
+    for index, x in enumerate(ui.TEAM_SLOTS):
+        pixels[940:995, x-28:x+28] = bg_rgb
+        if index in filled_indices:
+            pixels[949:989, x-20:x+20] = (230, 195, 165)
+        else:
+            top = 967 - height // 2
+            left = x - width // 2
+            patch = np.maximum(np.asarray(bg_rgb, dtype=np.uint8), sample)
+            pixels[top:top+height, left:left+width] = patch
+    return Image.fromarray(pixels)
+
+
+@pytest.mark.parametrize("filled", [(), (0,), (0, 2), (0, 1, 2, 3)])
+def test_team_size_excludes_empty_slots_on_tinted_background(filled):
+    frame = ui.Frame(_render_team_slots(filled, bg_rgb=(70, 28, 28)))
+    assert frame.empty_team is (len(filled) == 0)
+    assert frame.team_size == len(filled)
+
+
+def test_choose_team_downloads_when_empty_slots_sit_on_red_setup_background(runtime):
+    module, _, _, _, _ = runtime
+    task = module.UnknowableDomain()
+    frame = ui.Frame(_render_team_slots((), bg_rgb=(70, 28, 28)), [ui.Label("启动「模拟宇宙」", (1676, 969))])
+    downloaded = SimpleNamespace(page="setup", team_size=4)
+    task._download_team = Mock(return_value=downloaded)
+    assert frame.empty_team is True
+    assert frame.team_size == 0
+    assert task._choose_team(frame) is downloaded
+    task._download_team.assert_called_once_with(frame)
+
+
+def test_configure_tendency_waits_for_close_animation_before_team_check(runtime):
+    module, clock, _, _, auto = runtime
+    task = module.UnknowableDomain()
+    tendency_frame = ui.Frame(auto.screenshot, [
+        ui.Label("请选择倾向", (960, 200)),
+        ui.Label("终结技", (720, 705)),
+        ui.Label("适合以终结技为主的队伍", (960, 885)),
+        ui.Label("确认", (960, 980)),
+    ])
+    setup_labels = [ui.Label("启动「模拟宇宙」", (1676, 969)), ui.Label("终结技", (1300, 845))]
+    fading_setup = ui.Frame(_render_team_slots((0,), bg_rgb=(70, 28, 28)), setup_labels)
+    settled_setup = ui.Frame(_render_team_slots((), bg_rgb=(70, 28, 28)), setup_labels)
+    observed = iter([fading_setup, settled_setup])
+    task._observe = Mock(side_effect=lambda: next(observed))
+    auto.click_element_with_pos.return_value = True
+
+    start = clock.now
+    result = task._configure_tendency(tendency_frame)
+    assert result is settled_setup
+    assert result.empty_team is True and result.team_size == 0
+    assert clock.now - start == pytest.approx(.65)
+
+
 @pytest.mark.parametrize("number", [0, 20])
 def test_invalid_empty_team_preset_is_reported_before_input(runtime, number):
     module, _, config, _, auto = runtime
@@ -1724,11 +1786,13 @@ def team_download_world(runtime, monkeypatch, *, fault="normal", number=1, task_
     from utils.pause import RunStopRequested
 
     module, clock, config, control, auto = runtime
+    from tasks.base import list_drag
+    monkeypatch.setattr(list_drag, "time", module.time)
     config['unknowable_team_number'] = number
     task = (task_class or module.UnknowableDomain)(preserve_run=True)
     task.deadline = clock.now+120
     state = dict(page="home" if chapter else "setup", selected=False, ready_at=0, actions=[], capture_failed=False,
-                 scrolled=False)
+                  scrolled=fault in ("scrolled", "missed_top_drag"), chosen_team=None, reset_drags=0)
 
     def make_frame():
         page = state['page']
@@ -1745,11 +1809,17 @@ def team_download_world(runtime, monkeypatch, *, fault="normal", number=1, task_
                       ui.Label('适合以终结技为主的队伍', (960, 885)), ui.Label("确认", (960, 980))]
         elif page == "scepter":
             labels = [ui.Label("选择权杖", (960, 145))]
+        elif page == "path_switch":
+            labels = [ui.Label("提示", (960, 342)),
+                      ui.Label("是否切换为队伍中预设的命途？", (956, 610)),
+                      ui.Label("请注意不同命途下，角色装备的光锥和遗器各自独立", (960, 642)),
+                      ui.Label("取消", (770, 744)), ui.Label("确认", (1188, 743))]
         elif page in ("characters", "presets"):
             labels += [ui.Label("角色列表", (170, 88)), ui.Label("预设编队", (427, 88))]
             if page == "presets":
                 visible = range(5, 10) if state['scrolled'] else range(1, 5)
-                labels += [ui.Label(f"队伍{i}", (76, 154+207*(i-min(visible)))) for i in visible]
+                labels += [ui.Label(f"自定义编队{i}" if fault == "renamed" else f"队伍{i}",
+                                    (76, 154+207*(i-min(visible)))) for i in visible]
                 if state['selected']:
                     selected_y = 154+207*(number-min(visible))
                     labels.append(ui.Label("已启用", (510, selected_y+(207 if fault == "wrong_badge" else 0))))
@@ -1758,12 +1828,25 @@ def team_download_world(runtime, monkeypatch, *, fault="normal", number=1, task_
         frame.empty_team = not downloaded
         return frame
 
-    def capture():
+    def capture(*args, crop=None):
+        control.checkpoint()
         if fault == "capture" and state['page'] == "characters" and not state['capture_failed']:
             state['capture_failed'] = True
             raise RuntimeError("角色列表首帧暂时不可用")
         if fault == "deadline" and state['page'] == "presets":
             clock.now = task.deadline
+        image = Image.new("RGB", (1920, 1080), (100, 100, 100) if state['scrolled'] else (40, 40, 40))
+        if state['page'] == "presets":
+            image.paste("white", (305, 76, 550, 103))
+        if crop is not None:
+            left, top, width, height = (round(crop[0]*1920), round(crop[1]*1080),
+                                        round(crop[2]*1920), round(crop[3]*1080))
+            auto.screenshot = image.crop((left, top, left+width, top+height))
+            auto.screenshot_pos = (left, top, width, height)
+        else:
+            auto.screenshot = image
+            auto.screenshot_pos = (0, 0, 1920, 1080)
+        return auto.screenshot, auto.screenshot_pos, 1
 
     def click(box, **kwargs):
         point = box[0]
@@ -1790,11 +1873,34 @@ def team_download_world(runtime, monkeypatch, *, fault="normal", number=1, task_
             state['actions'].append("open_presets")
             state['page'] = "presets"
         elif page == "presets":
-            state['actions'].append(f"choose_team_{number}")
+            chosen = 1 if point == ui.FIRST_TEAM else number
+            if chosen == 1:
+                assert not state['scrolled'], "固定点击第一队前必须回到列表顶部"
+            state['actions'].append(f"choose_team_{chosen}")
+            if fault == "missed_click" and state['actions'].count(f"choose_team_{chosen}") == 1:
+                return False
+            state['chosen_team'] = chosen
+            if fault.startswith("path_switch"):
+                state['page'] = "path_switch"
+                return True
             state['selected'] = True
-            state['ready_at'] = clock.now+(2.2 if fault == "late" else 0)
+            state['ready_at'] = clock.now+(2.2 if fault in ("late", "missing_receipt") else 0)
             if fault == "stop":
                 control.checkpoint.side_effect = RunStopRequested()
+            if fault == "missing_receipt":
+                return False
+        elif page == "path_switch":
+            assert point == (1188, 743), "命途切换提示必须点击右侧确认按钮"
+            state['actions'].append("confirm_path_switch")
+            if fault == "path_switch_missed" and state['actions'].count("confirm_path_switch") == 1:
+                return True
+            if fault == "path_switch_stop":
+                control.checkpoint.side_effect = RunStopRequested()
+            if fault == "path_switch_failed":
+                return True
+            state['page'] = "presets"
+            state['selected'] = True
+            state['ready_at'] = clock.now+(2.2 if fault == "path_switch_late" else 0)
         return True
 
     def key(key, **kwargs):
@@ -1802,10 +1908,24 @@ def team_download_world(runtime, monkeypatch, *, fault="normal", number=1, task_
         state['actions'].append("close_presets")
         state['page'] = "setup"
 
-    def drag(*args, **kwargs):
+    def drag(start, end, *args, **kwargs):
+        from module.automation.input_base import input_deadline_reached
+        control.checkpoint()
+        if input_deadline_reached(clock.now):
+            return False
         assert state['page'] == "presets"
         state['actions'].append("scroll_presets")
-        state['scrolled'] = True
+        if end[1] > start[1]:
+            state['reset_drags'] += 1
+            if fault == "missed_top_drag" and state['reset_drags'] == 1:
+                return True
+            if fault == "top_stop":
+                control.checkpoint.side_effect = RunStopRequested()
+            if fault == "top_deadline":
+                clock.now = task.deadline
+            if fault == "top_unavailable":
+                return False
+        state['scrolled'] = end[1] < start[1]
         return True
 
     auto.take_screenshot.side_effect = capture
@@ -1822,7 +1942,7 @@ def test_entry_downloads_empty_team_and_checks_receipt_before_start(runtime, mon
 
     module, _, _, _, auto = runtime
     task, state = team_download_world(runtime, monkeypatch, fault=fault)
-    if fault in ("unavailable", "wrong_badge", "deadline", "stop"):
+    if fault in ("unavailable", "deadline", "stop"):
         error = {"deadline": module.UnknowableTimeout, "stop": RunStopRequested}.get(fault, module.UnknowableError)
         with pytest.raises(error):
             task._enter()
@@ -1830,9 +1950,10 @@ def test_entry_downloads_empty_team_and_checks_receipt_before_start(runtime, mon
         assert state['actions'].count("choose_team_1") <= 2
     else:
         assert task._enter().page == "scepter"
-        assert state['actions'][-5:] == ["open_characters", "open_presets", "choose_team_1", "close_presets", "start"]
+        assert [action for action in state['actions'] if action != "scroll_presets"][-5:] == [
+            "open_characters", "open_presets", "choose_team_1", "close_presets", "start"]
         assert state['actions'].count("choose_team_1") == 1
-        auto.drag_mouse.assert_not_called()
+        assert state['reset_drags'] == 2
 
 
 def test_empty_team_selection_scrolls_to_configured_preset(runtime, monkeypatch):
@@ -1841,14 +1962,127 @@ def test_empty_team_selection_scrolls_to_configured_preset(runtime, monkeypatch)
     assert state['actions'][-5:] == ["open_presets", "scroll_presets", "choose_team_7", "close_presets", "start"]
 
 
-def test_missing_preset_stops_after_bounded_search_without_starting(runtime, monkeypatch):
+@pytest.mark.parametrize("number", [1, 2])
+@pytest.mark.parametrize("fault", ["path_switch", "path_switch_late", "path_switch_missed",
+                                   "path_switch_failed", "path_switch_stop"])
+def test_empty_team_selection_confirms_path_switch_prompt(runtime, monkeypatch, number, fault):
+    from utils.pause import RunStopRequested
+
+    module, _, _, _, _ = runtime
+    task, state = team_download_world(runtime, monkeypatch, number=number, fault=fault)
+    if fault in ("path_switch_failed", "path_switch_stop"):
+        expected = RunStopRequested if fault == "path_switch_stop" else module.UnknowableError
+        with pytest.raises(expected):
+            task._enter()
+        assert "close_presets" not in state['actions'] and "start" not in state['actions']
+    else:
+        assert task._enter().page == "scepter"
+        assert state['chosen_team'] == number
+        assert [action for action in state['actions'] if action != "scroll_presets"][-6:] == [
+            "open_characters", "open_presets", f"choose_team_{number}",
+            *(["confirm_path_switch"] * (2 if fault == "path_switch_missed" else 1)),
+            "close_presets", "start"][-6:]
+        assert state['actions'].count("confirm_path_switch") == (2 if fault == "path_switch_missed" else 1)
+        assert state['actions'].count("start") == 1
+
+
+def test_restart_cancels_stray_path_switch_prompt(runtime):
+    module, _, _, _, auto = runtime
+    task = module.UnknowableDomain()
+    path_switch = ui.Frame(auto.screenshot, [
+        ui.Label("提示", (960, 342)),
+        ui.Label("是否切换为队伍中预设的命途？", (956, 610)),
+        ui.Label("取消", (770, 744)),
+        ui.Label("确认", (1188, 743)),
+    ])
+    home = ui.Frame(auto.screenshot, [ui.Label("不可知域", (153, 80)), ui.Label("谁人的陵寝", (1180, 518))])
+    assert path_switch.page == "path_switch"
+    observed = iter([path_switch, home])
+    task._observe = Mock(side_effect=lambda: next(observed))
+    task._enter = Mock()
+    task._restart()
+    auto.click_element_with_pos.assert_called_once_with(((770, 744), (770, 744)))
+    auto.press_key.assert_not_called()
+
+
+def test_missing_preset_falls_back_to_first_without_changing_configured_number(runtime, monkeypatch):
     module, clock, _, _, _ = runtime
     task, state = team_download_world(runtime, monkeypatch, number=19)
-    with pytest.raises(module.UnknowableError, match="未找到预设队伍 19"):
-        task._enter()
-    assert state['actions'].count("scroll_presets") == 8
-    assert "start" not in state['actions'] and not state['selected']
+    assert task._enter().page == "scepter"
+    assert state['actions'].count("scroll_presets") == 11
+    assert state['chosen_team'] == 1 and task.team_number == 19
+    assert state['actions'].count("start") == 1
     assert clock.now < task.deadline
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_preset_panel_uses_active_tab_instead_of_team_names(selected):
+    image = Image.new("RGB", (1920, 1080))
+    if selected:
+        image.paste("white", (305, 76, 550, 103))
+    frame = ui.Frame(image, [ui.Label("角色列表", (170, 88)), ui.Label("预设编队", (427, 88)),
+                             ui.Label("自定义队名", (76, 154))])
+    assert frame.preset_panel is selected
+
+
+@pytest.mark.parametrize("number", [1, 7])
+def test_renamed_presets_fall_back_to_first_without_reading_its_name(runtime, monkeypatch, number):
+    task, state = team_download_world(runtime, monkeypatch, fault="renamed", number=number)
+    find = ui.Frame.find
+
+    def find_without_first_name(frame, *targets, **kwargs):
+        assert "队伍1" not in targets, "固定位置选择第一队不应查找队名"
+        return find(frame, *targets, **kwargs)
+
+    monkeypatch.setattr(ui.Frame, "find", find_without_first_name)
+    assert task._enter().page == "scepter"
+    assert state['chosen_team'] == 1
+    assert state['actions'].count("choose_team_1") == 1
+    assert state['actions'].count("start") == 1
+
+
+@pytest.mark.parametrize("fault", ["scrolled", "missed_top_drag", "missing_receipt", "missed_click"])
+def test_first_preset_recovers_list_position_and_missing_input_receipts(runtime, monkeypatch, fault):
+    task, state = team_download_world(runtime, monkeypatch, fault=fault)
+    assert task._enter().page == "scepter"
+    assert state['chosen_team'] == 1 and not state['scrolled']
+    assert state['actions'].count("choose_team_1") == (2 if fault == "missed_click" else 1)
+    assert state['actions'].count("start") == 1
+
+
+def test_first_preset_unconfirmed_top_warns_and_continues(runtime, monkeypatch):
+    module, _, _, _, _ = runtime
+    task, state = team_download_world(runtime, monkeypatch, fault="top_unavailable")
+    assert task._enter().page == "scepter"
+    assert state['actions'].count("choose_team_1") == state['actions'].count("start") == 1
+    assert any("按已到顶继续" in item.args[0] for item in module.log.warning.call_args_list)
+    assert not any("列表已回到顶部" in item.args[0] for item in module.log.info.call_args_list)
+
+
+@pytest.mark.parametrize("fault", ["top_stop", "top_deadline"])
+def test_first_preset_does_not_click_or_start_after_reset_stops(runtime, monkeypatch, fault):
+    from utils.pause import RunStopRequested
+    module, _, _, _, _ = runtime
+    task, state = team_download_world(runtime, monkeypatch, fault=fault)
+    error = {"top_stop": RunStopRequested, "top_deadline": module.UnknowableTimeout}.get(
+        fault, module.UnknowableError)
+    with pytest.raises(error):
+        task._enter()
+    assert not state['selected'] and state['reset_drags'] == 1
+    assert "start" not in state['actions']
+
+
+@pytest.mark.parametrize("page", ["setup", "presets"])
+def test_existing_downloaded_characters_are_kept_without_preset_selection(runtime, monkeypatch, page):
+    task, state = team_download_world(runtime, monkeypatch, fault="renamed")
+    state.update(page=page, selected=True)
+    frame = task._choose_team(task._observe())
+    assert frame.team_size == 4 and not frame.team_panel
+    assert task._enter().page == "scepter"
+    assert state['actions'].count("start") == 1
+    assert state['actions'].count("close_presets") == int(page == "presets")
+    assert not any(action in ("open_characters", "open_presets") or action.startswith("choose_team_")
+                   for action in state['actions'])
 
 
 @pytest.mark.parametrize("opening", ["event", "domain_tutorial"])

@@ -14,6 +14,7 @@ from module.config.platform import get_control_backend, get_ui_profile
 from module.game import get_game_controller
 from module.logger import log
 from module.screen import screen
+from tasks.base.list_drag import drag_to_edge
 from tasks.base.task_steps import GameRecoveryError
 from tasks.base.universe_expansion import ExpansionSelectionError, select_expansion, selected_expansion
 from tasks.weekly import unknowable_ui as ui
@@ -41,6 +42,11 @@ class UnknowableReviewRequired(UnknowableUnavailable):
 class UnknowableStoryRequired(UnknowableUnavailable):
     reason = "unknowable_story_required"
     notification_message = "不可知域已停止：请手动完成「混沌涟漪」后再运行。"
+
+
+class UnknowableTombLocked(UnknowableUnavailable):
+    reason = "unknowable_tomb_locked"
+    notification_message = "不可知域已停止：主界面尚未解锁「谁人的陵寝」，请先手动通关前置剧情关卡后再运行。"
 
 
 class UnknowableDomain:
@@ -221,7 +227,8 @@ class UnknowableDomain:
                 self._sleep(.25)
                 frame = None
 
-    def _action(self, frame, locate, done, message, *, seconds=15, attempts=3, receipt_seconds=3):
+    def _action(self, frame, locate, done, message, *, seconds=15, attempts=3, receipt_seconds=3,
+                wait_on_input_error=False):
         """一个操作共用发送、等待和重试预算，先等迟到回执再考虑重发。"""
         with self._operation(seconds):
             sent_count = 0
@@ -234,7 +241,13 @@ class UnknowableDomain:
                     self._sleep(.4)
                     frame = self._observe()
                     continue
-                self._click(frame, point)
+                try:
+                    self._click(frame, point)
+                except UnknowableError:
+                    if not wait_on_input_error:
+                        raise
+                    self._check()
+                    log.warning("选队输入回执缺失，等待实际画面确认")
                 sent_count += 1
                 until = min(time.monotonic()+receipt_seconds, self.operation_deadline)
                 while time.monotonic() < until:
@@ -341,7 +354,7 @@ class UnknowableDomain:
                     if self.completed < count:
                         self._reset_match()
                         needs_entry = True
-                except (UnknowableStoryRequired, UnknowableReviewRequired, UnknowableTimeout,
+                except (UnknowableStoryRequired, UnknowableTombLocked, UnknowableReviewRequired, UnknowableTimeout,
                         GameWindowLost, InputInterrupted):
                     raise
                 except Exception as exc:
@@ -372,6 +385,8 @@ class UnknowableDomain:
             return True
         except UnknowableStoryRequired as exc:
             raise self._terminal(exc, UnknowableStoryRequired) from exc
+        except UnknowableTombLocked as exc:
+            raise self._terminal(exc, UnknowableTombLocked) from exc
         except UnknowableTimeout as exc:
             raise self._terminal(exc, UnknowableTimeout) from exc
         finally:
@@ -451,6 +466,7 @@ class UnknowableDomain:
     def _choose_team(self, frame):
         """与差分宇宙、饰品提取一样，空队伍时从预设编队下载角色。"""
         if frame.team_size:
+            log.info(f"不可知域已有 {frame.team_size} 名角色，沿用当前编队")
             if frame.team_panel:
                 self._key("esc")
                 return self._wait(lambda f: f.page == "setup" and not f.team_panel and f.team_size > 0, 10)
@@ -460,27 +476,57 @@ class UnknowableDomain:
         return self._download_team(frame)
 
     def _download_team(self, frame):
-        with self._operation(65):
+        with self._operation(90):
+            log.info(f"不可知域当前编队为空，尝试预设队伍 {self.team_number}")
             if not frame.team_panel:
                 frame = self._action(frame, lambda f: (1150, 969) if f.page == "setup" and f.empty_team else None,
                                      lambda f: f.team_panel, "未能打开下载角色列表", attempts=2)
-            frame = self._text_action(frame, "预设编队", lambda f: any(
-                f.has(f"队伍{number}", area=(0, 115, 350, 1015)) for number in range(1, 20)),
+            frame = self._text_action(frame, "预设编队", lambda f: f.preset_panel,
                 "未能打开预设编队", area=(0, 0, 580, 170), attempts=2)
-            for _ in range(8):
-                if frame.has(f"队伍{self.team_number}", area=(0, 115, 350, 1015)):
-                    break
-                self._send(auto.drag_mouse, (430/1920, 850/1080), (430/1920, 350/1080), duration=.6)
-                self._sleep(.6)
+            team = self.team_number
+            if team != 1:
+                for _ in range(8):
+                    if frame.has(f"队伍{team}", area=(0, 115, 350, 1015)):
+                        break
+                    self._send(auto.drag_mouse, (430/1920, 850/1080), (430/1920, 350/1080), duration=.6)
+                    self._sleep(.6)
+                    frame = self._observe()
+                else:
+                    log.warning(f"未找到不可知域预设队伍 {team}，尝试固定位置选择第一队")
+                    team = 1
+            if team == 1:
+                self._check()
+                at_top = drag_to_edge(auto, (430/1920, 350/1080), (430/1920, 850/1080),
+                                      crop=(20/1920, 130/1080, 540/1920, 870/1080),
+                                      max_drags=12, duration=.6, end_pause=.2, settle=.4)
+                self._check()
+                if not at_top:
+                    log.warning("未能确认不可知域预设编队列表已到顶部，按已到顶继续选择第一队")
+                else:
+                    log.info("不可知域预设编队列表已回到顶部，按固定位置选择第一队")
                 frame = self._observe()
+                locate = lambda f: ui.FIRST_TEAM if f.preset_panel else None
             else:
-                raise UnknowableError(f"未找到预设队伍 {self.team_number}，请检查该队伍是否已配置")
-            frame = self._text_action(frame, f"队伍{self.team_number}", lambda f: f.preset_enabled(self.team_number),
-                                      f"预设队伍 {self.team_number} 未确认启用或下载角色",
-                                      area=(0, 115, 350, 1015), seconds=15, attempts=2)
-            self._key("esc")
-            frame = self._wait(lambda f: f.page == "setup" and not f.team_panel and f.team_size > 0, 10)
-            log.info(f"已下载预设队伍 {self.team_number}，确认 {frame.team_size} 名角色可用")
+                locate = lambda f: label.point if f.preset_panel and (
+                    label := f.find(f"队伍{team}", area=(0, 115, 350, 1015))) else None
+            frame = self._action(
+                frame, locate,
+                lambda f: f.page == "path_switch" or f.page == "setup" and f.team_size > 0,
+                f"预设队伍 {team} 未确认下载角色", seconds=15, attempts=2,
+                wait_on_input_error=True)
+            if frame.page == "path_switch":
+                log.info("检测到预设编队命途切换提示，确认切换命途")
+                frame = self._action(
+                    frame,
+                    lambda f: label.point if f.page == "path_switch" and (
+                        label := f.find("确认", "确认启用", area=(960, 660, 1450, 880))) else None,
+                    lambda f: f.page == "setup" and f.team_size > 0,
+                    f"预设队伍 {team} 确认切换命途后未确认下载角色", seconds=15, attempts=3,
+                    wait_on_input_error=True)
+            if frame.team_panel:
+                self._key("esc")
+                frame = self._wait(lambda f: f.page == "setup" and not f.team_panel and f.team_size > 0, 10)
+            log.info(f"已下载预设队伍 {team}，确认 {frame.team_size} 名角色可用")
             return frame
 
     def _quick_office_entry(self, frame):
@@ -525,6 +571,64 @@ class UnknowableDomain:
                                      lambda f: f.page == "home", "进入不可知域失败", seconds=20)
         return frame
 
+    def _tomb_locked_error(self, frame, *, resume_only=False):
+        chapters = "、".join(ui.FRACTAL_STORY_LEVELS)
+        in_progress = frame.has("进行中", area=(300, 150, 1700, 950))
+        if resume_only:
+            reason = f"「{ui.TOMB_LEVEL}」与「庸众集」均尚未解锁" if self.mode == "庸众集" else f"暂离重进仅支持「{ui.TOMB_LEVEL}」"
+            return UnknowableTombLocked(
+                f"暂离后回到不可知域主界面，未检测到「{ui.TOMB_LEVEL}」（该关卡尚未解锁），"
+                f"{reason}，无法自动继续前置剧情关卡（{chapters}）的进度。"
+                f"请先在游戏内手动点击主界面「进行中」关卡的「继续进度」完成当前对局，"
+                f"并手动通关前置剧情关卡解锁「{ui.TOMB_LEVEL}」后再运行；"
+                f"若希望继续辅助当前剧情关卡，请手动继续进度进入区域后再使用「中途接管」（unknowabletemp），"
+                f"遇到剧情或暂离回主界面时需人工处理")
+        if self.mode == "庸众集":
+            return UnknowableTombLocked(
+                f"在不可知域主界面未检测到「{ui.TOMB_LEVEL}」（该关卡尚未解锁），「庸众集」也尚未解锁。"
+                f"请先在游戏内手动通关前置剧情关卡（{chapters}），解锁并完成「{ui.TOMB_LEVEL}」及后续「混沌涟漪」剧情，"
+                f"开启「庸众集」后再运行不可知域任务")
+        if in_progress:
+            return UnknowableTombLocked(
+                f"在不可知域主界面未检测到「{ui.TOMB_LEVEL}」（该关卡尚未解锁），前置剧情关卡（{chapters}）尚未适配，无法自动进入或继续。"
+                f"主界面存在「进行中」的剧情关卡进度，请先在游戏内手动点击该关卡继续并通关前置剧情关卡，"
+                f"解锁「{ui.TOMB_LEVEL}」后再运行；"
+                f"若希望辅助当前剧情关卡，请先手动进入关卡区域后再使用「中途接管」（unknowabletemp），"
+                f"遇到剧情或暂离回主界面时需人工处理")
+        return UnknowableTombLocked(
+            f"在不可知域主界面未检测到「{ui.TOMB_LEVEL}」（该关卡尚未解锁），前置剧情关卡（{chapters}）尚未适配，无法自动进入。"
+            f"请先在游戏内手动通关前置剧情关卡解锁「{ui.TOMB_LEVEL}」后再运行不可知域任务；"
+            f"若希望辅助剧情关卡，请先手动进入关卡区域后再使用「中途接管」（unknowabletemp），"
+            f"但遇到剧情或暂离回主界面时需人工处理")
+
+    def _ensure_tomb_unlocked(self, frame, *, resume_only=False, wait_for_tomb=True):
+        """确认主界面已出现「谁人的陵寝」；仅见前置剧情关卡时连续多帧复核后停止。"""
+        def unlocked(current):
+            if current.page != "home" or getattr(current, "home_mode", None) == "庸众集":
+                return True
+            if not hasattr(current, "has"):
+                return True
+            return (current.has(ui.TOMB_LEVEL, area=(300, 150, 1700, 950))
+                    or self.mode == "庸众集" and current.has("庸众集", area=(1550, 860, 1910, 1040), contains=True))
+
+        if unlocked(frame) or not wait_for_tomb and not getattr(frame, "tomb_missing_on_home", False):
+            return frame
+        with self._operation(15):
+            missing_streak = 0
+            while True:
+                if unlocked(frame):
+                    return frame
+                if getattr(frame, "tomb_missing_on_home", False):
+                    missing_streak += 1
+                    if missing_streak >= 3:
+                        raise self._tomb_locked_error(frame, resume_only=resume_only)
+                else:
+                    if not wait_for_tomb:
+                        return frame
+                    missing_streak = 0
+                self._sleep(.4)
+                frame = self._observe()
+
     def _enter(self, *, resume_only=False):
         if self.mode == "庸众集":
             from tasks.weekly.unknowable_collection import CollectionRun
@@ -532,12 +636,17 @@ class UnknowableDomain:
         frame = self._observe()
         if resume_only and frame.page in ("field", "battle", "scepter", "component", "curio", "event", "close", "domain_tutorial"):
             return frame
+        if frame.page in ("setup", "resume") and (getattr(frame, "story_chapter", None) or getattr(frame, "collection_level", None)):
+            self._key("esc")
+            frame = self._wait(lambda f: f.page == "home", 15)
         frame = self._open_home(frame)
         if frame.page == "home" and frame.home_mode == "庸众集":
             frame = self._text_action(frame, "分形档案", lambda f: f.page == "home" and f.home_mode == "分形档案",
                                       "未能切换到分形档案", area=(1550, 860, 1910, 1040), contains=True, seconds=20)
         if frame.page == "home":
-            frame = self._text_action(frame, "谁人的陵寝", lambda f: f.page in ("setup", "resume"),
+            frame = self._ensure_tomb_unlocked(frame, resume_only=resume_only, wait_for_tomb=True)
+        if frame.page == "home":
+            frame = self._text_action(frame, ui.TOMB_LEVEL, lambda f: f.page in ("setup", "resume"),
                                       "无法进入谁人的陵寝", area=(300, 150, 1700, 950))
         if frame.page == "resume":
             self.actual_difficulty = frame.difficulty
@@ -575,7 +684,11 @@ class UnknowableDomain:
                 lambda f: f.page == "setup" and f.collection_level == level and f.selected_tendency == desired,
                 "演算倾向未确认，已保留当前页面，未启动对局", seconds=15, attempts=2, receipt_seconds=6)
             self.tendency = desired
-            return frame
+            # 等演算倾向弹窗关闭动画散去后再读后续画面，避免残影影响角色槽识别。
+            self._sleep(.35)
+            return self._wait(
+                lambda f: f.page == "setup" and f.collection_level == level and f.selected_tendency == desired,
+                5)
 
     def _select(self, frame):
         with self._operation(35):
@@ -773,6 +886,7 @@ class UnknowableDomain:
                     if self.stage is not None:
                         frame = self._enter(resume_only=True)
                         continue
+                    self._ensure_tomb_unlocked(frame, resume_only=False, wait_for_tomb=False)
                     raise UnknowableError("当前对局已结束，未确认通关")
                 else:
                     if time.monotonic() - unknown_since > 35:
@@ -782,7 +896,7 @@ class UnknowableDomain:
                     continue
                 failures = 0
                 unknown_since = time.monotonic()
-            except (UnknowableStoryRequired, UnknowableReviewRequired, UnknowableTimeout,
+            except (UnknowableStoryRequired, UnknowableTombLocked, UnknowableReviewRequired, UnknowableTimeout,
                     GameWindowLost, InputInterrupted):
                 raise
             except Exception as exc:
@@ -1844,6 +1958,8 @@ class UnknowableDomain:
                     label = frame.find("返回主界面", area=(450, 880, 1500, 1050))
                 elif frame.page in ("close", "unlock"):
                     label = frame.find("点击空白处关闭", "点击领取今日补给", "确认")
+                elif frame.page == "path_switch":
+                    label = frame.find("取消", "取消启用", area=(500, 660, 960, 880))
                 elif frame.page in ("exit", "defeat") or frame.has("是否结束", "是否退出", "是否撤退", "确认撤退", "撤退后", contains=True):
                     # 弹窗正文也有“您确认结束进程吗”，只在按钮区域精确匹配。
                     label = (frame.find("确认", "确定", area=(600, 600, 1600, 1050))
