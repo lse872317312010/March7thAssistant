@@ -84,10 +84,22 @@ def test_unstable_entry_rejected(second):
     tap.assert_not_called()
 
 
-def test_uncertain_delivery_checks_receipt_without_resending():
-    result, edge, tap = run([MENU, MENU, JOURNAL, JOURNAL, SELECTED, SELECTED], delivered=False)
-    assert result
-    assert tap.call_count == 2
+@pytest.mark.parametrize("delivered", [False, None, 1, "ok"])
+@pytest.mark.parametrize("initial", [MENU, JOURNAL, MAIN])
+def test_uncertain_delivery_stops_without_poll_or_followup(delivered, initial):
+    # A later target frame must not turn a rejected input into navigation success.
+    observe = Mock(side_effect=[initial, initial, SELECTED, SELECTED])
+    edge = Mock(return_value=delivered)
+    tap = Mock(return_value=delivered)
+    assert reopen_event(EVENT, observe=observe, switch_edge=edge, tap=tap,
+                        wait=lambda: None, attempts=2) is False
+    assert observe.call_count == 2
+    if initial is MAIN:
+        edge.assert_called_once_with("main", "menu")
+        tap.assert_not_called()
+    else:
+        edge.assert_not_called()
+        tap.assert_called_once_with(ENTRY[1:] if initial is MENU else SIDE[1:])
 
 
 def test_no_journal_receipt_no_repeat():
@@ -118,3 +130,25 @@ def test_overlay_interrupts_selection_poll():
 def test_unknown_event_rejected():
     with pytest.raises(ValueError):
         run([], event="陌生活动")
+
+
+@pytest.mark.parametrize("marker", ["获得物品", "获得奖励", "点击空白处关闭", "点击空白处继续"])
+def test_partial_overlay_blocks_navigation(marker):
+    blocked_menu = view("menu", ENTRY, (marker, .5, .8))
+    result, edge, tap = run([blocked_menu])
+    assert not result
+    edge.assert_not_called()
+    tap.assert_not_called()
+    blocked_journal = view(None, *MARKERS, SIDE, (marker, .5, .8))
+    result, edge, tap = run([JOURNAL, blocked_journal])
+    assert not result
+    edge.assert_not_called()
+    tap.assert_not_called()
+
+
+def test_partial_overlay_interrupts_graph_transition():
+    blocked = view("menu", ENTRY, ("获得物品", .5, .2))
+    result, edge, tap = run([MAIN, MAIN, blocked])
+    assert not result
+    edge.assert_called_once_with("main", "menu")
+    tap.assert_not_called()

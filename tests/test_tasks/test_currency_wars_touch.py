@@ -62,3 +62,27 @@ def test_buy_experience_only_targets_the_board_control():
     for page in ("BOARD", "BENCH_FULL"):
         assert action_target(Frame(page, [caption]), "buy_experience") is None
         assert action_target(Frame(page, [caption, button]), "buy_experience") == button[1]
+
+
+@pytest.mark.parametrize("page,action,label", [
+    ("WEEKLY", "weekly_claim", "一键领取"),
+    ("REWARD_RECEIPT", "weekly_close", "点击空白处关闭"),
+])
+def test_candidate_reward_controls_are_observed_not_fixed(page, action, label):
+    for point in ((250, 340), (1500, 850)):
+        assert action_target(Frame(page, [(label, point)]), action) == point
+    assert action_target(Frame(page, [(label, (250, 340)), (label, (1500, 850))]), action) is None
+    assert action_target(Frame(page, [(label, (250, 340))], confidence=0.69), action) is None
+    assert action_target(Frame(page, [(label, (250, 340))], size=(1920, 1080)), action) is None
+
+
+@pytest.mark.parametrize("page,action,label", [
+    ("REWARD_LIMIT", "weekly_claim", "一键领取"),
+    ("WEEKLY", "weekly_close", "点击空白处关闭"),
+    ("REWARD_LIMIT", "cleanup", "清理"),
+    ("REWARD_CLEANUP_CONFIRM", "confirm", "确认"),
+    ("WEEKLY", "weekly_claim", "键领取"),
+    ("REWARD_RECEIPT", "weekly_close", "关闭"),
+])
+def test_candidate_reward_controls_refuse_ambiguous_or_destructive_actions(page, action, label):
+    assert action_target(Frame(page, [(label, (960, 540))]), action) is None

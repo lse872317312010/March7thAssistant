@@ -19,7 +19,8 @@ def config(**changes):
 def setup(**changes):
     adapters = dict(reopen_event=Mock(return_value=True),
                     claim_check_in=Mock(return_value="claimed"),
-                    run_double_drop=Mock(return_value=None), max_attempts=3)
+                    run_double_drop=Mock(return_value=None), max_attempts=3,
+                    prepare_instance=Mock(return_value=True))
     adapters.update(changes)
     return adapters
 
@@ -75,7 +76,8 @@ def test_bonus_delegates_cap_and_same_navigation():
     result = run_activity("花藏繁生", config(), **adapters)
     assert result.status == "no_plan_or_unconfirmed"
     adapters["run_double_drop"].assert_called_once_with(
-        "花藏繁生", max_attempts=3, reopen_event=adapters["reopen_event"])
+        "花藏繁生", max_attempts=3, reopen_event=adapters["reopen_event"],
+        prepare_instance=adapters["prepare_instance"])
     adapters["claim_check_in"].assert_not_called()
 
 
@@ -84,7 +86,8 @@ def test_bonus_controller_and_real_receipt_coordinator(after, status):
     settle = Mock(return_value=3)
     adapters = setup()
 
-    def run_bonus(event, *, max_attempts, reopen_event):
+    def run_bonus(event, *, max_attempts, reopen_event, prepare_instance):
+        assert prepare_instance(event) is True
         return execute_quota_batch(
             DoubleDropQuota(event, 8, 12), ("kind", "name", max_attempts),
             run_instance=settle, reopen_event=reopen_event,
@@ -95,6 +98,7 @@ def test_bonus_controller_and_real_receipt_coordinator(after, status):
     assert result.status == status
     assert result.bonus == DoubleDropResult(status, 3, 3, 8, after)
     assert adapters["reopen_event"].call_count == 2
+    adapters["prepare_instance"].assert_called_once_with("花藏繁生")
     settle.assert_called_once_with("kind", "name", 3)
 
 
@@ -120,3 +124,18 @@ def test_exception_propagates_without_replay():
     with pytest.raises(RuntimeError, match="lost connection"):
         run_activity("花藏繁生", config(), **adapters)
     adapters["run_double_drop"].assert_called_once()
+
+
+@pytest.mark.parametrize("prepare", [None, False, "not callable"])
+def test_bonus_requires_departure_before_navigation(prepare):
+    adapters = setup(prepare_instance=prepare)
+    with pytest.raises(ValueError, match="departure"):
+        run_activity("花藏繁生", config(), **adapters)
+    adapters["reopen_event"].assert_not_called()
+    adapters["run_double_drop"].assert_not_called()
+
+
+def test_sign_in_does_not_require_departure_adapter():
+    adapters = setup()
+    del adapters["prepare_instance"]
+    assert run_activity("巡星之礼", config(), **adapters).status == "claimed"

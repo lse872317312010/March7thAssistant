@@ -19,23 +19,30 @@ REQUIRED = {
         "entry", "home", "modes", "rank", "board", "shop", "battle",
         "node_result", "match_result", "weekly", "weekly_receipt", "exit_prompt",
     ),
-    "activity": ("entry", "journal", "sign_in", "sign_in_receipt", "double_drop"),
+    "activity": (
+        "entry", "journal", "sign_in", "sign_in_receipt", "double_drop",
+        "double_drop_departure", "double_drop_receipt",
+    ),
     "kitchen": ("entry", "intro", "business", "settlement"),
 }
 
 
-def inspect_captures(root):
+def inspect_captures(root, *, group=None):
     """Validate file format/dimensions and identify accidental duplicates.
 
     A complete inventory still requires human review of provenance, content and
     action receipts. Never interpret the resulting status as a release gate.
+    Group mode checks only that milestone; run without it for cross-group duplicates.
     """
     root = Path(root)
     if not root.is_dir():
         raise ValueError("Capture directory does not exist")
+    if group is not None and group not in REQUIRED:
+        raise ValueError("Unknown capture group")
+    groups = REQUIRED if group is None else {group: REQUIRED[group]}
     records = []
     seen = {}
-    for group, names in REQUIRED.items():
+    for group, names in groups.items():
         for name in names:
             relative = f"{group}/{name}.png"
             path = root / relative
@@ -63,6 +70,7 @@ def inspect_captures(root):
             except (OSError, ValueError, Image.DecompressionBombError):
                 record["status"] = "unreadable"
     return {
+        "groups": list(groups),
         "resolution": list(RESOLUTION),
         "review_required": sum(r["status"] == "review_required" for r in records),
         "required": len(records),
@@ -74,8 +82,9 @@ def inspect_captures(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--group", choices=tuple(REQUIRED), help="Check only one milestone")
     args = parser.parse_args()
-    report = inspect_captures(args.directory)
+    report = inspect_captures(args.directory, group=args.group)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["review_required"] == report["required"] else 1
 

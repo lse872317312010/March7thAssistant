@@ -101,6 +101,13 @@ class ActivityFrame:
         return candidates[0].point if len(candidates) == 1 else None
 
     @property
+    def reward_overlay(self):
+        # A single or duplicate OCR marker is enough to block input, but
+        # not enough to prove that a reward was received.
+        return any(label.text in ("获得物品", "获得奖励", "点击空白处关闭", "点击空白处继续")
+                   for label in self.labels)
+
+    @property
     def reward_receipt(self):
         return (self.unique(("获得物品", "获得奖励")) is not None
                 and self.unique(("点击空白处关闭", "点击空白处继续")) is not None)
@@ -112,7 +119,7 @@ def _stable_target(first, second):
 
 def selected_event(frame, event):
     """The exact detail title must be unique and no other known event visible there."""
-    return (event in EVENT_NAMES and frame.journal and not frame.reward_receipt
+    return (event in EVENT_NAMES and frame.journal and not frame.reward_overlay
             and frame.unique((event,), region="detail") is not None
             and not any(label.point[0] >= 0.40 and label.text in EVENT_NAMES
                         and label.text != event for label in frame.labels))
@@ -121,7 +128,8 @@ def selected_event(frame, event):
 def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
     """Select and claim a visible sign-in once, with fresh-frame checks.
 
-    Returns a diagnostic status; only "claimed" is evidence of a receipt.
+    Returns a diagnostic status; "claimed" requires two consecutive stable
+    reward overlay observations, not a device-verified event-specific receipt.
     No repeated claim after a missing receipt. No generic "confirm" buttons.
     The user must already be in the activity journal.
     """
@@ -134,15 +142,15 @@ def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
         return selected_event(frame, event)
 
     def select_target(frame):
-        return frame.unique((event,), region="side") if frame.journal and not frame.reward_receipt else None
+        return frame.unique((event,), region="side") if frame.journal and not frame.reward_overlay else None
 
     def claim_target(frame):
-        if not selected(frame) or frame.reward_receipt:
+        if not selected(frame) or frame.reward_overlay:
             return None
         return frame.unique(("领取", "领取奖励"), region="detail")
 
     frame = observe()
-    if not frame.journal or frame.reward_receipt:
+    if not frame.journal or frame.reward_overlay:
         return "journal_unconfirmed"
     if not selected(frame):
         first = select_target(frame)
@@ -151,11 +159,13 @@ def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
         second = select_target(frame)
         if not _stable_target(first, second):
             return "event_unconfirmed"
-        if tap(second) is False:
+        if tap(second) is not True:
             return "selection_unconfirmed"
         for _ in range(attempts):
             wait()
             frame = observe()
+            if frame.reward_overlay:
+                return "selection_unconfirmed"
             if selected(frame):
                 break
         else:
@@ -166,13 +176,22 @@ def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
     second = claim_target(frame)
     if not _stable_target(first, second):
         return "claim_unconfirmed"
-    # Only one claim is dispatched. An uncertain delivery is checked, not retried.
-    tap(second)
+    # A rejected/stale input (including upstream auto-wake) is not a claim.
+    # Do not attribute a later unrelated reward popup to an unconfirmed tap.
+    if tap(second) is not True:
+        return "claim_dispatch_unconfirmed"
+    previous = None
     for _ in range(attempts):
         wait()
         frame = observe()
-        if frame.reward_receipt:
+        if not frame.reward_receipt:
+            previous = None
+            continue
+        current = (frame.unique(("获得物品", "获得奖励")),
+                   frame.unique(("点击空白处关闭", "点击空白处继续")))
+        if previous is not None and all(_stable_target(a, b) for a, b in zip(previous, current)):
             return "claimed"
+        previous = current
     return "receipt_unconfirmed"
 
 
@@ -226,6 +245,9 @@ def read_double_drop_quota(frame, event):
             continue
         if match := re.fullmatch(r"奖励剩余次数[:：]?(\d{1,3})/(\d{1,3})", label.text):
             matches.append(tuple(map(int, match.groups())))
+        elif "奖励剩余次数" in label.text:
+            # A second unreadable counter is ambiguity, not missing evidence.
+            return None
     if len(matches) != 1:
         return None
     remaining, total = matches[0]
@@ -268,15 +290,16 @@ def plan_double_drop(first, second, event, config, *, max_attempts):
     return kind, name, min(quota.remaining, max_attempts)
 
 
-def run_selected_double_drop(event, *, max_attempts, reopen_event=None):
+def run_selected_double_drop(event, *, max_attempts, reopen_event=None, prepare_instance=None):
     """Experimental adapter for an already-selected mobile event.
 
-    Return None if no authorized plan or verified event return adapter is
+    Return None if no authorized plan or verified navigation adapters are
     supplied; otherwise return the bounded batch and independent quota receipt.
-    The injected navigation callback must return to the exact selected event.
+    prepare_instance must leave the selected journal without spending power;
+    reopen_event must return to the exact selected event. Neither has a default.
     Never register this adapter until mobile evidence gates are satisfied.
     """
-    if not callable(reopen_event):
+    if not callable(reopen_event) or not callable(prepare_instance):
         return None
     import time
 
@@ -285,7 +308,8 @@ def run_selected_double_drop(event, *, max_attempts, reopen_event=None):
     from module.config import cfg
     from module.config.platform import get_ui_profile
     from tasks.touch import power
-    from tasks.touch.activity_receipt import execute_quota_batch
+    from module.screen import screen
+    from tasks.touch.activity_receipt import DoubleDropResult, execute_quota_batch
     from utils.pause import pause_ctl
 
     if get_ui_profile(cfg).name != "touch_720":
@@ -308,8 +332,19 @@ def run_selected_double_drop(event, *, max_attempts, reopen_event=None):
         return None
     if plan[0] == power.ORNAMENT:
         return None  # Payment selection is not yet verified on mobile.
+    quota = read_double_drop_quota(first, event)
+    # The touch graph does not contain the journal. Never hand an unknown
+    # journal screen to the normal power runner's recovery/navigation logic.
+    unconfirmed = DoubleDropResult("departure_unconfirmed", plan[2], None, quota.remaining)
+    if prepare_instance(event) is not True:
+        return unconfirmed
+    departure = observe()
+    if (not departure.labels or departure.journal or departure.reward_overlay
+            or not screen.get_current_screen(autotry=False, take_screenshot=False)
+            or screen.current_screen not in ("main", "guide3")):
+        return unconfirmed
     return execute_quota_batch(
-        read_double_drop_quota(first, event), plan,
+        quota, plan,
         run_instance=power.run_event_instance, reopen_event=reopen_event,
         read_quota=lambda name: read_double_drop_quota(observe(), name),
         wait=lambda: time.sleep(0.35),

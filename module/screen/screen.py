@@ -1,7 +1,9 @@
+import ast
 import os
 import sys
 import time
 import json
+import re
 import threading
 from collections import deque
 from functools import cached_property
@@ -15,7 +17,9 @@ from utils.image_utils import ImageUtils
 from utils.logger.logger import Logger
 from typing import Optional
 from module.automation import auto
-from module.automation.input_base import input_deadline
+from module.automation.automation import screenshot_retry_timeout
+from module.automation.input_base import input_deadline, limit_input_deadline
+from module.game.adb_cloud import raise_if_cloud_floating_ball
 from module.game.adb_transport import AdbError
 from module.automation.background_input import GameWindowLost, InputInterrupted
 from module.config import cfg
@@ -289,6 +293,8 @@ class Screen(metaclass=SingletonMeta):
                 self.logger.debug("未识别出任何界面，请确保游戏画面干净")
                 if not autotry:
                     break
+                if touch and i == 1:
+                    raise_if_cloud_floating_ball(cfg, auto, logger=self.logger)
                 if i + 1 < max_retries:
                     delay = 0.5
                     if (deadline := input_deadline.get()) is not None:
@@ -337,6 +343,9 @@ class Screen(metaclass=SingletonMeta):
         """
         if start_screen not in self.screen_map or target_screen not in self.screen_map:
             return False
+        if start_screen == "item_reward" and get_ui_profile(cfg).name == "touch_720":
+            # 启动恢复也会查询可达性；弹窗由 change_to 关闭后按实际落点重新规划。
+            return target_screen == start_screen or self.find_shortest_path("main", target_screen) is not None
         return self.find_shortest_path(start_screen, target_screen) is not None
 
     def get_switchable_screens(self, start_screen="main", include_start=True):
@@ -530,6 +539,7 @@ class Screen(metaclass=SingletonMeta):
         """
         记录错误日志并抛出异常
         """
+        raise_if_cloud_floating_ball(cfg, auto, logger=self.logger, take_screenshot=True)
         self.logger.error(log_message)
         backend = get_control_backend(cfg)
         if backend == "local":
@@ -538,6 +548,45 @@ class Screen(metaclass=SingletonMeta):
         elif backend == "cloud":
             self.logger.error("使用云·星穹铁道请确保网络正常，浏览器能正常加载游戏画面")
         raise RuntimeError(error_message)
+
+    def close_item_reward(self):
+        """有界关闭触屏奖励弹窗，识别实际返回的页面后再交还导航。"""
+        attempts, retry_after = 0, 0.0
+        with limit_input_deadline(time.monotonic() + 12), screenshot_retry_timeout(2):
+            deadline = input_deadline.get()
+            while True:
+                pause_ctl.checkpoint()
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    if self.check_screen("item_reward"):
+                        if attempts < 3 and time.monotonic() >= retry_after:
+                            pause_ctl.checkpoint()
+                            if time.monotonic() >= deadline:
+                                break
+                            attempts += 1
+                            try:
+                                delivered = auto.click_element((960 / 1920, 854 / 1080, 0, 0), "crop",
+                                                               take_screenshot=False)
+                                self.logger.debug(f"关闭获得物品弹窗 {attempts}/3：点按回执={delivered}")
+                            finally:
+                                retry_after = time.monotonic() + 2
+                    elif self.get_current_screen(autotry=False, max_retries=1, take_screenshot=False):
+                        pause_ctl.checkpoint()
+                        if self.current_screen != "item_reward" and time.monotonic() < deadline:
+                            self.logger.info(f"当前界面：{green(self.get_name(self.current_screen))}")
+                            return True
+                except Exception as error:
+                    if isinstance(error, (AdbError, GameWindowLost, InputInterrupted,
+                                          ProfileAssetNotFoundError, TouchProfileInputError)) and not (
+                        getattr(error, "frame_only", False)
+                        or getattr(error, "code", None) in ("frame_timeout", "frame_clock_unavailable")
+                    ):
+                        raise
+                    self.logger.debug(f"获得物品弹窗关闭暂未确认：{error}")
+                time.sleep(min(0.3, max(0, deadline - time.monotonic())))
+        self.logger.warning("获得物品弹窗未能确认关闭，已停止本次收尾")
+        return False
 
     def ensure_current_screen_is_clean(self, *, autotry=True):
         """
@@ -561,30 +610,63 @@ class Screen(metaclass=SingletonMeta):
                 return action.get("actions_list_on_timeout", [])
         return []
 
-    def perform_operations(self, operations):
+    def perform_operations(self, operations, *, require_confirmation=False):
+        """Execute graph operations; strict callers require confirmed input.
+
+        Legacy callers retain best-effort execution. In strict mode a literal
+        sleep is neutral. A terminal find-and-click may also be skipped after
+        confirmed input; callers must still verify the destination page.
         """
-        执行一系列操作，每个操作是一个可执行的函数调用字符串
-        :param operations: 包含可执行函数调用的字符串列表
-        """
-        for operation_str in operations:
+        confirmed = False
+        if require_confirmation:
+            operations = list(operations)
+        for index, operation_str in enumerate(operations):
             try:
-                # 使用eval执行字符串表示的函数调用，提供配置变量的访问
-                eval(
-                    operation_str,
-                    {
-                        "__builtins__": __builtins__,
-                        "auto": auto,
-                        "screen": self,
-                        "time": time,
-                        "cfg": cfg,
-                    },
-                )
+                scope = {
+                    "__builtins__": __builtins__,
+                    "auto": auto,
+                    "screen": self,
+                    "time": time,
+                    "cfg": cfg,
+                }
+                if require_confirmation and confirmed and index == len(operations) - 1:
+                    # The touch graph uses a final conditional click to close an
+                    # intermediate page. Distinguish an absent target from a
+                    # dispatched click that failed (e.g. device auto-wake).
+                    node = ast.parse(operation_str.strip(), mode="eval").body
+                    if (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And)
+                            and len(node.values) == 2
+                            and all(isinstance(call, ast.Call)
+                                    and isinstance(call.func, ast.Attribute)
+                                    and isinstance(call.func.value, ast.Name)
+                                    and call.func.value.id == "auto"
+                                    for call in node.values)
+                            and [call.func.attr for call in node.values]
+                            == ["find_element", "click_element"]):
+                        guard, action = node.values
+                        if not eval(compile(ast.Expression(guard), "<screen guard>", "eval"), scope):
+                            return True
+                        result = eval(compile(ast.Expression(action), "<screen action>", "eval"), scope)
+                    else:
+                        result = eval(operation_str, scope)
+                else:
+                    result = eval(operation_str, scope)
+                if require_confirmation:
+                    if result is True:
+                        confirmed = True
+                    elif not (result is None and re.fullmatch(
+                            r"time\.sleep\(\s*\d+(?:\.\d+)?\s*\)", operation_str.strip())):
+                        return False
                 self.logger.debug("执行了一个操作")
             except (AdbError, InputInterrupted, TouchProfileInputError, ProfileAssetNotFoundError):
                 # 用户需处理的输入中断、触屏不支持的操作和缺少素材都直接报告。
                 raise
             except Exception as e:
                 self.logger.debug(f"未知的操作: {e}")
+                if require_confirmation:
+                    return False
+        if require_confirmation:
+            return confirmed
 
     def wait_for_screen_change(self, next_screen, max_recursion=2, timeout_operations=None, *,
                                autotry=True, on_timeout=None):
@@ -655,6 +737,11 @@ class Screen(metaclass=SingletonMeta):
         """
 
         self.ensure_current_screen_is_clean(autotry=autotry)
+
+        if (get_ui_profile(cfg).name == "touch_720" and self.current_screen == "item_reward"
+                and target_screen != "item_reward"):
+            if not self.close_item_reward():
+                self.log_and_raise("获得物品弹窗未能关闭，无法继续导航", "无法关闭获得物品弹窗")
 
         path = self.find_shortest_path(self.current_screen, target_screen)
         if not path:

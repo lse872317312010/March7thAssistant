@@ -25,6 +25,8 @@ def execute_quota_batch(quota, plan, *, run_instance, reopen_event, read_quota, 
     """
     if not callable(reopen_event):
         raise ValueError("A verified event return adapter is required")
+    if not all(callable(adapter) for adapter in (run_instance, read_quota, wait)):
+        raise ValueError("Explicit execution and receipt adapters are required")
     kind, name, planned = plan
     if not _integer_quota(quota) or type(planned) is not int or not 0 < planned <= quota.remaining:
         raise ValueError("Invalid quota batch")

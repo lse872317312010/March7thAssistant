@@ -122,3 +122,16 @@ def test_numeric_equality_is_not_integer_quota_evidence(frames):
                                  read_quota=Mock(side_effect=frames), wait=Mock())
     assert result.status == "quota_unconfirmed"
     run.assert_called_once()
+
+
+@pytest.mark.parametrize("adapter", ["run_instance", "reopen_event", "read_quota", "wait"])
+@pytest.mark.parametrize("invalid", [None, "not a callback"])
+def test_invalid_adapter_never_spends(adapter, invalid):
+    callbacks = dict(run_instance=Mock(return_value=3), reopen_event=Mock(return_value=True),
+                     read_quota=Mock(return_value=Quota(remaining=5)), wait=Mock())
+    mocks = tuple(callbacks.values())
+    callbacks[adapter] = invalid
+    with pytest.raises(ValueError, match="adapter"):
+        execute_quota_batch(Quota(), ("kind", "name", 3), **callbacks)
+    for callback in mocks:
+        callback.assert_not_called()

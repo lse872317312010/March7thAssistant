@@ -380,6 +380,8 @@ def test_mobile_name_requires_evidence_of_the_header_layout(monkeypatch):
 
 
 def test_mobile_match_summary_progresses_even_with_the_same_next_button(monkeypatch):
+    from tasks.weekly import currency_wars as shared
+    monkeypatch.setattr(shared, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
     image = Image.new("RGB", (1280, 720))
     def frame(*labels):
         return touch.TouchFrame(image, tuple(Label(text, point) for text, point in labels))
@@ -418,3 +420,19 @@ def test_mobile_match_summary_progresses_even_with_the_same_next_button(monkeypa
     war._record_match_result(win)
     war._record_match_result(win)
     assert war.result is True and war.wins == 1
+
+
+def test_only_mobile_controller_and_mobile_frames_can_read_touch_board(monkeypatch):
+    import pytest
+    from tasks.weekly import currency_wars as shared
+
+    monkeypatch.setattr(shared, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    image = Image.new("RGB", (1280, 720))
+    board = touch.TouchFrame(image, ())
+    board.__dict__.update(page=Page.BOARD, capacity=(1, 3))
+    war = touch.TouchCurrencyWars()
+    assert war._board_layout(board, bench_only=True) == (board, board.bench_slots())
+    for controller, frame in ((shared.CurrencyWars(), board), (war, Frame(image, ())),
+                              (war, touch.TouchFrame(Image.new("RGB", (1920, 1080)), ()))):
+        with pytest.raises(shared.CurrencyWarsActionUnready):
+            controller._board_layout(frame, bench_only=True)

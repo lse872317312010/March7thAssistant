@@ -108,8 +108,16 @@ def claim_available(frame):
 
 
 def collect_weekly_reward(frame, *, state, available, kind, button, credited, remaining, click_to,
-                          claim_key=None, on_receipt=None):
+                          claim_key=None, on_receipt=None, allow_cleanup=True):
     """三个入口共用流程；导航和输入由调用方管理，重试不越过其时间与输入预算。"""
+    # Unverified mobile flows must opt out of automatic inventory disposal.
+    # Keep the existing desktop default for callers that already use cleanup.
+    def reject_cleanup(current):
+        if allow_cleanup is not True and kind(current) in (RewardPage.LIMIT, RewardPage.CLEANUP_CONFIRM):
+            raise WeeklyRewardError("禁止自动清理助燃券，请手动处理后重新核对奖励")
+
+    reject_cleanup(frame)
+
     def mark(field):
         def sent():
             setattr(state, field, True)
@@ -121,6 +129,7 @@ def collect_weekly_reward(frame, *, state, available, kind, button, credited, re
         return kind(current) in (RewardPage.RECEIPT, RewardPage.LIMIT) or credited(current)
 
     def resolve_limit(current):
+        reject_cleanup(current)
         if kind(current) != RewardPage.LIMIT:
             return current
         if state.cleanup_sent:
