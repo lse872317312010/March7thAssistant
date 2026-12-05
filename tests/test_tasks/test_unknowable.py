@@ -2854,6 +2854,102 @@ def test_scepter_replacement_chooses_worst_owned_tags_and_confirms_once(runtime,
     assert state['confirmed']
 
 
+def test_replacement_selected_and_focused_distinguish_mint_and_gold_borders():
+    import numpy as np
+
+    image = Image.new("RGB", (1920, 1080), (20, 20, 20))
+    pixels = np.asarray(image).copy()
+    # 0 号槽位绿色替换边框，1 号槽位金色详情括号，2 号槽位无高亮。
+    pixels[532-40:532+40, 80:95] = (90, 235, 200)
+    pixels[669-40:669+40, 80:95] = (235, 175, 45)
+    frame = ui.Frame(Image.fromarray(pixels))
+    assert [ui.replacement_selected(frame, i) for i in range(3)] == [True, False, False]
+    assert [ui.replacement_focused(frame, i) for i in range(3)] == [False, True, False]
+
+
+@pytest.mark.parametrize("locked_index", [0, 1])
+def test_scepter_replacement_confirms_locked_target_when_other_rows_only_focus(runtime, monkeypatch, locked_index):
+    module, _, _, _, _ = runtime
+    task = module.UnknowableDomain()
+    state = dict(focused=None, selected=locked_index, confirmed=False)
+
+    def observe():
+        if state['confirmed']:
+            return SimpleNamespace(page='field')
+        shown = locked_index if state['focused'] is None else state['focused']
+        return SimpleNamespace(
+            page='scepter_replace', focused=state['focused'], selected=state['selected'],
+            texts=lambda area: (ui.Label(f'旧权杖{shown}', (1450, 490)),),
+            light_button=lambda area: True,
+            find=lambda *args, **kwargs: ui.Label('确认', (1184, 979)) if '确认' in args else ui.Label('放弃', (794, 980)),
+        )
+
+    def click(frame, point):
+        if point[0] == 230:
+            state['focused'] = (532, 669, 807).index(point[1])
+        else:
+            assert point == (1184, 979)
+            assert state['selected'] == locked_index
+            state['confirmed'] = True
+
+    task._click = Mock(side_effect=click)
+    task._observe = observe
+    monkeypatch.setattr(ui, 'replacement_selected', lambda frame, index: frame.selected == index)
+    monkeypatch.setattr(ui, 'replacement_focused', lambda frame, index: frame.focused == index)
+    monkeypatch.setattr(ui, 'green_tag_rank', lambda frame, area, tendency: (0, 0))
+    assert task._replace_scepter(observe()).page == 'field'
+    assert state['confirmed']
+
+
+def test_scepter_replacement_abandons_when_no_slot_can_be_selected(runtime, monkeypatch):
+    module, _, _, _, _ = runtime
+    task = module.UnknowableDomain()
+    state = dict(focused=None, abandoned=False)
+
+    def observe():
+        if state['abandoned']:
+            return SimpleNamespace(page='field')
+        return SimpleNamespace(
+            page='scepter_replace', focused=state['focused'],
+            texts=lambda area: (ui.Label('旧权杖', (1450, 490)),),
+            light_button=lambda area: False,
+            find=lambda *args, **kwargs: ui.Label('放弃', (794, 980)) if '放弃' in args else None,
+        )
+
+    def click(frame, point):
+        if point[0] == 230:
+            state['focused'] = (532, 669, 807).index(point[1])
+        else:
+            assert point == (794, 980)
+            state['abandoned'] = True
+
+    task._click = Mock(side_effect=click)
+    task._observe = observe
+    monkeypatch.setattr(ui, 'replacement_selected', lambda frame, index: False)
+    monkeypatch.setattr(ui, 'replacement_focused', lambda frame, index: frame.focused == index)
+    assert task._replace_scepter(observe()).page == 'field'
+    assert state['abandoned']
+
+
+def test_restart_abandons_scepter_replace_instead_of_looping_esc(runtime):
+    module, _, _, _, auto = runtime
+    task = module.UnknowableDomain()
+    scepter_replace = ui.Frame(auto.screenshot, [
+        ui.Label("替换权杖", (961, 82)),
+        ui.Label("放弃", (794, 980)),
+        ui.Label("确认", (1184, 979)),
+    ])
+    field = ui.Frame(auto.screenshot, [ui.Label("(5/8)第二位面-区域-战斗", (170, 28))])
+    exit_menu = ui.Frame(auto.screenshot, [ui.Label("结束并结算", (1200, 900))])
+    home = ui.Frame(auto.screenshot, [ui.Label("不可知域", (153, 80)), ui.Label("谁人的陵寝", (1180, 518))])
+    observed = iter([scepter_replace, field, exit_menu, home])
+    task._observe = Mock(side_effect=lambda: next(observed))
+    task._enter = Mock()
+    task._restart()
+    assert [call.args[0][0] for call in auto.click_element_with_pos.call_args_list] == [(794, 980), (1200, 900)]
+    auto.press_key.assert_called_once_with("esc", wait_time=.12)
+
+
 def test_rest_workbench_approaches_before_searching_for_nearby_text(runtime):
     module, _, _, _, auto = runtime
     task = module.UnknowableDomain()
@@ -3340,3 +3436,112 @@ def test_same_run_workbench_rechecks_missing_stage_before_further_input(runtime,
     else:
         assert not task.workbench_done
         task._next_region.assert_not_called()
+
+
+def _render_hud_chevron(*, expanded):
+    import cv2
+    import numpy as np
+
+    image = Image.new("RGB", (1920, 1080), (20, 20, 20))
+    pixels = np.asarray(image).copy()
+    sample = cv2.cvtColor(ui.template("./assets/images/screen/divergent_universe/show.png"), cv2.COLOR_BGR2RGB)
+    if not expanded:
+        sample = sample[::-1]
+    height, width = sample.shape[:2]
+    pixels[57:105, 383:454] = (212, 193, 148)
+    pixels[72:72+height, 407:407+width] = sample
+    return Image.fromarray(pixels)
+
+
+def test_hud_collapse_button_matches_only_expanded_chevron():
+    expanded = ui.Frame(_render_hud_chevron(expanded=True))
+    collapsed = ui.Frame(_render_hud_chevron(expanded=False))
+    blank = ui.Frame(Image.new("RGB", (1920, 1080)))
+    assert expanded.hud_collapse_button == (416, 82)
+    assert collapsed.hud_collapse_button is None
+    assert blank.hud_collapse_button is None
+
+
+def test_run_one_collapses_expanded_hud_with_alt_click_before_field_action(runtime):
+    module, _, _, _, auto = runtime
+    task = module.UnknowableDomain()
+    header = [ui.Label("(5/8)第二位面-区域-战斗", (170, 28))]
+    expanded = ui.Frame(_render_hud_chevron(expanded=True), header)
+    collapsed = ui.Frame(_render_hud_chevron(expanded=False), header)
+    events = []
+    auto.press_key_down.side_effect = lambda key: events.append(("down", key))
+    auto.input_handler.press_key_up.side_effect = lambda key: events.append(("up", key))
+    auto.click_element_with_pos.side_effect = lambda box: events.append(("click", box[0])) or True
+    observed = iter([expanded, collapsed])
+    task._observe = Mock(side_effect=lambda: next(observed))
+    task._fight = Mock(side_effect=EventHandoffStop("fight_started"))
+
+    with pytest.raises(EventHandoffStop, match="fight_started"):
+        task._run_one()
+
+    assert events == [("down", "alt"), ("click", (416, 82)), ("up", "alt")]
+    assert not task.held
+    task._fight.assert_called_once_with(collapsed)
+
+
+@pytest.mark.parametrize("fault", ["missed_once", "persistent_failure", "window_lost"])
+def test_collapse_hud_releases_alt_on_fault_and_avoids_infinite_retry(runtime, fault):
+    module, _, _, _, auto = runtime
+    task = module.UnknowableDomain()
+    header = [ui.Label("(5/8)第二位面-区域-战斗", (170, 28))]
+    next_header = [ui.Label("(6/8)第二位面-区域-战斗", (170, 28))]
+    expanded = ui.Frame(_render_hud_chevron(expanded=True), header)
+    collapsed = ui.Frame(_render_hud_chevron(expanded=False), header)
+    next_expanded = ui.Frame(_render_hud_chevron(expanded=True), next_header)
+    next_collapsed = ui.Frame(_render_hud_chevron(expanded=False), next_header)
+    clicks = []
+
+    def click(box):
+        clicks.append(box[0])
+        if fault == "window_lost":
+            raise module.GameWindowLost("窗口已关闭")
+        if fault == "missed_once" and len(clicks) == 1:
+            return False
+        return True
+
+    auto.click_element_with_pos.side_effect = click
+    if fault == "missed_once":
+        frames = [expanded] + [expanded] * 8 + [collapsed]
+        task._observe = Mock(side_effect=lambda: frames.pop(0) if frames else collapsed)
+        task._fight = Mock(side_effect=EventHandoffStop("fight_started"))
+        with pytest.raises(EventHandoffStop):
+            task._run_one()
+        assert len(clicks) == 2
+        assert auto.input_handler.press_key_up.call_count == 2
+        assert not task.held
+        task._fight.assert_called_once_with(collapsed)
+    elif fault == "window_lost":
+        task._observe = Mock(return_value=expanded)
+        with pytest.raises(module.GameWindowLost):
+            task._run_one()
+        auto.input_handler.press_key_up.assert_called_once_with("alt")
+        assert not task.held
+    else:
+        stage_state = dict(stage=0)
+        def observe():
+            if stage_state['stage'] == 0:
+                return expanded
+            return next_collapsed if len(clicks) >= 3 else next_expanded
+        def fight(frame):
+            if stage_state['stage'] == 0:
+                stage_state['stage'] = 1
+                return expanded  # 同区域再次回到 field 不应反复尝试收起
+            if stage_state['stage'] == 1:
+                stage_state['stage'] = 2
+                return next_expanded  # 进入新区域后应恢复尝试收起
+            raise EventHandoffStop("done")
+        task._observe = Mock(side_effect=observe)
+        task._fight = Mock(side_effect=fight)
+        with pytest.raises(EventHandoffStop, match="done"):
+            task._run_one()
+        assert len(clicks) == 3  # 原区域失败 2 次后跳过；换到新区域再尝试 1 次并成功
+        assert auto.input_handler.press_key_up.call_count == 3
+        assert not task.held
+        assert task._fight.call_args_list[0].args == (expanded,)
+        assert task._fight.call_args_list[1].args == (expanded,)
+        assert task._fight.call_args_list[2].args == (next_collapsed,)

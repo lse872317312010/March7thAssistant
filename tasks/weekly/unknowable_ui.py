@@ -196,9 +196,20 @@ def rewrite_name(frame):
 
 
 def replacement_selected(frame, index):
+    if not hasattr(frame, "crop"):
+        return False
     y = (532, 669, 807)[index]
     pixels = cv2.cvtColor(frame.crop((75, y-58, 125, y+58)), cv2.COLOR_RGB2HSV)
-    return np.count_nonzero(cv2.inRange(pixels, (50, 60, 150), (100, 255, 255))) > 150
+    return bool(np.count_nonzero(cv2.inRange(pixels, (50, 60, 150), (100, 255, 255))) > 150)
+
+
+def replacement_focused(frame, index):
+    """查看详情的权杖在左右边缘呈金色括号；同名/锁定替换时点击其他权杖只会移动金框。"""
+    if not hasattr(frame, "crop"):
+        return False
+    y = (532, 669, 807)[index]
+    pixels = cv2.cvtColor(frame.crop((75, y-58, 125, y+58)), cv2.COLOR_RGB2HSV)
+    return bool(np.count_nonzero(cv2.inRange(pixels, (10, 80, 150), (35, 255, 255))) > 150)
 
 
 def choose_option(options, kind):
@@ -495,6 +506,10 @@ class Frame:
     @cached_property
     def interaction_ready(self):
         return self.round_key((1050, 560, 1135, 665))
+
+    @cached_property
+    def hud_collapse_button(self):
+        return self.match("./assets/images/screen/divergent_universe/show.png", (383, 57, 454, 105), .9)
 
     @cached_property
     def page(self):
