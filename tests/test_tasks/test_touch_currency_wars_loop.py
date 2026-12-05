@@ -141,3 +141,50 @@ def test_touch_deployment_allows_slow_ocr_before_dispatch(monkeypatch):
     assert war._action(board, lambda _: targets, send, lambda _: bool(sends),
                        "部署未确认", seconds=4, attempts=1, track_control=False) is board
     assert sends == [targets]
+
+
+def test_mobile_encounter_confirms_the_lowest_highlighted_card(monkeypatch):
+    from PIL import ImageDraw
+
+    war = touch.TouchCurrencyWars()
+    labels = tuple(Label(text, point) for text, point in (
+        ("遭遇其二", (592, 352)), ("遭遇其一", (1326, 352)), ("选择", (961, 990)),
+    ))
+
+    def encounter(columns, *, enabled=True, captions=labels):
+        image = Image.new("RGB", (1920, 1080), "black")
+        draw = ImageDraw.Draw(image)
+        for x in columns:
+            for edge in (x - 240, x + 240):
+                draw.rectangle((edge - 4, 390, edge + 4, 720), fill="white")
+        if enabled:
+            draw.rectangle((742, 960, 1176, 1020), fill="white")
+        frame = touch.TouchFrame(image.resize((1280, 720)), captions)
+        frame.__dict__.update(page=Page.CHOICE, choice="遭遇节点")
+        return frame
+
+    wrong = encounter([594])
+    correct = encounter([1326])
+    assert wrong.encounter_submit_point() is None
+    assert encounter([594, 1326]).encounter_submit_point() is None
+    assert encounter([1326], enabled=False).encounter_submit_point() is None
+    assert encounter([1326], captions=labels[:-1]).encounter_submit_point() is None
+    assert correct.encounter_submit_point() == (961, 990)
+    board = touch.TouchFrame(correct.image, ())
+    board.__dict__.update(page=Page.BOARD, stage="1-3")
+    clicks = []
+
+    def tap(frame, point, *, mark_sent, **kwargs):
+        mark_sent()
+        clicks.append(point)
+        return True
+
+    monkeypatch.setattr(war, "_tap", tap)
+    observations = iter([wrong, correct, correct, board])
+    monkeypatch.setattr(war, "_observe", lambda: next(observations))
+    assert war._play_step(wrong) is board
+    assert clicks == [(1326, 390), (961, 990)]
+    clicks.clear()
+    observations = iter([correct, board])
+    assert war._play_step(correct) is board
+    assert clicks == [(961, 990)]

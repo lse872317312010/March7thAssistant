@@ -4,12 +4,13 @@ from functools import cached_property
 from module.automation import auto
 from module.logger import log
 from module.screen import screen
-from tasks.weekly.currency_wars import CurrencyWars, CurrencyWarsUnavailable
+from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsRecoverable, CurrencyWarsUnavailable
 from tasks.weekly.currency_wars_ui import BoardLayout, Frame, Page, ShopLayout
 from utils.pause import pause_ctl
 
 
 class TouchFrame(Frame):
+    encounter_centers = (594, 1326)
     active_exit_settle_area = (470, 755, 930, 840)
     temporary_leave_area = (990, 755, 1450, 840)
     shop_layout = ShopLayout(
@@ -31,6 +32,36 @@ class TouchFrame(Frame):
         bench_cost_offset=15, bench_star_offset=9,
     )
 
+
+    @cached_property
+    def easiest_encounter(self):
+        levels = self.encounter_levels
+        if levels:
+            level, label = min(levels, key=lambda item: (item[0], item[1].point))
+            if level == 1 or len(levels) == len(self.encounter_centers):
+                return label
+        return None
+
+    @cached_property
+    def selected_encounter_x(self):
+        # 已选卡片两侧有连续的白色竖边，未选卡片只有暗边。
+        selected = []
+        for x in self.encounter_centers:
+            for edge in (x - 240, x + 240):
+                strip = self.crop((edge - 10, 430, edge + 11, 688))
+                bright = strip.min(axis=2) > 222
+                if (bright.sum(axis=1) >= 4).mean() < 0.8:
+                    break
+            else:
+                selected.append(x)
+        return selected[0] if len(selected) == 1 else None
+
+    def encounter_submit_point(self):
+        if self.easiest_encounter and self.selected_encounter_x == self.easiest_encounter.point[0]:
+            label = self.find("选择", area=(610, 935, 1730, 1035))
+            if label and label.confidence >= 0.70 and self.enabled_button(label):
+                return label.point
+        return None
 
     @cached_property
     def end_match_confirm_area(self):
@@ -61,6 +92,41 @@ class TouchFrame(Frame):
 class TouchCurrencyWars(CurrencyWars):
     frame_type = TouchFrame
     ui_profile = "touch_720"
+
+    def _choose(self, frame):
+        if frame.choice != "遭遇节点":
+            return super()._choose(frame)
+        if self.lineup and self.lineup.a820:
+            frame = self._prepare_a820_encounter(frame)
+            if frame.page != Page.CHOICE or frame.choice != "遭遇节点":
+                return frame
+
+        def advanced(f):
+            return f.page in ACTIVE_PAGES and (f.page != Page.CHOICE or f.choice != "遭遇节点")
+
+        def selected(f):
+            return bool(f.easiest_encounter and f.selected_encounter_x == f.easiest_encounter.point[0])
+
+        def card(f):
+            if f.easiest_encounter and not selected(f):
+                return f.easiest_encounter.point
+            return None
+
+        try:
+            if not selected(frame):
+                frame = self._click_to(
+                    frame, card, lambda f: advanced(f) or (f.page == Page.CHOICE
+                                                          and f.choice == "遭遇节点" and selected(f)),
+                    "未确认手机遭遇卡片已选中", seconds=12, attempts=2,
+                )
+                if advanced(frame):
+                    return frame
+            return self._click_to(
+                frame, lambda f: f.encounter_submit_point(), advanced,
+                "未确认手机遭遇选择后转场", seconds=14, attempts=2,
+            )
+        except CurrencyWarsRecoverable as error:
+            raise CurrencyWarsUnavailable(f"遭遇选择未完成，已保留现场：{error}") from error
 
     def _tap_visible(self, locate, message):
         previous = None

@@ -384,6 +384,7 @@ class ShopLayout:
 
 
 class Frame:
+    encounter_centers = ENCOUNTER_CENTERS
     active_exit_settle_area = END_ACTIVE_MATCH_CONFIRM_BUTTON
     temporary_leave_area = (977, 696, 1364, 790)
     shop_layout = ShopLayout()
@@ -496,7 +497,7 @@ class Frame:
     def encounter_levels(self) -> tuple[tuple[int, Label], ...]:
         levels = []
         digits = "一二三四五六七八九"
-        for x in ENCOUNTER_CENTERS:
+        for x in self.encounter_centers:
             title = self.value(r"遭遇其[一二三四五六七八九1-9]", (x - 155, 340, x + 155, 419))
             if title:
                 number = title[-1]
