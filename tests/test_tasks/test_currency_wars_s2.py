@@ -4436,6 +4436,22 @@ def test_s2_opening_boss_and_partner_reveal_needs_both_anchors():
     assert Frame(CANVAS, labels(signed[0], signed[2])).page == Page.UNKNOWN
 
 
+def test_touch_opening_preview_finds_next_step_after_screen_scaling():
+    image = Image.new("RGB", (1280, 720))
+    def word(text, x, y):
+        box = [(x-8, y-4), (x+8, y-4), (x+8, y+4), (x-8, y+4)]
+        return box, (text, 0.99)
+
+    words = [word("本场对局首领", 421, 78), word("本局奇遇", 848, 433),
+             word("下一步", 1007, 659)]
+    frame = Frame.from_ocr(image, words)
+    assert frame.page == Page.REVEAL
+    assert frame.reveal_kind == "开局预览"
+    assert frame.reveal_button().point == (1510, 988)
+    for missing in range(3):
+        assert Frame.from_ocr(image, words[:missing] + words[missing+1:]).page != Page.REVEAL
+
+
 def test_partner_detail_uses_carried_equipment_captions_in_the_shifted_layout():
     board_words = (("备战阶段", 468, 45), ("1-1", 467, 80), ("佩佩", 1522, 409), ("日后台", 1538, 449))
     equipment = (("携带装备", 1452, 635), ("特殊角色携带的装备无法拆除", 1528, 671))

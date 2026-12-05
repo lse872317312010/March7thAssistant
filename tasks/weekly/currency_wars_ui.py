@@ -2027,7 +2027,8 @@ class Frame:
 
 
     def intro_button(self):
-        if (self.has("本场对局首领", area=(325, 145, 855, 242))
+        # 720p 触屏布局的标题在设计坐标 y≈116，低于原搜索区的起始值。
+        if (self.has("本场对局首领", area=(325, 92, 855, 242))
                 and self.has("本局奇遇", area=(1100, 566, 1450, 760))):
             return self.find("下一步", area=(1150, 922, 1670, 1030))
         return None
