@@ -32,6 +32,13 @@ def action_target(frame, action):
         label = frame.find("点击空白处关闭")
     else:
         return None
+    return observed_point(frame, label)
+
+
+def observed_point(frame, label):
+    """Validate a visible label in a native touch frame before dispatch."""
+    if frame is None or frame.image.size != (1280, 720):
+        return None
     if label is None or not 0.70 <= label.confidence <= 1.0:
         return None
     x, y = label.point

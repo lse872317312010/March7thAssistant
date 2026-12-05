@@ -5,6 +5,7 @@ from module.automation import auto
 from module.logger import log
 from module.screen import screen
 from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsReadTimeout, CurrencyWarsRecoverable, CurrencyWarsUnavailable
+from tasks.weekly.currency_wars_touch import observed_point
 from tasks.weekly.currency_wars_ui import DETAIL_EQUIP, DETAIL_RECOMMEND, DETAIL_SELL, EMPLOYEE_NAME, SUPPLY_CONFIRM, BoardLayout, EmployeeHeader, Frame, Page, ShopLayout
 from utils.pause import pause_ctl
 
@@ -255,13 +256,16 @@ class TouchCurrencyWars(CurrencyWars):
         def stable(frame):
             nonlocal previous
             label = locate(frame)
-            point = label.point if label is not None and label.confidence >= 0.70 else None
-            matched = point and previous and max(abs(a - b) for a, b in zip(point, previous)) <= 8
-            previous = point
+            point = observed_point(frame, label)
+            current = (label.text, point) if point is not None else None
+            matched = (current is not None and previous is not None
+                       and current[0] == previous[0]
+                       and max(abs(a - b) for a, b in zip(current[1], previous[1])) <= 8)
+            previous = current
             return matched
 
         self._expect(stable, 12, message)
-        x, y = previous
+        x, y = previous[1]
         if not auto.click_element((x / 1920, y / 1080, 0, 0), "crop",
                                   take_screenshot=False, need_ocr=False):
             raise CurrencyWarsUnavailable(message)

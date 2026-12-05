@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from PIL import Image
 
 from tasks.weekly.currency_wars_ui import Frame, Label, Page
@@ -436,3 +438,38 @@ def test_only_mobile_controller_and_mobile_frames_can_read_touch_board(monkeypat
                               (war, touch.TouchFrame(Image.new("RGB", (1920, 1080)), ()))):
         with pytest.raises(shared.CurrencyWarsActionUnready):
             controller._board_layout(frame, bench_only=True)
+
+
+@pytest.mark.parametrize("size,confidence,points,texts,accepted", [
+    ((1280, 720), 0.9, [(960, 540), (965, 545)], ["货币战争", "货币战争"], True),
+    ((1920, 1080), 0.9, [(960, 540)] * 2, ["货币战争"] * 2, False),
+    ((1280, 720), 1.01, [(960, 540)] * 2, ["货币战争"] * 2, False),
+    ((1280, 720), 0.69, [(960, 540)] * 2, ["货币战争"] * 2, False),
+    ((1280, 720), float("nan"), [(960, 540)] * 2, ["货币战争"] * 2, False),
+    ((1280, 720), 0.9, [(-1, 540)] * 2, ["货币战争"] * 2, False),
+    ((1280, 720), 0.9, [(1920, 540)] * 2, ["货币战争"] * 2, False),
+    ((1280, 720), 0.9, [(960, 540)] * 2, ["货币战争", "前往参与"], False),
+    ((1280, 720), 0.9, [(960, 540), (980, 540)], ["货币战争"] * 2, False),
+])
+def test_mobile_entry_tap_requires_valid_stable_label(monkeypatch, size, confidence, points, texts, accepted):
+    frames = [SimpleNamespace(image=SimpleNamespace(size=size),
+                              label=SimpleNamespace(text=text, point=point, confidence=confidence))
+              for point, text in zip(points, texts)]
+    war = touch.TouchCurrencyWars()
+    clicks = []
+
+    def expect(predicate, seconds, message):
+        for frame in frames:
+            if predicate(frame):
+                return frame
+        raise touch.CurrencyWarsUnavailable(message)
+
+    monkeypatch.setattr(war, "_expect", expect)
+    monkeypatch.setattr(touch.auto, "click_element", lambda point, *a, **kw: clicks.append(point) or True)
+    if accepted:
+        war._tap_visible(lambda f: f.label, "entry unconfirmed")
+        assert clicks == [(points[-1][0] / 1920, points[-1][1] / 1080, 0, 0)]
+    else:
+        with pytest.raises(touch.CurrencyWarsUnavailable):
+            war._tap_visible(lambda f: f.label, "entry unconfirmed")
+        assert not clicks
