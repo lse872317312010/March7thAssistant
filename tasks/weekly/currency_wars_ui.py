@@ -383,7 +383,16 @@ class ShopLayout:
         return (*self.point(column, x1, y1), *self.point(column, x2, y2))
 
 
+@dataclass(frozen=True)
+class EmployeeHeader:
+    name: Area = DETAIL_NAME
+    role: Area = DETAIL_ROLE
+    function: Area = DETAIL_FUNCTION
+    preview_name: Area = (1480, 228, 1806, 278)
+
+
 class Frame:
+    employee_header = EmployeeHeader()
     encounter_centers = ENCOUNTER_CENTERS
     active_exit_settle_area = END_ACTIVE_MATCH_CONFIRM_BUTTON
     temporary_leave_area = (977, 696, 1364, 790)
@@ -917,12 +926,9 @@ class Frame:
                                      and self.value(EMPLOYEE_NAME, PARTNER_DETAIL_NAME)
                                      and self.texts(PARTNER_DETAIL_TEXT)):
                 return Page.PARTNER_DETAIL
-            role_panel = self.has("前台", "后台", "前后台", area=DETAIL_ROLE) and self.has(
-                "能量", "速度", area=(1380, 333, 1880, 429)
-            )
             sell = self.has("出售", area=(1685, 879, 1917, 958))
             detail_buttons = sell and self.has("详情", area=(1400, 879, 1598, 958))
-            if role_panel or detail_buttons or self.employee_name() and (
+            if self.employee_panel_visible() or detail_buttons or self.employee_name() and (
                     self.has(*DETAIL_RECOMMEND, area=DETAIL_EQUIP) or sell):
                 return Page.DETAIL
             if self.bench_overflow:
@@ -1292,14 +1298,18 @@ class Frame:
     def preparation_banner(self) -> bool:
         return self.has("备战阶段", "等级提升", "获得经验", area=(580, 170, 1385, 558), contains=True)
 
+    def employee_panel_visible(self):
+        return (self.has("前台", "后台", "前后台", area=self.employee_header.role)
+                and self.has("能量", "速度", area=(1380, 333, 1880, 429)))
+
     def employee_name(self, *, local=False) -> str | None:
-        role = self.find("前台", "后台", "前后台", area=DETAIL_ROLE)
+        role = self.find("前台", "后台", "前后台", area=self.employee_header.role)
         if role:
             # 试用角色等详情布局会下移整行。姓名在同一面板站位标签的上方。
             y = role.point[1]
-            area = (DETAIL_NAME[0], y - 61, DETAIL_NAME[2], y - 11)
+            area = (self.employee_header.name[0], y - 61, self.employee_header.name[2], y - 11)
         else:
-            area = (1480, 228, 1806, 278) if self.halo_preview() else DETAIL_NAME
+            area = self.employee_header.preview_name if self.halo_preview() else self.employee_header.name
 
         def valid(text):
             return re.fullmatch(EMPLOYEE_NAME, text or "") and text not in (
@@ -1320,11 +1330,11 @@ class Frame:
     def employee_output(self, *, allow_dual=False) -> bool:
         if allow_dual:
             # 同一角色可以同时标为输出和辅助。
-            return self.has("输出", area=DETAIL_FUNCTION, contains=True) or "输出" in (
-                self.read_local(DETAIL_FUNCTION) or ""
+            return self.has("输出", area=self.employee_header.function, contains=True) or "输出" in (
+                self.read_local(self.employee_header.function) or ""
             )
-        function = self.find("输出", "辅助", "治疗", "守护", area=DETAIL_FUNCTION)
-        return function.text == "输出" if function else self.read_local(DETAIL_FUNCTION) == "输出"
+        function = self.find("输出", "辅助", "治疗", "守护", area=self.employee_header.function)
+        return function.text == "输出" if function else self.read_local(self.employee_header.function) == "输出"
 
     def employee_deployment_locked(self) -> bool:
         text = "".join(label.text for label in self.texts((1450, 890, 1885, 987)))

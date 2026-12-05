@@ -1612,7 +1612,7 @@ class CurrencyWars:
                     slot = replace(slot, blocked=True)
                     self.slot_cache.pop(key, None)
                 name = detail.employee_name(local=True) if not slot.blocked else None
-                if role := detail.find("前台", "后台", "前后台", area=ui.DETAIL_ROLE):
+                if role := detail.find("前台", "后台", "前后台", area=detail.employee_header.role):
                     front, back = "前" in role.text, "后" in role.text
                     if a820 and name:
                         self.a820_roles[name] = front, back

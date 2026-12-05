@@ -5,7 +5,7 @@ from module.automation import auto
 from module.logger import log
 from module.screen import screen
 from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsReadTimeout, CurrencyWarsRecoverable, CurrencyWarsUnavailable
-from tasks.weekly.currency_wars_ui import SUPPLY_CONFIRM, BoardLayout, Frame, Page, ShopLayout
+from tasks.weekly.currency_wars_ui import SUPPLY_CONFIRM, BoardLayout, EmployeeHeader, Frame, Page, ShopLayout
 from utils.pause import pause_ctl
 
 
@@ -76,6 +76,38 @@ class TouchFrame(Frame):
         if self.end_match_confirm_area == self.active_exit_settle_area:
             return self.match("share/plot/close_phone.png", (1515, 242, 1649, 339), 0.92, scale=1.25)
         return None
+
+    compact_header = EmployeeHeader(
+        name=(1380, 102, 1740, 157), role=(1380, 150, 1640, 204),
+        function=(1720, 150, 1857, 204), preview_name=(1380, 102, 1740, 157),
+    )
+
+    @cached_property
+    def compact_role(self):
+        return self.find("前台", "后台", "前后台", area=self.compact_header.role)
+
+    @cached_property
+    def compact_vitals(self):
+        ratio = r"\d{1,7}/\d{1,7}"
+        return (self.value(ratio, (1430, 275, 1740, 321)) is not None
+                and self.value(ratio, (1430, 322, 1740, 367)) is not None)
+
+    @cached_property
+    def compact_recommend(self):
+        return self.find("推荐", "装备推荐", area=(1260, 910, 1500, 990))
+
+    @cached_property
+    def employee_header(self):
+        # 紧凑面板的羁绊恰好落在桌面姓名栏。站位或属性条可用于确定姓名读取区域。
+        if self.compact_role or self.compact_vitals or self.compact_recommend:
+            return self.compact_header
+        return super().employee_header
+
+    def employee_panel_visible(self):
+        if self.employee_header is self.compact_header:
+            return bool(self.compact_role and (self.compact_vitals or self.compact_recommend)
+                        or self.compact_vitals and self.compact_recommend)
+        return super().employee_panel_visible()
 
     def detail_dismiss_point(self):
         if self.page not in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):

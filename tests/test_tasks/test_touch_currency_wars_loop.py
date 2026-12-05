@@ -292,3 +292,40 @@ def test_mobile_supply_waits_for_visible_enabled_confirm(monkeypatch):
     monkeypatch.setattr(war, "_tap", tap)
     assert war._play_step(missing) is board
     assert clicks == [(1658, 988)]
+
+
+def test_compact_employee_detail_reads_name_above_role_and_closes_on_board(monkeypatch):
+    image = Image.new("RGB", (1280, 720))
+    labels = tuple(Label(text, point) for text, point in (
+        ("备战阶段", (517, 31)), ("1-6", (516, 70)), ("返回主角选择", (1756, 50)),
+        ("试用", (1348, 95)), ("遐蝶", (1424, 128)), ("前后台", (1470, 178)),
+        ("输出", (1805, 178)), ("召唤", (1526, 235)), ("11116/11116", (1580, 299)),
+        ("0/120000", (1580, 345)), ("推荐", (1408, 954)), ("后台区域", (970, 578)),
+    ))
+    def frame_without(*texts):
+        return touch.TouchFrame(image, tuple(label for label in labels if label.text not in texts))
+
+    detail = frame_without()
+    for frame in (detail, frame_without("返回主角选择", "推荐"), frame_without("前后台"),
+                  frame_without("11116/11116", "0/120000")):
+        assert frame.page == Page.DETAIL
+        assert frame.employee_name() == "遐蝶"
+        assert frame.employee_output()
+    unnamed = frame_without("遐蝶")
+    assert unnamed.page == Page.DETAIL and unnamed.employee_name() is None
+    incomplete = frame_without("前后台", "11116/11116", "0/120000")
+    assert incomplete.page == Page.UNKNOWN and incomplete.detail_dismiss_point() is None
+
+    war = touch.TouchCurrencyWars()
+    board = frame_without()
+    board.__dict__.update(page=Page.BOARD, stage="1-6")
+    observations = iter([detail, board])
+    clicks = []
+    def tap(frame, point, *, mark_sent, **kwargs):
+        mark_sent()
+        clicks.append(point)
+        return True
+    monkeypatch.setattr(war, "_observe", lambda: next(observations))
+    monkeypatch.setattr(war, "_tap", tap)
+    assert war._play_step(detail) is board
+    assert clicks == [(970, 578)]
