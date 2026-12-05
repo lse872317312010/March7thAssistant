@@ -48,10 +48,10 @@ Current PR intentionally does not expose unfinished tasks in the Android UI or c
 Keep actual captures outside Git until account identifiers, chat and private data have been reviewed. Use original 1280x720 frames from the native game or M7A virtual display, never resized PC captures. Start with currency entry/home/board/shop and activity journal; record game version and capture source separately. Label screenshots manually with the following paths under a private directory:
 
 - currency/: entry, home, modes, rank, board, shop, battle, node_result, match_result, weekly, weekly_receipt, exit_prompt (12 PNGs).
-- activity/: entry, journal, sign_in, sign_in_receipt, double_drop (5 PNGs).
+- activity/: entry, journal, sign_in, sign_in_receipt, double_drop, double_drop_departure, double_drop_receipt (7 PNGs). Capture the selected event with its quota before a run, the verified destination after exiting the journal, and the exact same event with quota after settlement. Do not initiate an instance or spend resources solely to complete the inventory.
 - kitchen/: entry, intro, business, settlement (4 PNGs).
 
-Run `uv run python -m tools.inspect_touch_parity <private-capture-directory>` to check missing frames, original dimensions, PNG decoding and duplicate RGB pixel hashes. Exit 0 means the inventory is complete and requires human review, not that it is authentic or device-verified. The tool does not send input, upload images or install templates. A human-reviewed capture plus observed action/receipt is still required before enabling any task. Synthetic tests validate only the inventory tool.
+Run `uv run python -m tools.inspect_touch_parity <private-capture-directory>` to check missing frames, original dimensions, PNG decoding and duplicate RGB pixel hashes. Use `--group currency`, `--group activity`, or `--group kitchen` to review one milestone without requiring other captures. The report identifies its scope; run without `--group` to detect duplicates across milestones (23 PNGs total). Exit 0 means the selected inventory is complete and requires human review, not that it is authentic or device-verified. The tool does not send input, upload images or install templates. A human-reviewed capture plus observed action/receipt is still required before enabling any task. Synthetic tests validate only the inventory tool.
 
 ## Increment 4: guarded bonus-drop planning
 
