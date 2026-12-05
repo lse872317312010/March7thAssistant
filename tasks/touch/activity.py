@@ -128,7 +128,8 @@ def selected_event(frame, event):
 def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
     """Select and claim a visible sign-in once, with fresh-frame checks.
 
-    Returns a diagnostic status; only "claimed" is evidence of a receipt.
+    Returns a diagnostic status; "claimed" requires two consecutive stable
+    reward overlay observations, not a device-verified event-specific receipt.
     No repeated claim after a missing receipt. No generic "confirm" buttons.
     The user must already be in the activity journal.
     """
@@ -179,11 +180,18 @@ def claim_visible_check_in(event, *, observe, tap, wait, attempts=12):
     # Do not attribute a later unrelated reward popup to an unconfirmed tap.
     if tap(second) is not True:
         return "claim_dispatch_unconfirmed"
+    previous = None
     for _ in range(attempts):
         wait()
         frame = observe()
-        if frame.reward_receipt:
+        if not frame.reward_receipt:
+            previous = None
+            continue
+        current = (frame.unique(("获得物品", "获得奖励")),
+                   frame.unique(("点击空白处关闭", "点击空白处继续")))
+        if previous is not None and all(_stable_target(a, b) for a, b in zip(previous, current)):
             return "claimed"
+        previous = current
     return "receipt_unconfirmed"
 
 

@@ -27,13 +27,13 @@ def run(frames, *, attempts=2, tap=None):
 
 
 def test_select_confirm_and_claim_once():
-    result, tap = run([LIST, LIST, READY, READY, RECEIPT])
+    result, tap = run([LIST, LIST, READY, READY, RECEIPT, RECEIPT])
     assert result == "claimed"
     assert [call.args[0] for call in tap.call_args_list] == [EVENT[1:], CLAIM[1:]]
 
 
 def test_already_selected_without_duplicate_selection():
-    result, tap = run([READY, READY, RECEIPT])
+    result, tap = run([READY, READY, RECEIPT, RECEIPT])
     assert result == "claimed"
     tap.assert_called_once_with(CLAIM[1:])
 
@@ -126,3 +126,23 @@ def test_partial_reward_overlay_is_not_a_success_receipt():
     result, tap = run([READY, READY, partial, partial])
     assert result == "receipt_unconfirmed"
     tap.assert_called_once()
+
+
+PARTIAL = frame(("获得物品", .5, .2))
+MOVED = frame(("获得物品", .6, .2), ("点击空白处关闭", .5, .8))
+DUPLICATE = frame(("获得物品", .5, .2), ("获得物品", .6, .2), ("点击空白处关闭", .5, .8))
+
+
+@pytest.mark.parametrize("observations,status", [
+    ([RECEIPT, RECEIPT], "claimed"),
+    ([RECEIPT, PARTIAL], "receipt_unconfirmed"),
+    ([PARTIAL, RECEIPT], "receipt_unconfirmed"),
+    ([RECEIPT, MOVED], "receipt_unconfirmed"),
+    ([RECEIPT, DUPLICATE, RECEIPT], "receipt_unconfirmed"),
+    ([RECEIPT, PARTIAL, RECEIPT, RECEIPT], "claimed"),
+    ([RECEIPT], "receipt_unconfirmed"),
+])
+def test_stable_receipt(observations, status):
+    result, tap = run([READY, READY, *observations], attempts=len(observations))
+    assert result == status
+    tap.assert_called_once_with(CLAIM[1:])
