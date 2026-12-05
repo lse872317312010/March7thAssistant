@@ -3,11 +3,16 @@ from module.automation import auto
 from module.logger import log
 from module.screen import screen
 from tasks.weekly.currency_wars import CurrencyWars, CurrencyWarsUnavailable
-from tasks.weekly.currency_wars_ui import BoardLayout, Frame, Page
+from tasks.weekly.currency_wars_ui import BoardLayout, Frame, Page, ShopLayout
 from utils.pause import pause_ctl
 
 
 class TouchFrame(Frame):
+    shop_layout = ShopLayout(
+        stage=(28, 30, 203, 140), refresh=(1690, 537, 1882, 625),
+        refresh_cost=(1789, 616, 1846, 666),
+        left=219, pitch=336, top=-28, scale=1.25,
+    )
     board_layout = BoardLayout(
         shop=(1690, 945, 1885, 1025),
         gold=(1790, 874, 1869, 938), gold_digits=(1800, 880, 1863, 937),

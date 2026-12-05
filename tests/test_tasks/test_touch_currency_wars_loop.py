@@ -47,3 +47,25 @@ def test_phone_preparation_board_uses_mobile_shop_and_bench():
     assert [slot.point for slot in frame.bench_slots()][::4] == [(310, 899), (934, 899), (1558, 899)]
     assert Frame(image, labels).page == Page.UNKNOWN
     assert touch.TouchCurrencyWars.frame_type(image, labels[:-1]).page == Page.UNKNOWN
+
+
+def test_investment_followed_by_open_mobile_shop(monkeypatch):
+    image = Image.new("RGB", (1280, 720))
+    labels = tuple(Label(text, point) for text, point in (
+        ("备战阶段", (120, 61)), ("1-2", (119, 110)), ("收起", (1790, 984)),
+        ("刷新", (1784, 584)), ("2", (1806, 638)),
+        ("三月七1", (960, 356)), ("刻律德1", (1307, 357)),
+    ))
+    war = touch.TouchCurrencyWars()
+    frame = war.frame_type(image, labels)
+    assert (frame.page, frame.stage, frame.shop_refresh_price) == (Page.SHOP, "1-2", 2)
+    assert [(o.column, o.name, o.cost, o.point) for o in frame.offers] == [
+        (2, "三月七", 1, (1023, 214)), (3, "刻律德菈", 1, (1359, 214)),
+    ]
+    assert frame.shop_column_name(3) == "刻律德菈"
+    assert war.frame_type(image, tuple(l for l in labels if l.text != "刷新")).page == Page.UNKNOWN
+    monkeypatch.setattr(war, "_remember_open_shop", lambda f: f)
+    def close(f, locate, advanced, *args, **kwargs):
+        return locate(f)
+    monkeypatch.setattr(war, "_click_to", close)
+    assert war._play_step(frame) == (1790, 984)

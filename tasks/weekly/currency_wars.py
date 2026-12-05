@@ -2233,7 +2233,7 @@ class CurrencyWars:
 
         def refresh_button(f):
             if f.gold == before.gold and f.shop_refresh_price == price and not f.shop_catalog_changed(before):
-                if label := f.find(*labels, area=ui.SHOP_REFRESH):
+                if label := f.find(*labels, area=f.shop_layout.refresh):
                     return label.point
             return None
 
@@ -2420,7 +2420,7 @@ class CurrencyWars:
                 return frame, refreshes, confirmed
             price = frame.shop_refresh_price
             if self.default_strategy:
-                if refreshes or price != 0 or not frame.has("免费刷新", area=ui.SHOP_REFRESH):
+                if refreshes or price != 0 or not frame.has("免费刷新", area=frame.shop_layout.refresh):
                     break
             else:
                 policy_refreshes = refreshes

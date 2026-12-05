@@ -226,7 +226,7 @@ class Label:
 
 
 def _employee_name(text: str) -> str:
-    return "千冶·刃" if text == "干冶·刃" else text
+    return {"干冶·刃": "千冶·刃", "刻律德": "刻律德菈"}.get(text, text)
 
 
 class Page(Enum):
@@ -365,7 +365,26 @@ class BoardLayout:
     bench_star_offset: int = 0
 
 
+@dataclass(frozen=True)
+class ShopLayout:
+    """展开商店时的控件和商品卡。卡内坐标沿用桌面卡的尺寸。"""
+    stage: Area = BOARD_STAGE
+    refresh: Area = SHOP_REFRESH
+    refresh_cost: Area = SHOP_REFRESH_COST
+    left: int = 367
+    pitch: int = 269
+    top: int = 0
+    scale: float = 1.0
+
+    def point(self, column: int, x: int, y: int) -> Point:
+        return self.left + column * self.pitch + round(x * self.scale), self.top + round(y * self.scale)
+
+    def area(self, column: int, x1: int, y1: int, x2: int, y2: int) -> Area:
+        return (*self.point(column, x1, y1), *self.point(column, x2, y2))
+
+
 class Frame:
+    shop_layout = ShopLayout()
     board_layout = BoardLayout()
     a820 = False
 
@@ -498,8 +517,10 @@ class Frame:
         match = re.fullmatch(r"剩余次数[:：]?([0-9])", count or "")
         return int(match[1]) if match else None
 
-    def match(self, path: str, area: Area, threshold: float = 0.88) -> Point | None:
+    def match(self, path: str, area: Area, threshold: float = 0.88, *, scale: float = 1.0) -> Point | None:
         source, target = self.crop(area), template(path)
+        if scale != 1.0:
+            target = cv2.resize(target, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
         height, width = target.shape[:2]
         if source.shape[0] < height or source.shape[1] < width:
             return None
@@ -512,9 +533,13 @@ class Frame:
     def season(self) -> bool:
         return self.has(SEASON_TITLE, "货币战争" + SEASON_TITLE, area=SEASON)
 
+    @property
+    def stage_area(self) -> Area:
+        return self.shop_layout.stage if self.shop_open else BOARD_STAGE
+
     @cached_property
     def stage(self) -> str | None:
-        return self.value(r"[1-3]-[1-9]\d?", BOARD_STAGE)
+        return self.value(r"[1-3]-[1-9]\d?", self.stage_area)
 
     @cached_property
     def capacity(self) -> tuple[int, int] | None:
@@ -528,7 +553,7 @@ class Frame:
             return None
 
         whole = parse(self.value(pattern, BOARD_CAPACITY))
-        if not self.stage or not self.has("备战阶段", area=BOARD_STAGE):
+        if not self.stage or not self.has("备战阶段", area=self.stage_area):
             return whole
         # 单读数字，避免把左侧人形并作 1。整帧的 12/3 实际可能是 2/3。
         digits = parse(self.read_local(BOARD_CAPACITY_DIGITS, recognition_only=True))
@@ -714,12 +739,12 @@ class Frame:
     @cached_property
     def shop_open(self) -> bool:
         return self.has("收起", area=self.board_layout.shop) and (
-            self.has(*SHOP_REFRESH_LABELS, area=SHOP_REFRESH) or self.shop_auto_refreshing)
+            self.has(*SHOP_REFRESH_LABELS, area=self.shop_layout.refresh) or self.shop_auto_refreshing)
 
     @cached_property
     def shop_auto_refreshing(self) -> bool:
         """奇遇「菇菇兔」每 4 秒强制刷新商店、共 7 次：刷新按钮换成「自动刷新」和次数，期间不能手动刷新。"""
-        return self.has("自动刷新", area=SHOP_REFRESH)
+        return self.has("自动刷新", area=self.shop_layout.refresh)
 
     @cached_property
     def end_match_confirm_area(self) -> Area | None:
@@ -872,13 +897,13 @@ class Frame:
             return Page.REVEAL
         if self.choice:
             return Page.CHOICE
-        if self.shop_open and self.has("剩余时间", area=BOARD_STAGE):
+        if self.shop_open and self.has("剩余时间", area=self.stage_area):
             return Page.TIMED_SHOP
         # 详情叠加推荐面板时，整屏 OCR 可能漏读姓名。实际装备操作单独复核角色。
         if (self.has("推荐光环", area=(946, 371, 1125, 438))
                 and self.has("推荐装备", area=(946, 552, 1125, 637))):
             return Page.EQUIPMENT
-        if self.stage and self.find("备战阶段", area=BOARD_STAGE):
+        if self.stage and self.find("备战阶段", area=self.stage_area):
             partner_equipment = (self.has("携带装备", area=(1390, 601, 1620, 666))
                                  and self.has("特殊角色携带的装备无法拆除",
                                               area=(1390, 648, 1790, 706), contains=True))
@@ -919,7 +944,7 @@ class Frame:
     @cached_property
     def collapsed_preparation(self) -> Label | None:
         expand = self.find("展开", area=PREP_EXPAND)
-        if (expand and self.stage and self.has("战斗节点", "遭遇节点", area=BOARD_STAGE)
+        if (expand and self.stage and self.has("战斗节点", "遭遇节点", area=self.stage_area)
                 and self.board_advance and self.capacity):
             return expand
         return None
@@ -943,15 +968,14 @@ class Frame:
         offers = []
         # OCR 可能把价格和名字合在一个框中，也可能拆成两个框。
         for index in range(5):
-            x = 367 + 269 * index
-            names = self.texts((x, SHOP_ROW[1], x + 242, SHOP_ROW[3]))
+            names = self.texts(self.shop_layout.area(index, 0, SHOP_ROW[1], 242, SHOP_ROW[3]))
             joined = "".join(label.text for label in sorted(names, key=lambda label: label.point[0]))
             # 报价前的金币图标常被识别成问号，例如「飞霄?3」。
             joined = re.sub(r"[?？](?=[1-9]\d?$)", "", joined)
             # 二星商店卡的底栏仍显示原费阶颜色。只根据可见金币报价成交。
             stars = 2 if self.match("screen/currency_wars/s2_shop_two_star.png",
-                                    (x + 61, 61, x + 181, 125), 0.72) else 1
-            price_area = (x + 208, 282, x + 245, 333)
+                                    self.shop_layout.area(index, 61, 61, 181, 125), 0.72, scale=self.shop_layout.scale) else 1
+            price_area = self.shop_layout.area(index, 208, 282, 245, 333)
             raw_price = (self.read_local(price_area, recognition_only=True) or "").lstrip("?？") if stars == 2 else None
             if stars == 2 and not re.fullmatch(r"[1-9]\d?", raw_price or ""):
                 continue
@@ -968,14 +992,14 @@ class Frame:
             elif stars == 1 and re.fullmatch(EMPLOYEE_NAME, joined):
                 name = joined
                 # 低费卡先读独立的底栏颜色。散落的金币图标会使局部 OCR 把 1 读成 4。
-                cost = self.offer_border_cost(x)
+                cost = self.offer_border_cost(index)
                 if cost is None:
-                    cost = self.number((x + 208, 286, x + 240, 327), 5, local=True)
+                    cost = self.number(self.shop_layout.area(index, 208, 286, 240, 327), 5, local=True)
             else:
                 if not self.a820 or not names or self.shop_slot_empty(index):
                     continue
                 # 名字和金币被合成噪声框时单独核对攻略要用的卡，费用必须与实际报价一致。
-                name = _employee_name(self.read_local((x + 12, 288, x + 170, 324)))
+                name = _employee_name(self.read_local(self.shop_layout.area(index, 12, 288, 170, 324)))
                 if name not in (A820_ENDGAME | A820_GUIDE_COMBO):
                     continue
                 price = raw_price or self.read_local(price_area, recognition_only=True)
@@ -986,29 +1010,26 @@ class Frame:
             # 报价前的金币图标还会读成 1、h、Y 等字符粘在名字末尾，例如「昔涟h」「千冶·刃1」，名字对不上就会漏买。
             # 角色名没有以汉字加单个字母或数字结尾的（银狼LV.999 末尾的数字前面也是数字）。
             name = re.sub(r"(?<=[\u3400-\u9fff])[0-9A-Za-z]$", "", name)
-            if self.a820:
-                name = _employee_name(name)
+            name = _employee_name(name)
             if cost is not None and 1 <= cost <= ceiling:
                 # 卡面右上角上下两枚方块，实心表示能上前台、后台，空心表示不能。只取方块内部，
                 # 避开空心方块的边框和下方的「试用」角标。
-                front_square = self.crop((x + 212, 79, x + 220, 87))
-                is_front = bool((front_square.min(axis=2) > 205).sum() >= 48)
-                back_square = self.crop((x + 212, 97, x + 220, 105))
-                is_back = bool((back_square.min(axis=2) > 205).sum() >= 48)
-                offers.append(Offer(name, cost, (x + 106, 194), index, is_front,
+                front_square = self.crop(self.shop_layout.area(index, 212, 79, 220, 87))
+                is_front = bool((front_square.min(axis=2) > 205).mean() >= 0.75)
+                back_square = self.crop(self.shop_layout.area(index, 212, 97, 220, 105))
+                is_back = bool((back_square.min(axis=2) > 205).mean() >= 0.75)
+                offers.append(Offer(name, cost, self.shop_layout.point(index, 106, 194), index, is_front,
                                     is_back if is_front or is_back else None, stars))
         return tuple(offers)
 
     def shop_column_name(self, column: int) -> str:
         """商店一栏底部名字条上的文字，去掉末尾的报价。"""
-        x = 367 + 269 * column
-        names = self.texts((x, SHOP_ROW[1], x + 242, SHOP_ROW[3]))
+        names = self.texts(self.shop_layout.area(column, 0, SHOP_ROW[1], 242, SHOP_ROW[3]))
         joined = "".join(label.text for label in sorted(names, key=lambda label: label.point[0]))
-        return re.sub(r"[?？]?[1-9]\d?$", "", joined)
+        return _employee_name(re.sub(r"[?？]?[1-9]\d?$", "", joined))
 
     def shop_card_image(self, column: int) -> np.ndarray:
-        x = 367 + 269 * column
-        return self.crop((x + 20, 78, x + 221, 185))
+        return self.crop(self.shop_layout.area(column, 20, 78, 221, 185))
 
     def shop_slot_empty(self, column: int) -> bool:
         card = self.shop_card_image(column)
@@ -1016,12 +1037,12 @@ class Frame:
 
     @cached_property
     def shop_refresh_price(self) -> int | None:
-        label = self.find(*SHOP_REFRESH_LABELS, area=SHOP_REFRESH)
+        label = self.find(*SHOP_REFRESH_LABELS, area=self.shop_layout.refresh)
         if label is None:
             return None
         if label.text == "免费刷新":
             return 0
-        return self.number(SHOP_REFRESH_COST, 5, local=True)
+        return self.number(self.shop_layout.refresh_cost, 5, local=True)
 
     def reward_orbs(self) -> tuple[Point, ...]:
         # 搜索奖励区时避开上方道具栏。道具较多时，最左侧图标会伸到奖励区上缘。
@@ -1232,9 +1253,9 @@ class Frame:
         return None
 
 
-    def offer_border_cost(self, x: int) -> int | None:
+    def offer_border_cost(self, column: int) -> int | None:
         # 商店的底栏与角色费用档位使用同色。只在明确命中一个原色时补足漏识别的数字。
-        color = np.median(self.crop((x + 152, 293, x + 169, 316)).reshape(-1, 3), axis=0)
+        color = np.median(self.crop(self.shop_layout.area(column, 152, 293, 169, 316)).reshape(-1, 3), axis=0)
         palette = np.array(((128, 131, 146), (52, 139, 119), (90, 107, 220)))
         distance = np.abs(palette - color).sum(axis=1)
         hits = np.flatnonzero(distance < 39)
