@@ -33,6 +33,7 @@ PROGRESS_KEYS = ("power_plan", "last_run_timestamp", "echo_of_war_timestamp", "a
 FIXED_SETTINGS = {
     "control_backend": "adb",
     "ui_profile": "touch_720",
+    "currencywars_unfinished_match": "resume",
     "notification_enable": False,
     "game_optimization_enable": True,
 }

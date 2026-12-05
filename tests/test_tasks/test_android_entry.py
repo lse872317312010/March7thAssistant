@@ -128,6 +128,7 @@ def test_build_settings_adds_the_fixed_values(entry):
     settings = entry.build_settings(payload(power_plan=plan, instance_team_number="6"))
 
     assert settings.keys() == SETTING_KEYS | entry.FIXED_SETTINGS.keys()
+    assert settings["currencywars_unfinished_match"] == "resume"
     assert settings["power_plan"] == plan
     assert settings["instance_team_number"] == "6"
     assert {key: settings[key] for key in entry.FIXED_SETTINGS} == entry.FIXED_SETTINGS
