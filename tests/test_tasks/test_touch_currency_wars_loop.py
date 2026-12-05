@@ -1,5 +1,8 @@
 from types import SimpleNamespace
 
+from PIL import Image
+
+from tasks.weekly.currency_wars_ui import Frame, Label, Page
 from tasks.touch import currency_wars as touch
 
 
@@ -29,3 +32,18 @@ def test_visible_control_requires_two_fresh_matching_frames(monkeypatch):
     monkeypatch.setattr(touch.auto, "click_element", click)
     war._tap_visible(lambda p: SimpleNamespace(point=p, confidence=0.94) if p else None, "入口未确认")
     assert taps == [(961 / 1920, 541 / 1080, 0, 0)]
+
+
+
+def test_phone_preparation_board_uses_mobile_shop_and_bench():
+    labels = tuple(Label(text, point, 0.99) for text, point in (
+        ("备战阶段", (517, 31)), ("1-1", (515, 70)), ("前台区域", (961, 302)),
+        ("后台区域", (961, 580)), ("出战", (1792, 722)), ("商店", (1790, 985)),
+    ))
+    image = Image.new("RGB", (1280, 720))
+    frame = touch.TouchCurrencyWars.frame_type(image, labels)
+    assert frame.page == Page.BOARD
+    assert frame.find("商店", area=frame.board_layout.shop).point == (1790, 985)
+    assert [slot.point for slot in frame.bench_slots()][::4] == [(310, 899), (934, 899), (1558, 899)]
+    assert Frame(image, labels).page == Page.UNKNOWN
+    assert touch.TouchCurrencyWars.frame_type(image, labels[:-1]).page == Page.UNKNOWN

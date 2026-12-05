@@ -3,11 +3,28 @@ from module.automation import auto
 from module.logger import log
 from module.screen import screen
 from tasks.weekly.currency_wars import CurrencyWars, CurrencyWarsUnavailable
-from tasks.weekly.currency_wars_ui import Page
+from tasks.weekly.currency_wars_ui import BoardLayout, Frame, Page
 from utils.pause import pause_ctl
 
 
+class TouchFrame(Frame):
+    board_layout = BoardLayout(
+        shop=(1690, 945, 1885, 1025),
+        gold=(1790, 874, 1869, 938), gold_digits=(1800, 880, 1863, 937),
+        gold_single=(1803, 881, 1859, 936), coin=(1692, 869, 1806, 944),
+        hp=(1362, 48, 1454, 94), xp=(45, 799, 220, 868),
+        xp_gain=(35, 735, 230, 800), level=(61, 858, 207, 927),
+        exp=(75, 920, 193, 967), xp_cost=(141, 977, 188, 1022),
+        front_label=(850, 284, 1100, 325),
+        front_x=(730, 883, 1037, 1190), front_y=397, back_y=670, back_pitch=153,
+        bench_y=899, bench_points=tuple((310 + 156 * i, 899) for i in range(9)),
+        bench_box=(236, 925, 1640, 981), bench_role_x=47, bench_role_y=-13,
+        bench_cost_offset=15, bench_star_offset=9,
+    )
+
+
 class TouchCurrencyWars(CurrencyWars):
+    frame_type = TouchFrame
     ui_profile = "touch_720"
 
     def _tap_visible(self, locate, message):

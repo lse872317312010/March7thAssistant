@@ -337,7 +337,36 @@ def equipment_name(mark: np.ndarray, *, a820=False) -> str | None:
     return scores[0][1] if scores[0][0] >= 0.48 and scores[0][0] - scores[1][0] >= 0.10 else None
 
 
+@dataclass(frozen=True)
+class BoardLayout:
+    """棋盘控件和卡槽的 1920×1080 设计坐标。"""
+    shop: Area = BOARD_SHOP
+    gold: Area = BOARD_GOLD
+    gold_digits: Area = BOARD_GOLD_DIGITS
+    gold_single: Area = BOARD_GOLD_SINGLE
+    coin: Area = BOARD_COIN
+    hp: Area = BOARD_HP
+    xp: Area = BOARD_XP
+    xp_gain: Area = BOARD_XP_GAIN
+    exp: Area = BOARD_EXP
+    level: Area = BOARD_LEVEL
+    xp_cost: Area = BOARD_XP_COST
+    bench_points: tuple[Point, ...] = BENCH_POINTS
+    bench_box: Area = BENCH_BOX
+    bench_y: int = BENCH_Y
+    front_x: tuple[int, ...] = FRONT_X
+    front_y: int = FRONT_Y
+    back_y: int = BACK_Y
+    front_label: Area = (850, 304, 1100, 326)
+    back_pitch: int = 142
+    bench_role_x: int = 36
+    bench_role_y: int = 0
+    bench_cost_offset: int = 0
+    bench_star_offset: int = 0
+
+
 class Frame:
+    board_layout = BoardLayout()
     a820 = False
 
     def __init__(self, image: Image.Image, labels: tuple[Label, ...]):
@@ -546,10 +575,10 @@ class Frame:
     @cached_property
     def squad_health(self) -> int | None:
         # 独立读取生命值，整帧分框可能把 91 漏成 9。裁剪从心形图标下方开始。
-        digits = self.read_local(BOARD_HP, recognition_only=True)
+        digits = self.read_local(self.board_layout.hp, recognition_only=True)
         if digits and re.fullmatch(r"\d{1,3}", digits) and int(digits) <= 150:
             return int(digits)
-        return self.number(BOARD_HP, 150, local=True)
+        return self.number(self.board_layout.hp, 150, local=True)
 
     @cached_property
     def gold(self) -> int | None:
@@ -557,20 +586,20 @@ class Frame:
             # 详情遮住实际金币栏，这一区域的数字属于出售报价。
             return None
         # 金币只占一行，裁剪应保留三位数。重新分框会把紧邻的两个 1 拆开。
-        for area in (BOARD_GOLD_DIGITS, BOARD_GOLD):
+        for area in (self.board_layout.gold_digits, self.board_layout.gold):
             digits = self.read_local(area, recognition_only=True)
             if digits and re.fullmatch(r"\d{1,3}", digits):
                 return int(digits)
-        whole = self.number(BOARD_GOLD, 999)
+        whole = self.number(self.board_layout.gold, 999)
         if whole is not None:
             return whole
         # 余额与金币图标一起居中。只有图标处于个位数位置时，才缩窄裁剪。
-        r, g, b = self.crop(BOARD_COIN).astype(np.int16).transpose(2, 0, 1)
+        r, g, b = self.crop(self.board_layout.coin).astype(np.int16).transpose(2, 0, 1)
         coin = (r > 110) & (r - g > 12) & (g - b > 23)
         _, _, parts, _ = cv2.connectedComponentsWithStats(coin.astype(np.uint8))
-        if any(1584 <= BOARD_COIN[0] + x <= 1596 and 38 <= w <= 54 and h >= 30 and area >= 350
+        if any(36 <= x <= 48 and 38 <= w <= 54 and h >= 30 and area >= 350
                for x, _, w, h, area in parts[1:]):
-            digit = self.read_local(BOARD_GOLD_SINGLE, recognition_only=True)
+            digit = self.read_local(self.board_layout.gold_single, recognition_only=True)
             if digit and re.fullmatch(r"\d", digit):
                 return int(digit)
         return None
@@ -578,19 +607,19 @@ class Frame:
     @cached_property
     def level(self) -> int | None:
         pattern = r"Lv?\.?([3-9]|10)"
-        value = self.value(pattern, BOARD_LEVEL)
-        if value is None and self.has("购买经验", area=BOARD_XP):
-            value = self.read_local(BOARD_LEVEL, recognition_only=True)
+        value = self.value(pattern, self.board_layout.level)
+        if value is None and self.has("购买经验", area=self.board_layout.xp):
+            value = self.read_local(self.board_layout.level, recognition_only=True)
             if not re.fullmatch(pattern, value or "", re.IGNORECASE):
-                value = self.read_local(BOARD_LEVEL)
+                value = self.read_local(self.board_layout.level)
         return int(level[1]) if (level := re.fullmatch(pattern, value or "", re.IGNORECASE)) else None
 
     @cached_property
     def experience(self) -> tuple[int, int] | None:
-        if result := self.ratio(BOARD_EXP):
+        if result := self.ratio(self.board_layout.exp):
             return result
-        if self.has("购买经验", area=BOARD_XP):
-            value = self.read_local(BOARD_EXP, recognition_only=True)
+        if self.has("购买经验", area=self.board_layout.xp):
+            value = self.read_local(self.board_layout.exp, recognition_only=True)
             if match := re.fullmatch(r"(\d{1,3})/(\d{1,3})", value or ""):
                 used, total = map(int, match.groups())
                 if 0 <= used <= total and total > 0:
@@ -599,16 +628,16 @@ class Frame:
 
     @cached_property
     def experience_cost(self) -> int | None:
-        if not self.has("购买经验", area=BOARD_XP):
+        if not self.has("购买经验", area=self.board_layout.xp):
             return None
-        digit = self.value(r"\d", BOARD_XP_COST) or self.read_local(BOARD_XP_COST, recognition_only=True)
+        digit = self.value(r"\d", self.board_layout.xp_cost) or self.read_local(self.board_layout.xp_cost, recognition_only=True)
         if digit and re.fullmatch(r"\d", digit):
             return int(digit)
-        return self.number(BOARD_XP_COST, 9, local=True)
+        return self.number(self.board_layout.xp_cost, 9, local=True)
 
     @cached_property
     def experience_gain(self) -> bool:
-        return bool(self.value(r"获得经验[+＋]?\d+", BOARD_XP_GAIN))
+        return bool(self.value(r"获得经验[+＋]?\d+", self.board_layout.xp_gain))
 
     @cached_property
     def choice(self) -> str | None:
@@ -684,7 +713,7 @@ class Frame:
 
     @cached_property
     def shop_open(self) -> bool:
-        return self.has("收起", area=BOARD_SHOP) and (
+        return self.has("收起", area=self.board_layout.shop) and (
             self.has(*SHOP_REFRESH_LABELS, area=SHOP_REFRESH) or self.shop_auto_refreshing)
 
     @cached_property
@@ -871,7 +900,7 @@ class Frame:
                 return Page.SHOP
             if self.a820 and self.inventory_craft_prompt:
                 return Page.INVENTORY_CRAFT
-            if self.find("商店", area=BOARD_SHOP) and self.board_advance and self._board_rows_visible():
+            if self.find("商店", area=self.board_layout.shop) and self.board_advance and self._board_rows_visible():
                 return Page.BOARD
         return Page.UNKNOWN
 
@@ -896,7 +925,7 @@ class Frame:
         return None
 
     def _board_rows_visible(self):
-        front_area = (850, 304, 1100, 326)
+        front_area = self.board_layout.front_label
         back_area = (850, 565, 1100, 589)
         if (self.has("前台区域", area=front_area, contains=True)
                 and self.has("后台区域", area=back_area, contains=True)):
@@ -1048,14 +1077,14 @@ class Frame:
         return None
 
     def slot_occupied(self, point: Point) -> bool:
-        if point[1] == FRONT_Y and point in self.front_markers:
+        if point[1] == self.board_layout.front_y and point in self.front_markers:
             return False
-        if point[1] == BENCH_Y and point in self.black_hole_slots:
+        if point[1] == self.board_layout.bench_y and point in self.black_hole_slots:
             return False
         # 空卡位只有低对比的背景和细框。采用内区纹理，避免边框、星徽和光环。
         patch = self.slot_mark(point)
         contrast = patch.std(axis=(0, 1))
-        if point[1] in (FRONT_Y, BACK_Y):
+        if point[1] in (self.board_layout.front_y, self.board_layout.back_y):
             # 共舞等彩色连线会穿过空格。角色肖像有多通道纹理，右上也可能显示站位标记。
             return bool(contrast.min() >= 17 or contrast.max() >= 14 and any(self._card_role(point, 44)))
         # 溢出页给空格绘制红色斜纹。真正角色仍有多通道纹理。
@@ -1064,7 +1093,7 @@ class Frame:
     def fixed_partner(self, point: Point) -> bool:
         x, y = point
         # 佩佩占用后台格和部署人数。头像在获得不同星徽时相同。
-        return y == BACK_Y and self.match(
+        return y == self.board_layout.back_y and self.match(
             "screen/currency_wars/s2_peppy.png", (x - 52, y - 54, x + 52, y + 39), 0.85,
         ) is not None
 
@@ -1072,7 +1101,7 @@ class Frame:
         """从横向边缘确定 S2 后台布局。6/8 格与 7/9 格交错，比较左右两侧的边缘。"""
         candidates = []
         for n in range(6, 10):
-            xs = tuple(round(960 + (i - (n - 1) / 2) * 142) for i in range(n))
+            xs = tuple(round(960 + (i - (n - 1) / 2) * self.board_layout.back_pitch) for i in range(n))
             edges = []
             for x in xs:
                 # 取格子中央的上边缘，避免相邻两格的边缘合成错误的候选。
@@ -1093,8 +1122,8 @@ class Frame:
         if not xs:
             return ()
         result = []
-        for zone, centers, y in (("front", FRONT_X, FRONT_Y),
-                                 ("back", xs, BACK_Y)):
+        for zone, centers, y in (("front", self.board_layout.front_x, self.board_layout.front_y),
+                                 ("back", xs, self.board_layout.back_y)):
             for i, x in enumerate(centers):
                 point = (x, y)
                 occupied = self.slot_occupied(point)
@@ -1109,33 +1138,39 @@ class Frame:
     @cached_property
     def front_markers(self) -> frozenset[Point]:
         # 金色弯月星标既不是人物肖像，也没有可确认的空卡位，不能计入人口或用作拖动目标。
-        return frozenset((x, FRONT_Y) for x in FRONT_X if not any(self._card_role((x, FRONT_Y), 44))
+        y = self.board_layout.front_y
+        return frozenset((x, y) for x in self.board_layout.front_x if not any(self._card_role((x, y), 44))
                          and self.match("screen/currency_wars/s2_front_star_marker.png",
-                                        (x - 52, FRONT_Y - 46, x + 52, FRONT_Y + 46), 0.86))
+                                        (x - 52, y - 46, x + 52, y + 46), 0.86))
 
     @cached_property
     def black_hole_slots(self) -> frozenset[Point]:
         # 奇遇的空乱流格有独立标记。角色站在其中会在下一节点被换成同费用角色。
-        return frozenset((x, y) for x, y in BENCH_POINTS if self.match(
+        return frozenset((x, y) for x, y in self.board_layout.bench_points if self.match(
             "screen/currency_wars/s2_black_hole_slot.png", (x - 47, y - 48, x + 47, y + 48), 0.60))
 
     @cached_property
     def locked_bench_slots(self) -> frozenset[Point]:
-        return frozenset((x, y) for x, y in BENCH_POINTS if self.match(
+        return frozenset((x, y) for x, y in self.board_layout.bench_points if self.match(
             "screen/currency_wars/s2_bench_deployment_lock.png", (x - 39, y - 104, x + 17, y - 71), 0.75))
 
     def bench_slots(self) -> tuple[Slot, ...]:
         blocked = self.black_hole_slots | self.locked_bench_slots
         return tuple(Slot("bench", i, point, self.slot_occupied(point), blocked=point in blocked)
-                     for i, point in enumerate(BENCH_POINTS))
+                     for i, point in enumerate(self.board_layout.bench_points))
 
     def card_role(self, slot: Slot) -> tuple[bool, bool]:
         # 角色卡右上角两格，上方亮块表示能站前台，下方亮块表示能站后台。
-        return self._card_role(slot.point, 36 if slot.zone == "bench" else 44)
+        if slot.zone == "bench":
+            x, y = slot.point
+            return self._card_role((x, y + self.board_layout.bench_role_y), self.board_layout.bench_role_x)
+        return self._card_role(slot.point, 44)
 
     def card_cost(self, slot: Slot) -> int | None:
         # 五档费用沿用灰、绿、蓝、紫、金底边。避开中心星标，左右两侧共同确认同一行。
         x, y = slot.point
+        if slot.zone == "bench":
+            y += self.board_layout.bench_cost_offset
         # 上抬、高亮时底边会升高，优先扫描常态底边再找上抬处。
         for top, bottom in ((y + 50, y + 58), (y + 38, y + 50)):
             left = np.median(self.crop((x - 40, top, x - 24, bottom)), axis=1).astype(np.int16)
@@ -1161,6 +1196,8 @@ class Frame:
         x, y = slot.point
         radius = 39 if separate_glow else 34
         # 选中或刚移动的前台卡会上抬，保留星标的两种高度。
+        if slot.zone == "bench":
+            y += self.board_layout.bench_star_offset
         top = y + (18 if slot.zone == "front" else 30)
         img = self.crop((x - radius, top, x + radius, y + 51)).astype(np.int16)
         r, g, b = img.transpose(2, 0, 1)

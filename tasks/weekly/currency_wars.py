@@ -270,6 +270,7 @@ class HaloSelection:
 
 
 class CurrencyWars:
+    frame_type = ui.Frame
     ui_profile = "pc_1080"
 
     def __init__(self):
@@ -375,7 +376,7 @@ class CurrencyWars:
         except Exception as error:
             raise CurrencyWarsReadTimeout(f"OCR 识别失败：{error}") from error
         recognized = perf_counter()
-        frame = ui.Frame.from_ocr(auto.screenshot, auto.ocr_result)
+        frame = self.frame_type.from_ocr(auto.screenshot, auto.ocr_result)
         frame.a820 = bool(self.lineup and self.lineup.a820)
         if frame.dance_overlay:
             frame.dance_observation = f"截图 {captured - started:.2f} 秒，OCR {recognized - captured:.2f} 秒"
@@ -1634,7 +1635,7 @@ class CurrencyWars:
         scanned = [replace(slot, unit=replace(slot.unit, has_halo=True))
                    if slot.zone == "front" and slot.unit and frame.assigned_halo(slot.point) else slot
                    for slot in scanned]
-        hp = frame.squad_health if self.lineup else frame.number(ui.BOARD_HP, 150)
+        hp = frame.squad_health if self.lineup else frame.number(frame.board_layout.hp, 150)
         board = strategy.Board(
             frame.stage, frame.gold, hp, occupied, capacity,
             frame.level, frame.experience, tuple(scanned), self.lineup,
@@ -1851,11 +1852,11 @@ class CurrencyWars:
         return updated
 
     def _box_button(self, frame):
-        return next((label for label in frame.texts(ui.BENCH_BOX) if label.text == "开启"), None)
+        return next((label for label in frame.texts(frame.board_layout.bench_box) if label.text == "开启"), None)
 
     @staticmethod
     def _box_count(frame):
-        return sum(label.text == "开启" for label in frame.texts(ui.BENCH_BOX))
+        return sum(label.text == "开启" for label in frame.texts(frame.board_layout.bench_box))
 
     def _settled_box(self, frame, box):
         """晶矿刚扫出的武装箱还在落位。开启按钮的位置和箱面连续两帧一致后再作为开启基准，
@@ -1888,7 +1889,7 @@ class CurrencyWars:
             # 先到了其它备战弹层或节点已变化，交回主流程按新画面处理。
             return frame
         x = box.point[0]
-        area = (x - 46, ui.BENCH_BOX[1], x + 46, ui.BENCH_BOX[3])
+        area = (x - 46, frame.board_layout.bench_box[1], x + 46, frame.board_layout.bench_box[3])
         slot = min(frame.bench_slots(), key=lambda s: abs(s.point[0] - x))
         portrait = frame.slot_mark(slot.point)
         return self._click_to(
@@ -2127,16 +2128,16 @@ class CurrencyWars:
 
     def _open_shop(self, frame):
         return self._click_to(
-            frame, lambda f: ui.point(f.find("商店", area=ui.BOARD_SHOP)),
+            frame, lambda f: ui.point(f.find("商店", area=f.board_layout.shop)),
             lambda f: f.page in PREP_OVERLAYS,
             "未确认打开商店", seconds=12, attempts=2,
         )
 
     def _close_shop(self, frame):
         return self._click_to(
-            frame, lambda f: ui.point(f.find("收起", area=ui.BOARD_SHOP)),
+            frame, lambda f: ui.point(f.find("收起", area=f.board_layout.shop)),
             lambda f: f.page == Page.BOARD or f.page in PREP_OVERLAYS - {Page.SHOP, Page.BENCH_FULL}
-            or f.page == Page.BENCH_FULL and not f.shop_open and f.has("商店", area=ui.BOARD_SHOP),
+            or f.page == Page.BENCH_FULL and not f.shop_open and f.has("商店", area=f.board_layout.shop),
             "未确认收起商店", seconds=7, attempts=2,
         )
 
@@ -3864,7 +3865,7 @@ class CurrencyWars:
         return frame, False
 
     def _default_space_cost(self, frame, board, copies, skipped):
-        if board.used < board.capacity or not board.front_count or not frame.find("购买经验", area=ui.BOARD_XP):
+        if board.used < board.capacity or not board.front_count or not frame.find("购买经验", area=frame.board_layout.xp):
             return None
         if board.used == board.capacity and not strategy.default_deployment(
                 replace(board, capacity=board.capacity + 1), copies, skipped, overflow=True):
@@ -4283,7 +4284,7 @@ class CurrencyWars:
                     and (board.a820 or self._shop_needs_visit(board, refreshes, price))):
                 shop_exp_price = price
                 if board.a820 and (not try_experience or (stage, "经验") in self.deferred_operations
-                                   or not frame.find("购买经验", area=ui.BOARD_XP)):
+                                   or not frame.find("购买经验", area=frame.board_layout.xp)):
                     shop_exp_price = None
                 try:
                     frame, refreshes, bought = self._shop(frame, board, refreshes, experience_price=shop_exp_price)
@@ -4294,7 +4295,7 @@ class CurrencyWars:
                     return frame
                 shop_needed = bought
                 continue
-            if (try_experience and (stage, "经验") not in self.deferred_operations and frame.find("购买经验", area=ui.BOARD_XP)
+            if (try_experience and (stage, "经验") not in self.deferred_operations and frame.find("购买经验", area=frame.board_layout.xp)
                     and self._can_buy_exp(board, price)):
                 try:
                     frame = self._buy_exp(frame, board, price)
@@ -4351,7 +4352,7 @@ class CurrencyWars:
             if (not self.in_match or self.result is not None
                     or frame.page != Page.BOARD or not frame.stage or not frame.capacity
                     or frame.combat_buttons or frame.shop_open or frame.preparation_banner or frame.halo_preview()
-                    or not frame.has("备战阶段", area=ui.BOARD_STAGE) or not frame.find("商店", area=ui.BOARD_SHOP)
+                    or not frame.has("备战阶段", area=ui.BOARD_STAGE) or not frame.find("商店", area=frame.board_layout.shop)
                     or not (advance := frame.board_advance)):
                 return None
             key = frame.stage, frame.capacity, advance.text
