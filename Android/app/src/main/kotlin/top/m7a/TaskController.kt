@@ -446,7 +446,7 @@ class TaskController private constructor(private val context: Context) {
                             else -> TaskPhase.FAILED
                         },
                         errorCode = result.takeUnless { it == "success" || it == "stopped" },
-                        summary = run.summary.takeIf { result == "success" },
+                        summary = if (result == "success" || it.task == TaskId.CURRENCY_WARS) run.summary else null,
                         steps = it.steps.finished(result),
                         waitingForGameSince = null,
                         startupInputUnresponsive = false,
@@ -699,6 +699,13 @@ class TaskController private constructor(private val context: Context) {
 
         fun reportSummary(text: String) {
             summary = text
+            if (snapshot.task == TaskId.CURRENCY_WARS) {
+                stateData.update { it.copy(summary = text) }
+                record?.copy(summary = text)?.let {
+                    record = it
+                    saveRecord(it)
+                }
+            }
         }
 
         /** state 是 started、succeeded 或 failed。detail 是成功时的摘要或失败的原因，可能为空。 */

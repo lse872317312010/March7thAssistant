@@ -21,18 +21,20 @@ _MODELS = {
 # 前三项与 main.py 的 touch_actions 一致，兑换码与 main.py 的 redemption 子任务一致。
 # tests/test_tasks/test_android_entry.py 会对照。
 TASK_TARGETS = {
+    "CURRENCY_WARS": ("tasks.touch.currency_wars", "run_loop"),
     "ROUTINE": ("tasks.touch.rewards", "routine"),
     "DAILY": ("tasks.touch.rewards", "run_daily_training"),
     "POWER": ("tasks.touch.power", "run_standalone"),
     "REDEEM": ("tasks.daily.redemption", "Redemption.start"),
 }
 # 单任务入口的步骤名，与 module.overview.plan 的步骤名相同。
-SINGLE_STEPS = {"DAILY": "每日实训", "POWER": "清体力", "REDEEM": "兑换码"}
+SINGLE_STEPS = {"CURRENCY_WARS": "货币战争", "DAILY": "每日实训", "POWER": "清体力", "REDEEM": "兑换码"}
 PROGRESS_KEYS = ("power_plan", "last_run_timestamp", "echo_of_war_timestamp", "already_used_codes")
 # 手机上固定的配置。game_optimization_enable 只用来放行自动战斗检测。
 FIXED_SETTINGS = {
     "control_backend": "adb",
     "ui_profile": "touch_720",
+    "currencywars_unfinished_match": "resume",
     "notification_enable": False,
     "game_optimization_enable": True,
 }
@@ -528,6 +530,8 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
         def keep_summary(text):
             nonlocal summary
             summary = text
+            if task == "CURRENCY_WARS":
+                bridge.reportSummary(text)
 
         def report_step(name, state, step_summary=None):
             if state == "started":
@@ -556,7 +560,7 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
             return "stopped"
         if succeeded is False:
             return "task_failed"
-        if summary:
+        if summary and task != "CURRENCY_WARS":
             bridge.reportSummary(summary)
         return "success"
     except RunStopRequested:

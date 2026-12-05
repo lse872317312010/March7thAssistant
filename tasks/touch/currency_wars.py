@@ -1,0 +1,321 @@
+"""安卓 S2 循环入口。沿触屏指南进入，每局复用共享的识别和策略。"""
+from functools import cached_property
+
+from module.automation import auto
+from module.logger import log
+from module.screen import screen
+from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsReadTimeout, CurrencyWarsRecoverable, CurrencyWarsUnavailable
+from tasks.weekly.currency_wars_touch import observed_point
+from tasks.weekly.currency_wars_ui import DETAIL_EQUIP, DETAIL_RECOMMEND, DETAIL_SELL, EMPLOYEE_NAME, SUPPLY_CONFIRM, BoardLayout, EmployeeHeader, Frame, Page, ShopLayout
+from utils.pause import pause_ctl
+
+
+class TouchFrame(Frame):
+    encounter_centers = (594, 1326)
+    active_exit_settle_area = (470, 755, 930, 840)
+    temporary_leave_area = (990, 755, 1450, 840)
+    shop_layout = ShopLayout(
+        stage=(28, 30, 203, 140), refresh=(1690, 537, 1882, 625),
+        refresh_cost=(1789, 616, 1846, 666),
+        left=219, pitch=336, top=-28, scale=1.25,
+    )
+    board_layout = BoardLayout(
+        shop=(1690, 945, 1885, 1025),
+        gold=(1790, 874, 1869, 938), gold_digits=(1800, 880, 1863, 937),
+        gold_single=(1803, 881, 1859, 936), coin=(1692, 869, 1806, 944),
+        hp=(1362, 48, 1454, 94), xp=(45, 799, 220, 868),
+        xp_gain=(35, 735, 230, 800), level=(61, 858, 207, 927),
+        exp=(75, 920, 193, 967), xp_cost=(141, 977, 188, 1022),
+        front_label=(850, 284, 1100, 325),
+        front_x=(730, 883, 1037, 1190), front_y=397, back_y=670, back_pitch=153,
+        bench_y=899, bench_points=tuple((310 + 156 * i, 899) for i in range(9)),
+        bench_box=(236, 925, 1640, 981), bench_role_x=47, bench_role_y=-13,
+        bench_cost_offset=15, bench_star_offset=9,
+    )
+
+
+    @cached_property
+    def easiest_encounter(self):
+        levels = self.encounter_levels
+        if levels:
+            level, label = min(levels, key=lambda item: (item[0], item[1].point))
+            if level == 1 or len(levels) == len(self.encounter_centers):
+                return label
+        return None
+
+    @cached_property
+    def selected_encounter_x(self):
+        # 已选卡片两侧有连续的白色竖边，未选卡片只有暗边。
+        selected = []
+        for x in self.encounter_centers:
+            for edge in (x - 240, x + 240):
+                strip = self.crop((edge - 10, 430, edge + 11, 688))
+                bright = strip.min(axis=2) > 222
+                if (bright.sum(axis=1) >= 4).mean() < 0.8:
+                    break
+            else:
+                selected.append(x)
+        return selected[0] if len(selected) == 1 else None
+
+    def encounter_submit_point(self):
+        if self.easiest_encounter and self.selected_encounter_x == self.easiest_encounter.point[0]:
+            label = self.find("选择", area=(610, 935, 1730, 1035))
+            if label and label.confidence >= 0.70 and self.enabled_button(label):
+                return label.point
+        return None
+
+    @cached_property
+    def end_match_confirm_area(self):
+        if (self.has("提示", area=(670, 251, 810, 330))
+                and self.has("中断挑战并保存当前进度", area=(680, 335, 1590, 444), contains=True)
+                and self.find("放弃并结算", area=self.active_exit_settle_area)
+                and self.find("暂时离开", area=self.temporary_leave_area)):
+            return self.active_exit_settle_area
+        return super().end_match_confirm_area
+
+    def exit_dialog_close_point(self):
+        if self.end_match_confirm_area == self.active_exit_settle_area:
+            return self.match("share/plot/close_phone.png", (1515, 242, 1649, 339), 0.92, scale=1.25)
+        return None
+
+    @cached_property
+    def result_title_area(self):
+        # 手机结算明细把胜负放在左上，单独出现的“下一页”也可能来自其他界面。
+        if (self.has("奖励信息", "对手信息", area=(130, 490, 660, 590))
+                and (self.has("我的阵容", area=(705, 310, 1040, 410))
+                     or self.has("积分", "晋升点", area=(95, 655, 360, 915)))):
+            return (185, 65, 635, 158)
+        return super().result_title_area
+
+    @cached_property
+    def result_heading(self):
+        heading = super().result_heading
+        if heading and self.result_title_area != super().result_title_area:
+            # 动画与明细可能同为“对局未完成 / 下一页”，明细出现就已收到翻页回执。
+            return f"对局明细/{heading}"
+        return heading
+
+    compact_header = EmployeeHeader(
+        name=(1380, 102, 1740, 157), role=(1380, 150, 1640, 204),
+        function=(1720, 150, 1857, 204), preview_name=(1380, 102, 1740, 157),
+    )
+
+    @cached_property
+    def compact_role(self):
+        return self.find("前台", "后台", "前后台", area=self.compact_header.role)
+
+    @cached_property
+    def compact_vitals(self):
+        ratio = r"\d{1,7}/\d{1,7}"
+        return (self.value(ratio, (1430, 275, 1740, 321)) is not None
+                and self.value(ratio, (1430, 322, 1740, 367)) is not None)
+
+    @cached_property
+    def compact_recommend(self):
+        return self.find("推荐", "装备推荐", area=(1260, 910, 1500, 990))
+
+    @cached_property
+    def compact_identity_row(self):
+        function = self.find("输出", "辅助", "治疗", "守护", area=self.compact_header.function)
+        return bool(function and function.confidence >= 0.70
+                    and self.value(EMPLOYEE_NAME, self.compact_header.name))
+
+    @cached_property
+    def employee_header(self):
+        # 紧凑面板的羁绊恰好落在桌面姓名栏。站位或属性条可用于确定姓名读取区域。
+        if self.compact_role or self.compact_vitals or self.compact_recommend or self.compact_identity_row:
+            return self.compact_header
+        return super().employee_header
+
+    def employee_panel_visible(self):
+        if self.employee_header is self.compact_header:
+            return bool(self.compact_role and self.compact_vitals
+                        or (self.compact_role or self.compact_vitals)
+                        and (self.compact_recommend or self.compact_identity_row))
+        return super().employee_panel_visible()
+
+    def employee_name(self, *, local=False):
+        header = self.employee_header
+        if header is not self.compact_header and not (
+            self.has("前台", "后台", "前后台", area=header.role)
+            or self.has(*DETAIL_RECOMMEND, area=DETAIL_EQUIP) or self.has("出售", area=DETAIL_SELL)
+        ):
+            return None
+        return super().employee_name(local=local)
+
+    @cached_property
+    def page(self):
+        page = super().page
+        # 面板淡入或 OCR 漏字时，背景的商店、出战仍可能可读。等下一帧核实再操作。
+        if page in (Page.BOARD, Page.BENCH_FULL, Page.SHOP) and self.employee_header is self.compact_header:
+            return Page.CONFLICT
+        return page
+
+    def detail_dismiss_point(self):
+        if self.page not in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):
+            return None
+        # 触屏左上角会退出对局。点选详情面板外的棋盘行标题。
+        for text, area in (("后台区域", (820, 538, 1100, 651)),
+                           ("前台区域", self.board_layout.front_label)):
+            label = self.find(text, area=area, contains=True)
+            if label and label.confidence >= 0.70:
+                return label.point
+        return None
+
+
+class TouchCurrencyWars(CurrencyWars):
+    frame_type = TouchFrame
+    ui_profile = "touch_720"
+
+    def __init__(self, *, on_summary=None):
+        super().__init__()
+        self.wins = 0
+        self.on_summary = on_summary
+
+    def _on_match_result(self, frame):
+        # 共享控制器只在本局首次确认胜负时触发；领奖或返回首页可能稍后被停止。
+        if self.result is True:
+            self.wins += 1
+            summary = f"货币战争已胜利 {self.wins} 局"
+            log.info(summary)
+            if self.on_summary:
+                self.on_summary(summary)
+
+    def _locate_game_action(self, frame, action):
+        if action == "back":
+            if frame.image.size != (1280, 720):
+                return None
+            if frame.page in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):
+                point = frame.detail_dismiss_point()
+                return (point,) if point is not None else None
+            if frame.page in (Page.RAIL_SHOP, Page.BLACK_MARKET, Page.HALO_DETAIL):
+                point = self._overlay_close_point(frame, None)
+                return (point,) if point is not None else None
+        return super()._locate_game_action(frame, action)
+
+    def _overlay_close_point(self, frame, desktop_point):
+        if frame.page not in (Page.RAIL_SHOP, Page.BLACK_MARKET, Page.HALO_DETAIL):
+            return None
+        for area, names in (
+            ((0, 0, 1920, 165), ("返回备战界面", "返回", "关闭")),
+            ((250, 860, 1880, 1060), ("点击空白处关闭", "返回备战界面", "返回", "关闭")),
+        ):
+            label = frame.find(*names, area=area)
+            if label and label.confidence >= 0.70:
+                return label.point
+        return frame.match("share/plot/close_phone.png", (1500, 0, 1920, 340), 0.94, scale=1.25)
+
+    @staticmethod
+    def _supply_confirm(frame, required=None):
+        count = frame.supply_selection()
+        if count is None and required is not None:
+            return None
+        if count is not None and (count[0] != count[1] or required not in (None, count[1])):
+            return None
+        button = frame.find("确认", area=SUPPLY_CONFIRM)
+        if observed_point(frame, button) is not None:
+            return frame.enabled_button(button)
+        return None
+
+    def _choose(self, frame):
+        if frame.choice != "遭遇节点":
+            return super()._choose(frame)
+        if self.lineup and self.lineup.a820:
+            frame = self._prepare_a820_encounter(frame)
+            if frame.page != Page.CHOICE or frame.choice != "遭遇节点":
+                return frame
+
+        def advanced(f):
+            return f.page in ACTIVE_PAGES and (f.page != Page.CHOICE or f.choice != "遭遇节点")
+
+        def selected(f):
+            return bool(f.easiest_encounter and f.selected_encounter_x == f.easiest_encounter.point[0])
+
+        def card(f):
+            if f.easiest_encounter and not selected(f):
+                return f.easiest_encounter.point
+            return None
+
+        try:
+            if not selected(frame):
+                frame = self._click_to(
+                    frame, card, lambda f: advanced(f) or (f.page == Page.CHOICE
+                                                          and f.choice == "遭遇节点" and selected(f)),
+                    "未确认手机遭遇卡片已选中", seconds=12, attempts=2,
+                )
+                if advanced(frame):
+                    return frame
+            return self._click_to(
+                frame, lambda f: f.encounter_submit_point(), advanced,
+                "未确认手机遭遇选择后转场", seconds=14, attempts=2,
+            )
+        except CurrencyWarsRecoverable as error:
+            raise CurrencyWarsUnavailable(f"遭遇选择未完成，已保留现场：{error}") from error
+
+    def _tap_visible(self, locate, message):
+        previous = None
+
+        def stable(frame):
+            nonlocal previous
+            label = locate(frame)
+            point = observed_point(frame, label)
+            current = (label.text, point) if point is not None else None
+            matched = (current is not None and previous is not None
+                       and current[0] == previous[0]
+                       and max(abs(a - b) for a, b in zip(current[1], previous[1])) <= 8)
+            previous = current
+            return matched
+
+        self._expect(stable, 12, message)
+        x, y = previous[1]
+        if not self._dispatch_input(auto.click_element, (x / 1920, y / 1080, 0, 0), "crop",
+                                    take_screenshot=False, need_ocr=False):
+            raise CurrencyWarsUnavailable(message)
+
+    def _guide_label(self, frame, *labels, area):
+        if screen.check_screen("guide5", take_screenshot=False):
+            return frame.find(*labels, area=area)
+        return None
+
+    def _open_homepage(self, frame):
+        if self._world_interaction(frame):
+            try:
+                return self._enter_from_world()
+            except CurrencyWarsReadTimeout:
+                if self.frame is not None and self.frame.page == Page.HOME:
+                    return self.frame
+                log.info("公馆交互未确认，改由星际和平指南进入")
+        screen.change_to("guide5", max_recursion=0, autotry=False)
+        self._tap_visible(
+            lambda f: self._guide_label(f, "货币战争", area=(0, 130, 950, 1050)),
+            "旷宇纷争中未找到货币战争",
+        )
+
+        def participate(f):
+            if f.has("货币战争", "入画奇航", area=(640, 140, 1920, 1060), contains=True):
+                return self._guide_label(f, "前往参与", area=(600, 140, 1920, 1060))
+            return None
+
+        self._tap_visible(participate, "未确认货币战争详情和前往参与按钮")
+        frame = self._expect(lambda f: f.page == Page.HOME or self._world_interaction(f),
+                             25, "未识别到货币战争首页或朝露公馆交互提示")
+        return frame if frame.page == Page.HOME else self._enter_from_world()
+
+    def _enter_from_world(self):
+        self._tap_visible(self._world_interaction, "未确认朝露公馆的货币战争交互提示")
+        return self._expect(lambda f: f.page == Page.HOME, 15, "未识别到货币战争首页")
+
+    @staticmethod
+    def _world_interaction(frame):
+        if frame.page == Page.UNKNOWN and frame.has("朝露公馆", area=(0, 0, 700, 240), contains=True):
+            return frame.find("货币战争", area=(900, 270, 1920, 1000))
+        return None
+
+
+def run_loop(*, on_summary=None):
+    war = TouchCurrencyWars(on_summary=on_summary)
+    while True:
+        pause_ctl.checkpoint()
+        if not war.start(loop=True):
+            log.error(f"货币战争自动刷取已停止，本轮已胜利 {war.wins} 局。请查看上一条对局记录。")
+            return False

@@ -721,18 +721,19 @@ def _wait_battle(*, repeated=False, instance_screen="calyx", verify_team=False):
     raise PowerError("等待战斗结算超时" if saw_battle else "等待进入战斗超时")
 
 
-def _run_instance(instance_type, name, planned, *, borrow_for_daily=False, on_settlement=None):
+def _run_instance(instance_type, name, planned, *, borrow_for_daily=False, on_settlement=None, natural_power_only=False):
     """逐批挑战。结束时记下剩余的开拓力，总览从这个数估算恢复。"""
     balance = []
     try:
         yield from _run_batches(instance_type, name, planned, balance, borrow_for_daily=borrow_for_daily,
-                                on_settlement=on_settlement)
+                                on_settlement=on_settlement, natural_power_only=natural_power_only)
     finally:
         if balance:
             save_reading(cfg, "overview_power", balance[-1])
 
 
-def _run_batches(instance_type, name, planned, balance, *, borrow_for_daily=False, on_settlement=None):
+def _run_batches(instance_type, name, planned, balance, *, borrow_for_daily=False, on_settlement=None,
+                 natural_power_only=False):
     instance_screen, cost, _ = INSTANCES[instance_type]
     limit = batch_limit(cfg, instance_type)
     demand = borrow_for_daily if isinstance(borrow_for_daily, SupportDemand) else SupportDemand(borrow_for_daily)
@@ -740,6 +741,8 @@ def _run_batches(instance_type, name, planned, balance, *, borrow_for_daily=Fals
     if instance_type == ORNAMENT:
         from tasks.touch import ornament
 
+        if natural_power_only:
+            raise PowerError("活动饰品提取的开拓力支付方式尚未确认")
         yield from ornament.run_instance(name, planned, limit, demand, on_settlement, balance)
         return
 
@@ -754,7 +757,8 @@ def _run_batches(instance_type, name, planned, balance, *, borrow_for_daily=Fals
     power = 0
     if quota != 0:
         power = read_power()
-        power = _supplement(power)
+        if not natural_power_only:
+            power = _supplement(power)
         if power < cost:
             log.info("开拓力不足，结束本副本项")
             screen.change_to("main", max_recursion=1)
@@ -843,7 +847,7 @@ def _run_batches(instance_type, name, planned, balance, *, borrow_for_daily=Fals
             enter(reselect=True)
             continue
         except RelicBagFull:
-            if cleaned or not _clean_full_bag():
+            if natural_power_only or cleaned or not _clean_full_bag():
                 raise
             cleaned = True
             previous = 0
@@ -876,6 +880,22 @@ def _run_batches(instance_type, name, planned, balance, *, borrow_for_daily=Fals
     exit_screen = _exit_result(instance_screen) if previous else None
     if exit_screen != "main":
         screen.change_to("main", max_recursion=3)
+
+
+def run_event_instance(instance_type, name, planned):
+    """Run a bounded activity instance with existing natural power only.
+
+    Reuse normal settlement accounting; do not supplement, consume immersifiers
+    or salvage inventory. Caller must verify the event reward quota separately.
+    """
+    if instance_type not in (GOLDEN_CALYX, CRIMSON_CALYX, CAVERN):
+        raise PowerError("Unsupported bonus-drop instance type")
+    if type(planned) is not int or planned <= 0:
+        raise ValueError("Activity requires a positive bounded attempt count")
+    if name not in get_raw_instance_names()[instance_type] or name == "无":
+        raise PowerError("Invalid bonus-drop instance name")
+    with screenshot_retry_timeout(SCREENSHOT_TIMEOUT):
+        return sum(_run_instance(instance_type, name, planned, natural_power_only=True))
 
 
 def run_weekly_echo(*, borrow_for_daily=False):

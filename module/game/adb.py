@@ -721,10 +721,12 @@ class AdbGameController(GameControllerBase):
             if command == "tap":
                 params["duration_ms"] = self._tap_ms
                 timeout += self._tap_ms / 1000
+            release_confirmed = False
             try:
                 if action == "up":
                     # SDK 迁移或手动登录期间也要允许结束已经按下的触点。
                     response, _ = self._service.request(command, display_id=self._display_id, **params)
+                    release_confirmed = response.get("delivered") is True
                 else:
                     pause_ctl.check_stop()
                     if not begin_input_dispatch(time.monotonic()):
@@ -745,8 +747,12 @@ class AdbGameController(GameControllerBase):
                 raise
             finally:
                 if action == "up":
+                    # 本地放弃该触点，不代表设备已经释放。回执不确定时不重发 UP，
+                    # 也不允许在同一会话继续注入；close 后才能重新连接。
                     self._pointer_down = False
-            if not response.get("delivered"):
+                    if not release_confirmed and self._failure is None:
+                        self._failure = AdbError("touch_release_uncertain", tr("Android 触点释放未确认，请结束当前会话后重试"))
+            if (action == "up" and not release_confirmed) or not response.get("delivered"):
                 return False
             if action == "down":
                 self._pointer_down = True

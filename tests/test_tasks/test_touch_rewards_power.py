@@ -1278,3 +1278,30 @@ def test_touch_power_uses_extended_screenshot_timeout(monkeypatch):
     monkeypatch.setattr(power, "_run_instance", fake_run_instance)
     assert power.run_weekly_echo() is True
     assert seen == [power.SCREENSHOT_TIMEOUT]
+
+
+def test_event_instance_does_not_supplement_even_if_enabled(monkeypatch):
+    monkeypatch.setattr(power, "cfg", SimpleNamespace(use_reserved_trailblaze_power=True, use_fuel=True,
+                                                       instance_names_challenge_count={power.GOLDEN_CALYX: 1}))
+    monkeypatch.setattr(power, "screen", Mock())
+    monkeypatch.setattr(power, "_select_category", Mock())
+    monkeypatch.setattr(power, "read_power", Mock(return_value=9))
+    supplement = Mock()
+    enter = Mock()
+    monkeypatch.setattr(power, "_supplement", supplement)
+    monkeypatch.setattr(power, "_enter_instance", enter)
+    assert list(power._run_instance(power.GOLDEN_CALYX, "回忆之蕾", 2, natural_power_only=True)) == []
+    supplement.assert_not_called()
+    enter.assert_not_called()
+
+
+def test_event_instance_requires_bounded_count_and_valid_type(monkeypatch):
+    runner = Mock(return_value=iter([1, 2]))
+    monkeypatch.setattr(power, "_run_instance", runner)
+    monkeypatch.setattr(power, "get_raw_instance_names", lambda: {power.GOLDEN_CALYX: ["回忆之蕾"]})
+    assert power.run_event_instance(power.GOLDEN_CALYX, "回忆之蕾", 3) == 3
+    runner.assert_called_once_with(power.GOLDEN_CALYX, "回忆之蕾", 3, natural_power_only=True)
+    with pytest.raises(ValueError):
+        power.run_event_instance(power.GOLDEN_CALYX, "回忆之蕾", 0)
+    with pytest.raises(power.PowerError):
+        power.run_event_instance(power.ORNAMENT, "任意副本", 3)

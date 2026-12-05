@@ -226,7 +226,7 @@ class Label:
 
 
 def _employee_name(text: str) -> str:
-    return "千冶·刃" if text == "干冶·刃" else text
+    return {"干冶·刃": "千冶·刃", "刻律德": "刻律德菈"}.get(text, text)
 
 
 class Page(Enum):
@@ -337,7 +337,68 @@ def equipment_name(mark: np.ndarray, *, a820=False) -> str | None:
     return scores[0][1] if scores[0][0] >= 0.48 and scores[0][0] - scores[1][0] >= 0.10 else None
 
 
+@dataclass(frozen=True)
+class BoardLayout:
+    """棋盘控件和卡槽的 1920×1080 设计坐标。"""
+    shop: Area = BOARD_SHOP
+    gold: Area = BOARD_GOLD
+    gold_digits: Area = BOARD_GOLD_DIGITS
+    gold_single: Area = BOARD_GOLD_SINGLE
+    coin: Area = BOARD_COIN
+    hp: Area = BOARD_HP
+    xp: Area = BOARD_XP
+    xp_gain: Area = BOARD_XP_GAIN
+    exp: Area = BOARD_EXP
+    level: Area = BOARD_LEVEL
+    xp_cost: Area = BOARD_XP_COST
+    bench_points: tuple[Point, ...] = BENCH_POINTS
+    bench_box: Area = BENCH_BOX
+    bench_y: int = BENCH_Y
+    front_x: tuple[int, ...] = FRONT_X
+    front_y: int = FRONT_Y
+    back_y: int = BACK_Y
+    front_label: Area = (850, 304, 1100, 326)
+    back_pitch: int = 142
+    bench_role_x: int = 36
+    bench_role_y: int = 0
+    bench_cost_offset: int = 0
+    bench_star_offset: int = 0
+
+
+@dataclass(frozen=True)
+class ShopLayout:
+    """展开商店时的控件和商品卡。卡内坐标沿用桌面卡的尺寸。"""
+    stage: Area = BOARD_STAGE
+    refresh: Area = SHOP_REFRESH
+    refresh_cost: Area = SHOP_REFRESH_COST
+    left: int = 367
+    pitch: int = 269
+    top: int = 0
+    scale: float = 1.0
+
+    def point(self, column: int, x: int, y: int) -> Point:
+        return self.left + column * self.pitch + round(x * self.scale), self.top + round(y * self.scale)
+
+    def area(self, column: int, x1: int, y1: int, x2: int, y2: int) -> Area:
+        return (*self.point(column, x1, y1), *self.point(column, x2, y2))
+
+
+@dataclass(frozen=True)
+class EmployeeHeader:
+    name: Area = DETAIL_NAME
+    role: Area = DETAIL_ROLE
+    function: Area = DETAIL_FUNCTION
+    preview_name: Area = (1480, 228, 1806, 278)
+
+
 class Frame:
+    employee_header = EmployeeHeader()
+    result_title_area = RESULT_TITLE
+    encounter_centers = ENCOUNTER_CENTERS
+    active_exit_settle_area = END_ACTIVE_MATCH_CONFIRM_BUTTON
+    temporary_leave_area = (977, 696, 1364, 790)
+    shop_layout = ShopLayout()
+    board_layout = BoardLayout()
     a820 = False
 
     def __init__(self, image: Image.Image, labels: tuple[Label, ...]):
@@ -446,7 +507,7 @@ class Frame:
     def encounter_levels(self) -> tuple[tuple[int, Label], ...]:
         levels = []
         digits = "一二三四五六七八九"
-        for x in ENCOUNTER_CENTERS:
+        for x in self.encounter_centers:
             title = self.value(r"遭遇其[一二三四五六七八九1-9]", (x - 155, 340, x + 155, 419))
             if title:
                 number = title[-1]
@@ -469,8 +530,10 @@ class Frame:
         match = re.fullmatch(r"剩余次数[:：]?([0-9])", count or "")
         return int(match[1]) if match else None
 
-    def match(self, path: str, area: Area, threshold: float = 0.88) -> Point | None:
+    def match(self, path: str, area: Area, threshold: float = 0.88, *, scale: float = 1.0) -> Point | None:
         source, target = self.crop(area), template(path)
+        if scale != 1.0:
+            target = cv2.resize(target, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
         height, width = target.shape[:2]
         if source.shape[0] < height or source.shape[1] < width:
             return None
@@ -483,9 +546,13 @@ class Frame:
     def season(self) -> bool:
         return self.has(SEASON_TITLE, "货币战争" + SEASON_TITLE, area=SEASON)
 
+    @property
+    def stage_area(self) -> Area:
+        return self.shop_layout.stage if self.shop_open else BOARD_STAGE
+
     @cached_property
     def stage(self) -> str | None:
-        return self.value(r"[1-3]-[1-9]\d?", BOARD_STAGE)
+        return self.value(r"[1-3]-[1-9]\d?", self.stage_area)
 
     @cached_property
     def capacity(self) -> tuple[int, int] | None:
@@ -499,7 +566,7 @@ class Frame:
             return None
 
         whole = parse(self.value(pattern, BOARD_CAPACITY))
-        if not self.stage or not self.has("备战阶段", area=BOARD_STAGE):
+        if not self.stage or not self.has("备战阶段", area=self.stage_area):
             return whole
         # 单读数字，避免把左侧人形并作 1。整帧的 12/3 实际可能是 2/3。
         digits = parse(self.read_local(BOARD_CAPACITY_DIGITS, recognition_only=True))
@@ -546,10 +613,10 @@ class Frame:
     @cached_property
     def squad_health(self) -> int | None:
         # 独立读取生命值，整帧分框可能把 91 漏成 9。裁剪从心形图标下方开始。
-        digits = self.read_local(BOARD_HP, recognition_only=True)
+        digits = self.read_local(self.board_layout.hp, recognition_only=True)
         if digits and re.fullmatch(r"\d{1,3}", digits) and int(digits) <= 150:
             return int(digits)
-        return self.number(BOARD_HP, 150, local=True)
+        return self.number(self.board_layout.hp, 150, local=True)
 
     @cached_property
     def gold(self) -> int | None:
@@ -557,20 +624,20 @@ class Frame:
             # 详情遮住实际金币栏，这一区域的数字属于出售报价。
             return None
         # 金币只占一行，裁剪应保留三位数。重新分框会把紧邻的两个 1 拆开。
-        for area in (BOARD_GOLD_DIGITS, BOARD_GOLD):
+        for area in (self.board_layout.gold_digits, self.board_layout.gold):
             digits = self.read_local(area, recognition_only=True)
             if digits and re.fullmatch(r"\d{1,3}", digits):
                 return int(digits)
-        whole = self.number(BOARD_GOLD, 999)
+        whole = self.number(self.board_layout.gold, 999)
         if whole is not None:
             return whole
         # 余额与金币图标一起居中。只有图标处于个位数位置时，才缩窄裁剪。
-        r, g, b = self.crop(BOARD_COIN).astype(np.int16).transpose(2, 0, 1)
+        r, g, b = self.crop(self.board_layout.coin).astype(np.int16).transpose(2, 0, 1)
         coin = (r > 110) & (r - g > 12) & (g - b > 23)
         _, _, parts, _ = cv2.connectedComponentsWithStats(coin.astype(np.uint8))
-        if any(1584 <= BOARD_COIN[0] + x <= 1596 and 38 <= w <= 54 and h >= 30 and area >= 350
+        if any(36 <= x <= 48 and 38 <= w <= 54 and h >= 30 and area >= 350
                for x, _, w, h, area in parts[1:]):
-            digit = self.read_local(BOARD_GOLD_SINGLE, recognition_only=True)
+            digit = self.read_local(self.board_layout.gold_single, recognition_only=True)
             if digit and re.fullmatch(r"\d", digit):
                 return int(digit)
         return None
@@ -578,19 +645,19 @@ class Frame:
     @cached_property
     def level(self) -> int | None:
         pattern = r"Lv?\.?([3-9]|10)"
-        value = self.value(pattern, BOARD_LEVEL)
-        if value is None and self.has("购买经验", area=BOARD_XP):
-            value = self.read_local(BOARD_LEVEL, recognition_only=True)
+        value = self.value(pattern, self.board_layout.level)
+        if value is None and self.has("购买经验", area=self.board_layout.xp):
+            value = self.read_local(self.board_layout.level, recognition_only=True)
             if not re.fullmatch(pattern, value or "", re.IGNORECASE):
-                value = self.read_local(BOARD_LEVEL)
+                value = self.read_local(self.board_layout.level)
         return int(level[1]) if (level := re.fullmatch(pattern, value or "", re.IGNORECASE)) else None
 
     @cached_property
     def experience(self) -> tuple[int, int] | None:
-        if result := self.ratio(BOARD_EXP):
+        if result := self.ratio(self.board_layout.exp):
             return result
-        if self.has("购买经验", area=BOARD_XP):
-            value = self.read_local(BOARD_EXP, recognition_only=True)
+        if self.has("购买经验", area=self.board_layout.xp):
+            value = self.read_local(self.board_layout.exp, recognition_only=True)
             if match := re.fullmatch(r"(\d{1,3})/(\d{1,3})", value or ""):
                 used, total = map(int, match.groups())
                 if 0 <= used <= total and total > 0:
@@ -599,16 +666,16 @@ class Frame:
 
     @cached_property
     def experience_cost(self) -> int | None:
-        if not self.has("购买经验", area=BOARD_XP):
+        if not self.has("购买经验", area=self.board_layout.xp):
             return None
-        digit = self.value(r"\d", BOARD_XP_COST) or self.read_local(BOARD_XP_COST, recognition_only=True)
+        digit = self.value(r"\d", self.board_layout.xp_cost) or self.read_local(self.board_layout.xp_cost, recognition_only=True)
         if digit and re.fullmatch(r"\d", digit):
             return int(digit)
-        return self.number(BOARD_XP_COST, 9, local=True)
+        return self.number(self.board_layout.xp_cost, 9, local=True)
 
     @cached_property
     def experience_gain(self) -> bool:
-        return bool(self.value(r"获得经验[+＋]?\d+", BOARD_XP_GAIN))
+        return bool(self.value(r"获得经验[+＋]?\d+", self.board_layout.xp_gain))
 
     @cached_property
     def choice(self) -> str | None:
@@ -684,13 +751,13 @@ class Frame:
 
     @cached_property
     def shop_open(self) -> bool:
-        return self.has("收起", area=BOARD_SHOP) and (
-            self.has(*SHOP_REFRESH_LABELS, area=SHOP_REFRESH) or self.shop_auto_refreshing)
+        return self.has("收起", area=self.board_layout.shop) and (
+            self.has(*SHOP_REFRESH_LABELS, area=self.shop_layout.refresh) or self.shop_auto_refreshing)
 
     @cached_property
     def shop_auto_refreshing(self) -> bool:
         """奇遇「菇菇兔」每 4 秒强制刷新商店、共 7 次：刷新按钮换成「自动刷新」和次数，期间不能手动刷新。"""
-        return self.has("自动刷新", area=SHOP_REFRESH)
+        return self.has("自动刷新", area=self.shop_layout.refresh)
 
     @cached_property
     def end_match_confirm_area(self) -> Area | None:
@@ -707,6 +774,9 @@ class Frame:
     @cached_property
     def end_match_dialog(self) -> bool:
         return self.end_match_confirm_area is not None
+
+    def detail_dismiss_point(self) -> Point | None:
+        return (12, 12)
 
     def end_match_confirm(self) -> Label | None:
         if (area := self.end_match_confirm_area) is not None:
@@ -740,11 +810,11 @@ class Frame:
         if self.find("积分奖励", area=WEEKLY_TITLE):
             return Page.WEEKLY
 
-        node_title = self.find("挑战成功", "挑战失败", "挑战结束", area=RESULT_TITLE)
-        match_title = self.has(*MATCH_WIN_TITLES, *MATCH_LOSS_TITLES, area=RESULT_TITLE)
+        node_title = self.find("挑战成功", "挑战失败", "挑战结束", area=self.result_title_area)
+        match_title = self.has(*MATCH_WIN_TITLES, *MATCH_LOSS_TITLES, area=self.result_title_area)
         if self.promoted_rank is not None or self.has("返回货币战争", area=(500, 735, 1900, 1055)) or (
-                node_title and self.find("对局评价", area=RESULT_TITLE)) or match_title or (
-                self.has("触发晋升赛", area=RESULT_TITLE)
+                node_title and self.find("对局评价", area=self.result_title_area)) or match_title or (
+                self.has("触发晋升赛", area=self.result_title_area)
                 and self.find("下一页", "下一步", "前往结算", area=RESULT_BUTTON)):
             return Page.CONFLICT if self.combat_buttons else Page.MATCH_RESULT
         if node_title and self.find("继续挑战", "前往结算", area=RESULT_BUTTON):
@@ -843,13 +913,13 @@ class Frame:
             return Page.REVEAL
         if self.choice:
             return Page.CHOICE
-        if self.shop_open and self.has("剩余时间", area=BOARD_STAGE):
+        if self.shop_open and self.has("剩余时间", area=self.stage_area):
             return Page.TIMED_SHOP
         # 详情叠加推荐面板时，整屏 OCR 可能漏读姓名。实际装备操作单独复核角色。
         if (self.has("推荐光环", area=(946, 371, 1125, 438))
                 and self.has("推荐装备", area=(946, 552, 1125, 637))):
             return Page.EQUIPMENT
-        if self.stage and self.find("备战阶段", area=BOARD_STAGE):
+        if self.stage and self.find("备战阶段", area=self.stage_area):
             partner_equipment = (self.has("携带装备", area=(1390, 601, 1620, 666))
                                  and self.has("特殊角色携带的装备无法拆除",
                                               area=(1390, 648, 1790, 706), contains=True))
@@ -857,12 +927,9 @@ class Frame:
                                      and self.value(EMPLOYEE_NAME, PARTNER_DETAIL_NAME)
                                      and self.texts(PARTNER_DETAIL_TEXT)):
                 return Page.PARTNER_DETAIL
-            role_panel = self.has("前台", "后台", "前后台", area=DETAIL_ROLE) and self.has(
-                "能量", "速度", area=(1380, 333, 1880, 429)
-            )
             sell = self.has("出售", area=(1685, 879, 1917, 958))
             detail_buttons = sell and self.has("详情", area=(1400, 879, 1598, 958))
-            if role_panel or detail_buttons or self.employee_name() and (
+            if self.employee_panel_visible() or detail_buttons or self.employee_name() and (
                     self.has(*DETAIL_RECOMMEND, area=DETAIL_EQUIP) or sell):
                 return Page.DETAIL
             if self.bench_overflow:
@@ -871,7 +938,7 @@ class Frame:
                 return Page.SHOP
             if self.a820 and self.inventory_craft_prompt:
                 return Page.INVENTORY_CRAFT
-            if self.find("商店", area=BOARD_SHOP) and self.board_advance and self._board_rows_visible():
+            if self.find("商店", area=self.board_layout.shop) and self.board_advance and self._board_rows_visible():
                 return Page.BOARD
         return Page.UNKNOWN
 
@@ -890,13 +957,13 @@ class Frame:
     @cached_property
     def collapsed_preparation(self) -> Label | None:
         expand = self.find("展开", area=PREP_EXPAND)
-        if (expand and self.stage and self.has("战斗节点", "遭遇节点", area=BOARD_STAGE)
+        if (expand and self.stage and self.has("战斗节点", "遭遇节点", area=self.stage_area)
                 and self.board_advance and self.capacity):
             return expand
         return None
 
     def _board_rows_visible(self):
-        front_area = (850, 304, 1100, 326)
+        front_area = self.board_layout.front_label
         back_area = (850, 565, 1100, 589)
         if (self.has("前台区域", area=front_area, contains=True)
                 and self.has("后台区域", area=back_area, contains=True)):
@@ -914,15 +981,14 @@ class Frame:
         offers = []
         # OCR 可能把价格和名字合在一个框中，也可能拆成两个框。
         for index in range(5):
-            x = 367 + 269 * index
-            names = self.texts((x, SHOP_ROW[1], x + 242, SHOP_ROW[3]))
+            names = self.texts(self.shop_layout.area(index, 0, SHOP_ROW[1], 242, SHOP_ROW[3]))
             joined = "".join(label.text for label in sorted(names, key=lambda label: label.point[0]))
             # 报价前的金币图标常被识别成问号，例如「飞霄?3」。
             joined = re.sub(r"[?？](?=[1-9]\d?$)", "", joined)
             # 二星商店卡的底栏仍显示原费阶颜色。只根据可见金币报价成交。
             stars = 2 if self.match("screen/currency_wars/s2_shop_two_star.png",
-                                    (x + 61, 61, x + 181, 125), 0.72) else 1
-            price_area = (x + 208, 282, x + 245, 333)
+                                    self.shop_layout.area(index, 61, 61, 181, 125), 0.72, scale=self.shop_layout.scale) else 1
+            price_area = self.shop_layout.area(index, 208, 282, 245, 333)
             raw_price = (self.read_local(price_area, recognition_only=True) or "").lstrip("?？") if stars == 2 else None
             if stars == 2 and not re.fullmatch(r"[1-9]\d?", raw_price or ""):
                 continue
@@ -939,14 +1005,14 @@ class Frame:
             elif stars == 1 and re.fullmatch(EMPLOYEE_NAME, joined):
                 name = joined
                 # 低费卡先读独立的底栏颜色。散落的金币图标会使局部 OCR 把 1 读成 4。
-                cost = self.offer_border_cost(x)
+                cost = self.offer_border_cost(index)
                 if cost is None:
-                    cost = self.number((x + 208, 286, x + 240, 327), 5, local=True)
+                    cost = self.number(self.shop_layout.area(index, 208, 286, 240, 327), 5, local=True)
             else:
                 if not self.a820 or not names or self.shop_slot_empty(index):
                     continue
                 # 名字和金币被合成噪声框时单独核对攻略要用的卡，费用必须与实际报价一致。
-                name = _employee_name(self.read_local((x + 12, 288, x + 170, 324)))
+                name = _employee_name(self.read_local(self.shop_layout.area(index, 12, 288, 170, 324)))
                 if name not in (A820_ENDGAME | A820_GUIDE_COMBO):
                     continue
                 price = raw_price or self.read_local(price_area, recognition_only=True)
@@ -957,29 +1023,26 @@ class Frame:
             # 报价前的金币图标还会读成 1、h、Y 等字符粘在名字末尾，例如「昔涟h」「千冶·刃1」，名字对不上就会漏买。
             # 角色名没有以汉字加单个字母或数字结尾的（银狼LV.999 末尾的数字前面也是数字）。
             name = re.sub(r"(?<=[\u3400-\u9fff])[0-9A-Za-z]$", "", name)
-            if self.a820:
-                name = _employee_name(name)
+            name = _employee_name(name)
             if cost is not None and 1 <= cost <= ceiling:
                 # 卡面右上角上下两枚方块，实心表示能上前台、后台，空心表示不能。只取方块内部，
                 # 避开空心方块的边框和下方的「试用」角标。
-                front_square = self.crop((x + 212, 79, x + 220, 87))
-                is_front = bool((front_square.min(axis=2) > 205).sum() >= 48)
-                back_square = self.crop((x + 212, 97, x + 220, 105))
-                is_back = bool((back_square.min(axis=2) > 205).sum() >= 48)
-                offers.append(Offer(name, cost, (x + 106, 194), index, is_front,
+                front_square = self.crop(self.shop_layout.area(index, 212, 79, 220, 87))
+                is_front = bool((front_square.min(axis=2) > 205).mean() >= 0.75)
+                back_square = self.crop(self.shop_layout.area(index, 212, 97, 220, 105))
+                is_back = bool((back_square.min(axis=2) > 205).mean() >= 0.75)
+                offers.append(Offer(name, cost, self.shop_layout.point(index, 106, 194), index, is_front,
                                     is_back if is_front or is_back else None, stars))
         return tuple(offers)
 
     def shop_column_name(self, column: int) -> str:
         """商店一栏底部名字条上的文字，去掉末尾的报价。"""
-        x = 367 + 269 * column
-        names = self.texts((x, SHOP_ROW[1], x + 242, SHOP_ROW[3]))
+        names = self.texts(self.shop_layout.area(column, 0, SHOP_ROW[1], 242, SHOP_ROW[3]))
         joined = "".join(label.text for label in sorted(names, key=lambda label: label.point[0]))
-        return re.sub(r"[?？]?[1-9]\d?$", "", joined)
+        return _employee_name(re.sub(r"[?？]?[1-9]\d?$", "", joined))
 
     def shop_card_image(self, column: int) -> np.ndarray:
-        x = 367 + 269 * column
-        return self.crop((x + 20, 78, x + 221, 185))
+        return self.crop(self.shop_layout.area(column, 20, 78, 221, 185))
 
     def shop_slot_empty(self, column: int) -> bool:
         card = self.shop_card_image(column)
@@ -987,12 +1050,12 @@ class Frame:
 
     @cached_property
     def shop_refresh_price(self) -> int | None:
-        label = self.find(*SHOP_REFRESH_LABELS, area=SHOP_REFRESH)
+        label = self.find(*SHOP_REFRESH_LABELS, area=self.shop_layout.refresh)
         if label is None:
             return None
         if label.text == "免费刷新":
             return 0
-        return self.number(SHOP_REFRESH_COST, 5, local=True)
+        return self.number(self.shop_layout.refresh_cost, 5, local=True)
 
     def reward_orbs(self) -> tuple[Point, ...]:
         # 搜索奖励区时避开上方道具栏。道具较多时，最左侧图标会伸到奖励区上缘。
@@ -1048,14 +1111,14 @@ class Frame:
         return None
 
     def slot_occupied(self, point: Point) -> bool:
-        if point[1] == FRONT_Y and point in self.front_markers:
+        if point[1] == self.board_layout.front_y and point in self.front_markers:
             return False
-        if point[1] == BENCH_Y and point in self.black_hole_slots:
+        if point[1] == self.board_layout.bench_y and point in self.black_hole_slots:
             return False
         # 空卡位只有低对比的背景和细框。采用内区纹理，避免边框、星徽和光环。
         patch = self.slot_mark(point)
         contrast = patch.std(axis=(0, 1))
-        if point[1] in (FRONT_Y, BACK_Y):
+        if point[1] in (self.board_layout.front_y, self.board_layout.back_y):
             # 共舞等彩色连线会穿过空格。角色肖像有多通道纹理，右上也可能显示站位标记。
             return bool(contrast.min() >= 17 or contrast.max() >= 14 and any(self._card_role(point, 44)))
         # 溢出页给空格绘制红色斜纹。真正角色仍有多通道纹理。
@@ -1064,7 +1127,7 @@ class Frame:
     def fixed_partner(self, point: Point) -> bool:
         x, y = point
         # 佩佩占用后台格和部署人数。头像在获得不同星徽时相同。
-        return y == BACK_Y and self.match(
+        return y == self.board_layout.back_y and self.match(
             "screen/currency_wars/s2_peppy.png", (x - 52, y - 54, x + 52, y + 39), 0.85,
         ) is not None
 
@@ -1072,7 +1135,7 @@ class Frame:
         """从横向边缘确定 S2 后台布局。6/8 格与 7/9 格交错，比较左右两侧的边缘。"""
         candidates = []
         for n in range(6, 10):
-            xs = tuple(round(960 + (i - (n - 1) / 2) * 142) for i in range(n))
+            xs = tuple(round(960 + (i - (n - 1) / 2) * self.board_layout.back_pitch) for i in range(n))
             edges = []
             for x in xs:
                 # 取格子中央的上边缘，避免相邻两格的边缘合成错误的候选。
@@ -1093,8 +1156,8 @@ class Frame:
         if not xs:
             return ()
         result = []
-        for zone, centers, y in (("front", FRONT_X, FRONT_Y),
-                                 ("back", xs, BACK_Y)):
+        for zone, centers, y in (("front", self.board_layout.front_x, self.board_layout.front_y),
+                                 ("back", xs, self.board_layout.back_y)):
             for i, x in enumerate(centers):
                 point = (x, y)
                 occupied = self.slot_occupied(point)
@@ -1109,33 +1172,39 @@ class Frame:
     @cached_property
     def front_markers(self) -> frozenset[Point]:
         # 金色弯月星标既不是人物肖像，也没有可确认的空卡位，不能计入人口或用作拖动目标。
-        return frozenset((x, FRONT_Y) for x in FRONT_X if not any(self._card_role((x, FRONT_Y), 44))
+        y = self.board_layout.front_y
+        return frozenset((x, y) for x in self.board_layout.front_x if not any(self._card_role((x, y), 44))
                          and self.match("screen/currency_wars/s2_front_star_marker.png",
-                                        (x - 52, FRONT_Y - 46, x + 52, FRONT_Y + 46), 0.86))
+                                        (x - 52, y - 46, x + 52, y + 46), 0.86))
 
     @cached_property
     def black_hole_slots(self) -> frozenset[Point]:
         # 奇遇的空乱流格有独立标记。角色站在其中会在下一节点被换成同费用角色。
-        return frozenset((x, y) for x, y in BENCH_POINTS if self.match(
+        return frozenset((x, y) for x, y in self.board_layout.bench_points if self.match(
             "screen/currency_wars/s2_black_hole_slot.png", (x - 47, y - 48, x + 47, y + 48), 0.60))
 
     @cached_property
     def locked_bench_slots(self) -> frozenset[Point]:
-        return frozenset((x, y) for x, y in BENCH_POINTS if self.match(
+        return frozenset((x, y) for x, y in self.board_layout.bench_points if self.match(
             "screen/currency_wars/s2_bench_deployment_lock.png", (x - 39, y - 104, x + 17, y - 71), 0.75))
 
     def bench_slots(self) -> tuple[Slot, ...]:
         blocked = self.black_hole_slots | self.locked_bench_slots
         return tuple(Slot("bench", i, point, self.slot_occupied(point), blocked=point in blocked)
-                     for i, point in enumerate(BENCH_POINTS))
+                     for i, point in enumerate(self.board_layout.bench_points))
 
     def card_role(self, slot: Slot) -> tuple[bool, bool]:
         # 角色卡右上角两格，上方亮块表示能站前台，下方亮块表示能站后台。
-        return self._card_role(slot.point, 36 if slot.zone == "bench" else 44)
+        if slot.zone == "bench":
+            x, y = slot.point
+            return self._card_role((x, y + self.board_layout.bench_role_y), self.board_layout.bench_role_x)
+        return self._card_role(slot.point, 44)
 
     def card_cost(self, slot: Slot) -> int | None:
         # 五档费用沿用灰、绿、蓝、紫、金底边。避开中心星标，左右两侧共同确认同一行。
         x, y = slot.point
+        if slot.zone == "bench":
+            y += self.board_layout.bench_cost_offset
         # 上抬、高亮时底边会升高，优先扫描常态底边再找上抬处。
         for top, bottom in ((y + 50, y + 58), (y + 38, y + 50)):
             left = np.median(self.crop((x - 40, top, x - 24, bottom)), axis=1).astype(np.int16)
@@ -1161,6 +1230,8 @@ class Frame:
         x, y = slot.point
         radius = 39 if separate_glow else 34
         # 选中或刚移动的前台卡会上抬，保留星标的两种高度。
+        if slot.zone == "bench":
+            y += self.board_layout.bench_star_offset
         top = y + (18 if slot.zone == "front" else 30)
         img = self.crop((x - radius, top, x + radius, y + 51)).astype(np.int16)
         r, g, b = img.transpose(2, 0, 1)
@@ -1195,9 +1266,9 @@ class Frame:
         return None
 
 
-    def offer_border_cost(self, x: int) -> int | None:
+    def offer_border_cost(self, column: int) -> int | None:
         # 商店的底栏与角色费用档位使用同色。只在明确命中一个原色时补足漏识别的数字。
-        color = np.median(self.crop((x + 152, 293, x + 169, 316)).reshape(-1, 3), axis=0)
+        color = np.median(self.crop(self.shop_layout.area(column, 152, 293, 169, 316)).reshape(-1, 3), axis=0)
         palette = np.array(((128, 131, 146), (52, 139, 119), (90, 107, 220)))
         distance = np.abs(palette - color).sum(axis=1)
         hits = np.flatnonzero(distance < 39)
@@ -1228,14 +1299,18 @@ class Frame:
     def preparation_banner(self) -> bool:
         return self.has("备战阶段", "等级提升", "获得经验", area=(580, 170, 1385, 558), contains=True)
 
+    def employee_panel_visible(self):
+        return (self.has("前台", "后台", "前后台", area=self.employee_header.role)
+                and self.has("能量", "速度", area=(1380, 333, 1880, 429)))
+
     def employee_name(self, *, local=False) -> str | None:
-        role = self.find("前台", "后台", "前后台", area=DETAIL_ROLE)
+        role = self.find("前台", "后台", "前后台", area=self.employee_header.role)
         if role:
             # 试用角色等详情布局会下移整行。姓名在同一面板站位标签的上方。
             y = role.point[1]
-            area = (DETAIL_NAME[0], y - 61, DETAIL_NAME[2], y - 11)
+            area = (self.employee_header.name[0], y - 61, self.employee_header.name[2], y - 11)
         else:
-            area = (1480, 228, 1806, 278) if self.halo_preview() else DETAIL_NAME
+            area = self.employee_header.preview_name if self.halo_preview() else self.employee_header.name
 
         def valid(text):
             return re.fullmatch(EMPLOYEE_NAME, text or "") and text not in (
@@ -1256,11 +1331,11 @@ class Frame:
     def employee_output(self, *, allow_dual=False) -> bool:
         if allow_dual:
             # 同一角色可以同时标为输出和辅助。
-            return self.has("输出", area=DETAIL_FUNCTION, contains=True) or "输出" in (
-                self.read_local(DETAIL_FUNCTION) or ""
+            return self.has("输出", area=self.employee_header.function, contains=True) or "输出" in (
+                self.read_local(self.employee_header.function) or ""
             )
-        function = self.find("输出", "辅助", "治疗", "守护", area=DETAIL_FUNCTION)
-        return function.text == "输出" if function else self.read_local(DETAIL_FUNCTION) == "输出"
+        function = self.find("输出", "辅助", "治疗", "守护", area=self.employee_header.function)
+        return function.text == "输出" if function else self.read_local(self.employee_header.function) == "输出"
 
     def employee_deployment_locked(self) -> bool:
         text = "".join(label.text for label in self.texts((1450, 890, 1885, 987)))
@@ -1996,7 +2071,7 @@ class Frame:
     def result_heading(self) -> str | None:
         if self.promoted_rank is not None:
             return "职级提升"
-        titles = self.matching((*MATCH_WINS, *MATCH_LOSSES, "对局评价"), RESULT_TITLE)
+        titles = self.matching((*MATCH_WINS, *MATCH_LOSSES, "对局评价"), self.result_title_area)
         return "|".join(sorted({label.text for label in titles})) or None
 
     @cached_property
@@ -2004,14 +2079,14 @@ class Frame:
         # 评分有独立的「对局评价」样式，也有画在胜负与博弈模式之间的徽章。
         grade_pattern = r"SSS|SS|S|A|B|C|D"
         grades = set()
-        for label in self.texts(RESULT_TITLE):
+        for label in self.texts(self.result_title_area):
             if grade := re.fullmatch(rf"对局评价[:：]?({grade_pattern})", label.text):
                 grades.add(grade[1])
             if label.text in ("对局评价", "对局评价:", "对局评价："):
                 x, y = label.point
                 nearby = max(410, x - 220), max(135, y - 95), min(1350, x + 305), min(460, y + 150)
                 grades.update(item.text for item in self.texts(nearby) if re.fullmatch(grade_pattern, item.text))
-        outcome = self.find(*MATCH_WIN_TITLES, *MATCH_LOSS_TITLES, "触发晋升赛", area=RESULT_TITLE)
+        outcome = self.find(*MATCH_WIN_TITLES, *MATCH_LOSS_TITLES, "触发晋升赛", area=self.result_title_area)
         mode = self.find(*MODE_NAMES.values(), area=(180, 395, 910, 790))
         if outcome and mode:
             x, y = outcome.point
@@ -2027,7 +2102,8 @@ class Frame:
 
 
     def intro_button(self):
-        if (self.has("本场对局首领", area=(325, 145, 855, 242))
+        # 720p 触屏布局的标题在设计坐标 y≈116，低于原搜索区的起始值。
+        if (self.has("本场对局首领", area=(325, 92, 855, 242))
                 and self.has("本局奇遇", area=(1100, 566, 1450, 760))):
             return self.find("下一步", area=(1150, 922, 1670, 1030))
         return None

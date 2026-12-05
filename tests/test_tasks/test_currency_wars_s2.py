@@ -3205,17 +3205,22 @@ def test_auto_toggle_retries_only_while_the_game_still_shows_auto_off(monkeypatc
     assert not state.keys
 
 
-def test_auto_retry_limit_survives_the_next_battle_watch_window(monkeypatch, world):
+def test_stalled_battle_keeps_its_deadline_until_result(monkeypatch, world):
     off = battle(False)
     state = drive(monkeypatch, world, off)
     monkeypatch.setattr(task, "BATTLE_SECONDS", 15)
-
-    assert world.war._watch_battle(off) is off
-    assert world.war._watch_battle(off) is off
+    with pytest.raises(task.CurrencyWarsUnavailable, match="单场战斗超时"):
+        world.war._watch_battle(off)
+    expired = world.now[0]
+    with pytest.raises(task.CurrencyWarsUnavailable, match="单场战斗超时"):
+        world.war._watch_battle(off)
+    assert world.now[0] == expired
     assert state.clicks == [(Page.BATTLE, ui.AUTO_TOGGLE)] * task.MAX_AUTO_ATTEMPTS
 
     assert world.war._watch_battle(page(Page.NODE_RESULT)).page == Page.NODE_RESULT
-    assert world.war._watch_battle(off) is off
+    with pytest.raises(task.CurrencyWarsUnavailable, match="单场战斗超时"):
+        world.war._watch_battle(off)
+    assert world.now[0] >= expired + 15
     assert state.clicks == [(Page.BATTLE, ui.AUTO_TOGGLE)] * (2 * task.MAX_AUTO_ATTEMPTS)
 
 
@@ -4434,6 +4439,22 @@ def test_s2_opening_boss_and_partner_reveal_needs_both_anchors():
     assert full.page == Page.REVEAL
     assert full.reveal_button().point == (1400, 982)
     assert Frame(CANVAS, labels(signed[0], signed[2])).page == Page.UNKNOWN
+
+
+def test_touch_opening_preview_finds_next_step_after_screen_scaling():
+    image = Image.new("RGB", (1280, 720))
+    def word(text, x, y):
+        box = [(x-8, y-4), (x+8, y-4), (x+8, y+4), (x-8, y+4)]
+        return box, (text, 0.99)
+
+    words = [word("本场对局首领", 421, 78), word("本局奇遇", 848, 433),
+             word("下一步", 1007, 659)]
+    frame = Frame.from_ocr(image, words)
+    assert frame.page == Page.REVEAL
+    assert frame.reveal_kind == "开局预览"
+    assert frame.reveal_button().point == (1510, 988)
+    for missing in range(3):
+        assert Frame.from_ocr(image, words[:missing] + words[missing+1:]).page != Page.REVEAL
 
 
 def test_partner_detail_uses_carried_equipment_captions_in_the_shifted_layout():
@@ -12637,3 +12658,168 @@ def test_default_swap_history_preserves_new_deployments(monkeypatch, world, chan
                      "新角色" if change == "new_card" else "云璃")
     assert state.frame.cards[outgoing] == expected_name
     assert not state.clicks and not state.keys
+
+
+
+def test_touch_drag_does_not_park_pointer(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = page(Page.BOARD, stage="1-1")
+    drive(monkeypatch, world, frame)
+    world.auto.drag_mouse.return_value = True
+    assert world.war._drag(frame, (735, 910), (735, 405))
+    world.war._park_pointer("1-1")
+    world.auto.park_mouse.assert_not_called()
+    assert world.war.pointer_parked_stage == "1-1"
+
+
+def test_touch_game_action_never_uses_pc_key(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = Frame(Image.new("RGB", (1280, 720)), labels(("返回", 100, 100)))
+    frame.__dict__.update(page=Page.MODES)
+    drive(monkeypatch, world, frame)
+    assert world.war._send_game_action(frame, "back")
+    world.auto.click_element_with_pos.assert_called_once()
+    world.auto.press_key.assert_not_called()
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._send_game_action(frame, "interact")
+
+
+def test_touch_game_action_refuses_stale_frame(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = Frame(Image.new("RGB", (1280, 720)), labels(("返回", 100, 100)))
+    frame.__dict__.update(page=Page.MODES)
+    drive(monkeypatch, world, frame)
+    other = Frame(frame.image, frame.labels)
+    other.__dict__.update(page=Page.MODES)
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._send_game_action(other, "back")
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()
+
+
+def test_touch_menu_uses_real_control_location_for_stability(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = Frame(Image.new("RGB", (1280, 720)), labels(("返回", 100, 100)))
+    frame.__dict__.update(page=Page.MODES)
+    assert world.war._locate_game_action(frame, "back") == ((100, 100),)
+    frame.labels = (Label("返回", (100, 100), 0.60),)
+    assert world.war._locate_game_action(frame, "back") is None
+
+
+def test_touch_experience_purchase_preserves_zero_budget(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = page(Page.BOARD, stage="1-1")
+    drive(monkeypatch, world, frame)
+    finished = board(exp=(4, 4))
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._buy_exp(frame, finished, 4)
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("reward_page", (Page.HOME, Page.WEEKLY, Page.REWARD_LIMIT, Page.REWARD_RECEIPT))
+def test_unverified_reward_profile_stops_before_input_or_receipt(monkeypatch, world, profile, reward_page):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = page(reward_page)
+    drive(monkeypatch, world, frame)
+    with pytest.raises(task.CurrencyWarsActionUnready, match="触屏周奖励尚未验证"):
+        world.war.get_reward(frame)
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()
+    assert world.war.reward_state.receipt is None
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("reward_page", (Page.HOME, Page.WEEKLY, Page.REWARD_LIMIT, Page.REWARD_RECEIPT))
+def test_unverified_reward_check_never_enters_desktop_recovery(monkeypatch, world, profile, reward_page):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = page(reward_page)
+    drive(monkeypatch, world, frame)
+    monkeypatch.setattr(frame, "ratio", Mock(return_value=(100, 100)))
+    monkeypatch.setattr(world.war, "get_reward", Mock(side_effect=task.CurrencyWarsActionUnready("blocked")))
+    monkeypatch.setattr(world.war, "_expect", Mock())
+    monkeypatch.setattr(world.war, "_homepage", Mock())
+    world.war.weekly_score = (100, 100)
+    assert world.war._check_weekly_reward(frame) == (frame, None, False)
+    assert world.war.weekly_score is None
+    assert world.war.weekly_reward_pending is True
+    world.war.get_reward.assert_not_called()
+    world.war._expect.assert_not_called()
+    world.war._homepage.assert_not_called()
+    frame.ratio.assert_not_called()
+    world.cfg.save_timestamp.assert_not_called()
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+def test_unverified_reward_recovery_rejects_direct_entry(monkeypatch, world, profile):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    monkeypatch.setattr(world.war, "_expect", Mock())
+    monkeypatch.setattr(world.war, "_homepage", Mock())
+    with pytest.raises(task.CurrencyWarsActionUnready, match="禁止恢复导航"):
+        world.war._recover_weekly_reward(RuntimeError("blocked"))
+    world.war._expect.assert_not_called()
+    world.war._homepage.assert_not_called()
+
+
+def test_desktop_reward_check_keeps_existing_success_path(monkeypatch, world):
+    frame = page(Page.HOME)
+    drive(monkeypatch, world, frame)
+    monkeypatch.setattr(world.war, "get_reward", Mock(return_value=(frame, (100, 100), True)))
+    assert world.war._check_weekly_reward(frame) == (frame, (100, 100), True)
+    assert world.war.weekly_reward_pending is False
+    world.war.get_reward.assert_called_once_with(frame)
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("bench_only", (False, True))
+def test_unverified_board_profile_never_reads_desktop_slots(monkeypatch, world, profile, bench_only):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = Mock()
+    frame.capacity = (1, 3)
+    frame.page = Page.BOARD
+    frame.slots.return_value = (slot("front", 0, CORE),)
+    frame.bench_slots.return_value = (slot("bench", 0, CORE),)
+    frame.field_count_matches.return_value = True
+    monkeypatch.setattr(world.war, "_expect", Mock())
+    with pytest.raises(task.CurrencyWarsActionUnready, match="触屏棋盘"):
+        world.war._board_layout(frame, bench_only=bench_only)
+    assert not frame.mock_calls
+    world.war._expect.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+def test_unverified_match_profile_never_records_desktop_receipt(monkeypatch, world, profile):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = Mock()
+    frame.page = Page.MATCH_RESULT
+    frame.has.side_effect = [True, False]
+    frame.match_grade = "S"
+    world.war.result = None
+    world.war.screenshot = None
+    world.war.a820_match_grade = None
+    monkeypatch.setattr(world.war, "_on_match_result", Mock())
+    world.war._record_match_result(frame)
+    world.war._record_a820_grade(frame)
+    assert world.war.result is None and world.war.screenshot is None
+    assert world.war.a820_match_grade is None
+    assert not frame.mock_calls
+    world.war._on_match_result.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("result_page", (Page.NODE_RESULT, Page.MATCH_RESULT))
+@pytest.mark.parametrize("ending_saved_match", (False, True))
+def test_unverified_result_profile_refuses_desktop_navigation(monkeypatch, world, profile, result_page, ending_saved_match):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = Mock()
+    frame.page = result_page
+    monkeypatch.setattr(world.war, "_click_to", Mock())
+    monkeypatch.setattr(world.war, "_wait", Mock())
+    with pytest.raises(task.CurrencyWarsActionUnready, match="触屏对局结算"):
+        world.war._result_page(frame, ending_saved_match=ending_saved_match)
+    assert not frame.mock_calls
+    world.war._click_to.assert_not_called()
+    world.war._wait.assert_not_called()
+    world.auto.click_element_with_pos.assert_not_called()

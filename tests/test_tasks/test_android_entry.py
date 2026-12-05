@@ -44,7 +44,7 @@ WINDOWS_TARGETS = {
 }
 # 兑换码沿用 Windows 的 main.py redemption 子任务。
 WINDOWS_REDEEM = "tasks.daily.redemption.Redemption.start"
-APP_TASKS = {"ROUTINE": "routine", "DAILY": "daily", "POWER": "power", "REDEEM": "redemption"}
+APP_TASKS = {"ROUTINE": "routine", "DAILY": "daily", "POWER": "power", "REDEEM": "redemption", "CURRENCY_WARS": "currencywarsloop"}
 # 界面契约里设置对照表的 41 个键。
 SETTING_KEYS = {
     "power_enable", "power_plan", "power_plan_keep", "power_plan_continue", "instance_type", "instance_names",
@@ -98,6 +98,7 @@ def payload(**changes):
 
 def test_targets_are_the_windows_entries(entry):
     targets = {APP_TASKS[task]: ".".join(target) for task, target in entry.TASK_TARGETS.items()}
+    assert targets.pop("currencywarsloop") == "tasks.touch.currency_wars.run_loop"
     assert targets.pop("redemption") == WINDOWS_REDEEM
     assert WINDOWS_REDEEM.endswith("." + main_sub_task("redemption"))
     assert targets == WINDOWS_TARGETS
@@ -112,7 +113,7 @@ def test_single_steps_use_the_routine_step_names(entry):
     from module.overview.plan import STEP_NAMES
 
     assert entry.SINGLE_STEPS.keys() == entry.TASK_TARGETS.keys() - {"ROUTINE"}
-    assert set(entry.SINGLE_STEPS.values()) <= set(STEP_NAMES.values())
+    assert set(entry.SINGLE_STEPS.values()) <= set(STEP_NAMES.values()) | {"货币战争"}
 
 
 def test_setting_keys_match_the_contract_and_exist_in_the_template(entry):
@@ -129,6 +130,7 @@ def test_build_settings_adds_the_fixed_values(entry):
     settings = entry.build_settings(payload(power_plan=plan, instance_team_number="6"))
 
     assert settings.keys() == SETTING_KEYS | entry.FIXED_SETTINGS.keys()
+    assert settings["currencywars_unfinished_match"] == "resume"
     assert settings["power_plan"] == plan
     assert settings["instance_team_number"] == "6"
     assert {key: settings[key] for key in entry.FIXED_SETTINGS} == entry.FIXED_SETTINGS
@@ -1858,6 +1860,25 @@ def test_close_still_shuts_down_when_restoring_audio_fails(entry, monkeypatch):
     assert ("audioRecoveryPending", False) not in bridge.calls
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+def test_currency_wins_reported_before_a_later_stop_or_failure(entry, device, monkeypatch, stopped):
+    from tasks.touch import currency_wars
+    from utils.pause import RunStopRequested
+
+    bridge = Bridge()
+    def run(*, on_summary):
+        on_summary("货币战争已胜利 1 局")
+        assert bridge.summary == "货币战争已胜利 1 局"
+        on_summary("货币战争已胜利 2 局")
+        if stopped:
+            raise RunStopRequested()
+        return False
+
+    monkeypatch.setattr(currency_wars, "run_loop", run)
+    assert start(entry, "CURRENCY_WARS", bridge) == ("stopped" if stopped else "task_failed")
+    assert bridge.summary == "货币战争已胜利 2 局"
+
+
 def test_proguard_keeps_every_bridge_method_called_from_python():
     source = (ROOT / "Android/app/src/main/python/android_task.py").read_text(encoding="utf-8")
     proguard = (ROOT / "Android/app/proguard-rules.pro").read_text(encoding="utf-8")
@@ -2130,7 +2151,3 @@ def test_runtime_frame_timeout_collects_evidence_once_on_exit(entry, device, mon
         call[:2] == ("log", "DEBUG") and "process_state" in call[2] and "do_freezer_trap" in call[2]
         for call in bridge.calls
     )
-
-
-
-

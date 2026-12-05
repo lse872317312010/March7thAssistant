@@ -3,17 +3,21 @@ name: Android CI
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, feature/android-desktop-parity]
     paths: &android_paths
       - 'Android/**'
       - 'module/**'
       - 'tasks/**'
+      - 'tests/test_tasks/test_android_package.py'
       - 'utils/**'
       - 'assets/config/**'
       - 'assets/images/share/**'
       - 'assets/images/purefiction/battle_speed.png'
       - 'assets/locales/**'
       - 'tools/i18n/**'
+      - 'tools/kitchen_controls.py'
+      - 'tools/kitchen_touch_controls.py'
+      - 'tools/kitchen_adb_controls.py'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'assets/touch_720/**'
@@ -118,6 +122,23 @@ jobs:
             refresh=(--refresh-dependencies)
           done
 
+      - name: Record CI package provenance
+        if: ${{ !inputs.version-code }}
+        working-directory: Android
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        run: |
+          set -euo pipefail
+          checkout_sha=$(git rev-parse HEAD)
+          test "$checkout_sha" = "$GITHUB_SHA"
+          printf 'checkout_sha=%s\npr_head_sha=%s\nevent=%s\nrun_id=%s\nrun_attempt=%s\n' \
+            "$checkout_sha" "$PR_HEAD_SHA" "$GITHUB_EVENT_NAME" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > ci-build-evidence.txt
+          sha256sum \
+            app/build/universal/outputs/apk/debug/app-debug.apk \
+            app/build/universal/outputs/apk/release/app-release-unsigned.apk \
+            device-service/build/outputs/m7a-device-service.jar > ci-sha256sums.txt
+          sha256sum -c ci-sha256sums.txt
+
       - name: Upload CI packages
         if: ${{ !inputs.version-code }}
         uses: actions/upload-artifact@v7
@@ -127,9 +148,23 @@ jobs:
             Android/app/build/universal/outputs/apk/debug/app-debug.apk
             Android/app/build/universal/outputs/apk/release/app-release-unsigned.apk
             Android/device-service/build/outputs/m7a-device-service.jar
+            Android/ci-build-evidence.txt
+            Android/ci-sha256sums.txt
           compression-level: 0
           if-no-files-found: error
           overwrite: true
+
+      # Test the embedded source, not a reconstruction from the checkout.
+      # Keep the debug artifact available for diagnosis even if this check fails.
+      - name: Verify packaged Python cold start
+        if: ${{ !inputs.version-code }}
+        env:
+          M7A_ANDROID_PROJECT_ZIP: ${{ runner.temp }}/embedded-project.zip
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          unzip -p Android/app/build/universal/outputs/apk/debug/app-debug.apk assets/project.zip > "$M7A_ANDROID_PROJECT_ZIP"
+          cmp "$M7A_ANDROID_PROJECT_ZIP" Android/app/build/universal/generated/project-assets/project.zip
+          uv run --locked --group dev --python 3.14.8 python -m pytest tests/test_tasks/test_android_package.py
 
       - name: Sign and verify release APK
         if: inputs.version-code

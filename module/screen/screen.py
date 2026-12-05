@@ -1,7 +1,9 @@
+import ast
 import os
 import sys
 import time
 import json
+import re
 import threading
 from collections import deque
 from functools import cached_property
@@ -608,30 +610,63 @@ class Screen(metaclass=SingletonMeta):
                 return action.get("actions_list_on_timeout", [])
         return []
 
-    def perform_operations(self, operations):
+    def perform_operations(self, operations, *, require_confirmation=False):
+        """Execute graph operations; strict callers require confirmed input.
+
+        Legacy callers retain best-effort execution. In strict mode a literal
+        sleep is neutral. A terminal find-and-click may also be skipped after
+        confirmed input; callers must still verify the destination page.
         """
-        执行一系列操作，每个操作是一个可执行的函数调用字符串
-        :param operations: 包含可执行函数调用的字符串列表
-        """
-        for operation_str in operations:
+        confirmed = False
+        if require_confirmation:
+            operations = list(operations)
+        for index, operation_str in enumerate(operations):
             try:
-                # 使用eval执行字符串表示的函数调用，提供配置变量的访问
-                eval(
-                    operation_str,
-                    {
-                        "__builtins__": __builtins__,
-                        "auto": auto,
-                        "screen": self,
-                        "time": time,
-                        "cfg": cfg,
-                    },
-                )
+                scope = {
+                    "__builtins__": __builtins__,
+                    "auto": auto,
+                    "screen": self,
+                    "time": time,
+                    "cfg": cfg,
+                }
+                if require_confirmation and confirmed and index == len(operations) - 1:
+                    # The touch graph uses a final conditional click to close an
+                    # intermediate page. Distinguish an absent target from a
+                    # dispatched click that failed (e.g. device auto-wake).
+                    node = ast.parse(operation_str.strip(), mode="eval").body
+                    if (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And)
+                            and len(node.values) == 2
+                            and all(isinstance(call, ast.Call)
+                                    and isinstance(call.func, ast.Attribute)
+                                    and isinstance(call.func.value, ast.Name)
+                                    and call.func.value.id == "auto"
+                                    for call in node.values)
+                            and [call.func.attr for call in node.values]
+                            == ["find_element", "click_element"]):
+                        guard, action = node.values
+                        if not eval(compile(ast.Expression(guard), "<screen guard>", "eval"), scope):
+                            return True
+                        result = eval(compile(ast.Expression(action), "<screen action>", "eval"), scope)
+                    else:
+                        result = eval(operation_str, scope)
+                else:
+                    result = eval(operation_str, scope)
+                if require_confirmation:
+                    if result is True:
+                        confirmed = True
+                    elif not (result is None and re.fullmatch(
+                            r"time\.sleep\(\s*\d+(?:\.\d+)?\s*\)", operation_str.strip())):
+                        return False
                 self.logger.debug("执行了一个操作")
             except (AdbError, InputInterrupted, TouchProfileInputError, ProfileAssetNotFoundError):
                 # 用户需处理的输入中断、触屏不支持的操作和缺少素材都直接报告。
                 raise
             except Exception as e:
                 self.logger.debug(f"未知的操作: {e}")
+                if require_confirmation:
+                    return False
+        if require_confirmation:
+            return confirmed
 
     def wait_for_screen_change(self, next_screen, max_recursion=2, timeout_operations=None, *,
                                autotry=True, on_timeout=None):

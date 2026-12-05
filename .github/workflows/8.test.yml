@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - feature/android-desktop-parity
     paths:
       - "**/*.py"
       - "assets/locales/**"
