@@ -5,7 +5,7 @@ from module.automation import auto
 from module.logger import log
 from module.screen import screen
 from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsReadTimeout, CurrencyWarsRecoverable, CurrencyWarsUnavailable
-from tasks.weekly.currency_wars_ui import SUPPLY_CONFIRM, BoardLayout, EmployeeHeader, Frame, Page, ShopLayout
+from tasks.weekly.currency_wars_ui import DETAIL_EQUIP, DETAIL_RECOMMEND, DETAIL_SELL, EMPLOYEE_NAME, SUPPLY_CONFIRM, BoardLayout, EmployeeHeader, Frame, Page, ShopLayout
 from utils.pause import pause_ctl
 
 
@@ -97,17 +97,41 @@ class TouchFrame(Frame):
         return self.find("推荐", "装备推荐", area=(1260, 910, 1500, 990))
 
     @cached_property
+    def compact_identity_row(self):
+        function = self.find("输出", "辅助", "治疗", "守护", area=self.compact_header.function)
+        return bool(function and function.confidence >= 0.70
+                    and self.value(EMPLOYEE_NAME, self.compact_header.name))
+
+    @cached_property
     def employee_header(self):
         # 紧凑面板的羁绊恰好落在桌面姓名栏。站位或属性条可用于确定姓名读取区域。
-        if self.compact_role or self.compact_vitals or self.compact_recommend:
+        if self.compact_role or self.compact_vitals or self.compact_recommend or self.compact_identity_row:
             return self.compact_header
         return super().employee_header
 
     def employee_panel_visible(self):
         if self.employee_header is self.compact_header:
-            return bool(self.compact_role and (self.compact_vitals or self.compact_recommend)
-                        or self.compact_vitals and self.compact_recommend)
+            return bool(self.compact_role and self.compact_vitals
+                        or (self.compact_role or self.compact_vitals)
+                        and (self.compact_recommend or self.compact_identity_row))
         return super().employee_panel_visible()
+
+    def employee_name(self, *, local=False):
+        header = self.employee_header
+        if header is not self.compact_header and not (
+            self.has("前台", "后台", "前后台", area=header.role)
+            or self.has(*DETAIL_RECOMMEND, area=DETAIL_EQUIP) or self.has("出售", area=DETAIL_SELL)
+        ):
+            return None
+        return super().employee_name(local=local)
+
+    @cached_property
+    def page(self):
+        page = super().page
+        # 面板淡入或 OCR 漏字时，背景的商店、出战仍可能可读。等下一帧核实再操作。
+        if page in (Page.BOARD, Page.BENCH_FULL, Page.SHOP) and self.employee_header is self.compact_header:
+            return Page.CONFLICT
+        return page
 
     def detail_dismiss_point(self):
         if self.page not in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):
@@ -138,6 +162,18 @@ class TouchCurrencyWars(CurrencyWars):
             log.info(summary)
             if self.on_summary:
                 self.on_summary(summary)
+
+    def _locate_game_action(self, frame, action):
+        if action == "back":
+            if frame.image.size != (1280, 720):
+                return None
+            if frame.page in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):
+                point = frame.detail_dismiss_point()
+                return (point,) if point is not None else None
+            if frame.page in (Page.RAIL_SHOP, Page.BLACK_MARKET, Page.HALO_DETAIL):
+                point = self._overlay_close_point(frame, None)
+                return (point,) if point is not None else None
+        return super()._locate_game_action(frame, action)
 
     def _overlay_close_point(self, frame, desktop_point):
         if frame.page not in (Page.RAIL_SHOP, Page.BLACK_MARKET, Page.HALO_DETAIL):

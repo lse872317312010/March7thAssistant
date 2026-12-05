@@ -329,3 +329,51 @@ def test_compact_employee_detail_reads_name_above_role_and_closes_on_board(monke
     monkeypatch.setattr(war, "_tap", tap)
     assert war._play_step(detail) is board
     assert clicks == [(970, 578)]
+
+
+def test_partial_mobile_employee_panel_blocks_background_input_and_recovers(monkeypatch):
+    image = Image.new("RGB", (1280, 720))
+    board_labels = tuple(Label(text, point) for text, point in (
+        ("备战阶段", (517, 31)), ("1-6", (516, 70)), ("前台区域", (961, 302)),
+        ("后台区域", (970, 578)), ("选择主角", (1792, 722)), ("商店", (1790, 985)),
+    ))
+    board = touch.TouchFrame(image, board_labels)
+    assert board.page == Page.BOARD
+    role = Label("前后台", (1470, 178))
+    recommend = Label("推荐", (1408, 954))
+    name = Label("遐蝶", (1424, 128))
+    function = Label("输出", (1805, 178))
+    trait = Label("召唤", (1526, 235))
+    partial = touch.TouchFrame(image, (*board_labels, trait, recommend))
+    assert partial.page == Page.CONFLICT
+    assert partial.employee_name() is None
+    war = touch.TouchCurrencyWars()
+    war.frame = partial
+    from tasks.weekly.currency_wars import CurrencyWarsActionUnready
+    import pytest
+    with pytest.raises(CurrencyWarsActionUnready):
+        war._tap(partial, (1790, 985))
+    with pytest.raises(CurrencyWarsActionUnready):
+        war._drag(partial, (730, 397), (310, 899))
+    reread = touch.TouchFrame(image, (*board_labels, name, function, trait, role))
+    assert reread.page == Page.DETAIL and reread.employee_name() == "遐蝶"
+    assert war._locate_game_action(reread, "back") == ((970, 578),)
+    resized = touch.TouchFrame(image.resize((1920, 1080)), reread.labels)
+    assert war._locate_game_action(resized, "back") is None
+    opened = touch.TouchFrame(image, (role, recommend, Label("返回", (990, 510))))
+    opened.__dict__["page"] = Page.DETAIL
+    assert war._locate_game_action(opened, "back") is None
+    monkeypatch.setattr(war, "_observe", lambda: board)
+    assert war._play_step(partial) is board
+
+
+def test_mobile_name_requires_evidence_of_the_header_layout(monkeypatch):
+    image = Image.new("RGB", (1280, 720))
+    trait = Label("召唤", (1526, 235))
+    frame = touch.TouchFrame(image, (trait,))
+    monkeypatch.setattr(frame, "read_local", lambda *args, **kwargs: "召唤")
+    assert frame.employee_name(local=True) is None
+    frame = touch.TouchFrame(image, (trait, Label("遐蝶", (1424, 128)), Label("输出", (1805, 178))))
+    assert frame.employee_name() == "遐蝶"
+    standard = touch.TouchFrame(image, (Label("大丽花", (1590, 225)), Label("前台", (1560, 275))))
+    assert standard.employee_name() == "大丽花"

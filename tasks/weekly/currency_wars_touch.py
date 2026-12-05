@@ -3,7 +3,7 @@ from math import isfinite
 
 
 # These are *candidate* labels, not claims of verified mobile UI coverage.
-_BACK_PAGES = frozenset(("RANK", "MODES", "WEEKLY", "RAIL_SHOP", "HALO_DETAIL", "DETAIL", "PARTNER_DETAIL"))
+_BACK_PAGES = frozenset(("RANK", "MODES", "WEEKLY"))
 
 
 def action_target(frame, action):
@@ -17,17 +17,16 @@ def action_target(frame, action):
     page = frame.page.name
     if action == "back":
         if page == "END_MATCH_CONFIRM":
-            labels = ("取消",)
+            label = frame.find("取消")
         elif page in _BACK_PAGES:
-            labels = ("返回",)
+            label = frame.find("返回")
         else:
             return None
     elif action == "buy_experience" and page in ("BOARD", "BENCH_FULL") and not frame.shop_open:
         # The shared controller verifies budget, price, node and receipt.
-        labels = ("购买经验",)
+        label = frame.find("购买经验", area=frame.board_layout.xp)
     else:
         return None
-    label = frame.find(*labels)
     if label is None or not 0.70 <= label.confidence <= 1.0:
         return None
     x, y = label.point

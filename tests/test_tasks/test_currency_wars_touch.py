@@ -13,9 +13,11 @@ class Frame:
         self.labels = labels
         self.shop_open = shop_open
         self.confidence = confidence
+        self.board_layout = SimpleNamespace(xp=(45, 799, 220, 868))
 
-    def find(self, *targets):
-        matches = [SimpleNamespace(point=point, confidence=self.confidence) for name, point in self.labels if name in targets]
+    def find(self, *targets, area=(0, 0, 1920, 1080)):
+        matches = [SimpleNamespace(point=point, confidence=self.confidence) for name, point in self.labels
+                   if name in targets and area[0] <= point[0] < area[2] and area[1] <= point[1] < area[3]]
         return matches[0] if len(matches) == 1 else None
 
 
@@ -25,7 +27,8 @@ class Frame:
     ("BOARD", "buy_experience", "购买经验"),
 ])
 def test_observed_targets(page, action, label):
-    assert action_target(Frame(page, [(label, (960, 540))]), action) == (960, 540)
+    point = (134, 837) if action == "buy_experience" else (960, 540)
+    assert action_target(Frame(page, [(label, point)]), action) == point
 
 
 @pytest.mark.parametrize("page,action,label", [
@@ -51,3 +54,11 @@ def test_ambiguous_missing_wrong_resolution_and_outside_targets():
 def test_unreliable_label_never_produces_a_touch_target(confidence):
     frame = Frame("MODES", [("返回", (960, 540))], confidence=confidence)
     assert action_target(frame, "back") is None
+
+
+def test_buy_experience_only_targets_the_board_control():
+    caption = ("购买经验", (960, 540))
+    button = ("购买经验", (134, 837))
+    for page in ("BOARD", "BENCH_FULL"):
+        assert action_target(Frame(page, [caption]), "buy_experience") is None
+        assert action_target(Frame(page, [caption, button]), "buy_experience") == button[1]
