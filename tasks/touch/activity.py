@@ -279,15 +279,16 @@ def plan_double_drop(first, second, event, config, *, max_attempts):
     return kind, name, min(quota.remaining, max_attempts)
 
 
-def run_selected_double_drop(event, *, max_attempts, reopen_event=None):
+def run_selected_double_drop(event, *, max_attempts, reopen_event=None, prepare_instance=None):
     """Experimental adapter for an already-selected mobile event.
 
-    Return None if no authorized plan or verified event return adapter is
+    Return None if no authorized plan or verified navigation adapters are
     supplied; otherwise return the bounded batch and independent quota receipt.
-    The injected navigation callback must return to the exact selected event.
+    prepare_instance must leave the selected journal without spending power;
+    reopen_event must return to the exact selected event. Neither has a default.
     Never register this adapter until mobile evidence gates are satisfied.
     """
-    if not callable(reopen_event):
+    if not callable(reopen_event) or not callable(prepare_instance):
         return None
     import time
 
@@ -296,7 +297,8 @@ def run_selected_double_drop(event, *, max_attempts, reopen_event=None):
     from module.config import cfg
     from module.config.platform import get_ui_profile
     from tasks.touch import power
-    from tasks.touch.activity_receipt import execute_quota_batch
+    from module.screen import screen
+    from tasks.touch.activity_receipt import DoubleDropResult, execute_quota_batch
     from utils.pause import pause_ctl
 
     if get_ui_profile(cfg).name != "touch_720":
@@ -319,8 +321,19 @@ def run_selected_double_drop(event, *, max_attempts, reopen_event=None):
         return None
     if plan[0] == power.ORNAMENT:
         return None  # Payment selection is not yet verified on mobile.
+    quota = read_double_drop_quota(first, event)
+    # The touch graph does not contain the journal. Never hand an unknown
+    # journal screen to the normal power runner's recovery/navigation logic.
+    unconfirmed = DoubleDropResult("departure_unconfirmed", plan[2], None, quota.remaining)
+    if prepare_instance(event) is not True:
+        return unconfirmed
+    departure = observe()
+    if (not departure.labels or departure.journal or departure.reward_overlay
+            or not screen.get_current_screen(autotry=False, take_screenshot=False)
+            or screen.current_screen not in ("main", "guide3")):
+        return unconfirmed
     return execute_quota_batch(
-        read_double_drop_quota(first, event), plan,
+        quota, plan,
         run_instance=power.run_event_instance, reopen_event=reopen_event,
         read_quota=lambda name: read_double_drop_quota(observe(), name),
         wait=lambda: time.sleep(0.35),
