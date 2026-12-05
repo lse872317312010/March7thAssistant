@@ -237,6 +237,9 @@ def read_double_drop_quota(frame, event):
             continue
         if match := re.fullmatch(r"奖励剩余次数[:：]?(\d{1,3})/(\d{1,3})", label.text):
             matches.append(tuple(map(int, match.groups())))
+        elif "奖励剩余次数" in label.text:
+            # A second unreadable counter is ambiguity, not missing evidence.
+            return None
     if len(matches) != 1:
         return None
     remaining, total = matches[0]
