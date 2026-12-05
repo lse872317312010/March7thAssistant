@@ -2177,6 +2177,9 @@ class CurrencyWars:
         log.debug(f"{current.stage}商店正在强制刷新，刷完再读商品")
         return self._expect(settled, SHOP_FORCED_REFRESH_SECONDS, "商店强制刷新后商品尚未稳定")
 
+    def _overlay_close_point(self, frame, desktop_point):
+        return desktop_point
+
     def _rail_shop(self, frame):
         stage = frame.stage
         next_pages = PREP_OVERLAYS - {Page.RAIL_SHOP} | {Page.BOARD, Page.END_MATCH_CONFIRM}
@@ -2193,7 +2196,7 @@ class CurrencyWars:
 
         def launch(f):
             if current_shop(f) and (card := f.rail_launch()):
-                return ui.RAIL_LAUNCH_CENTER if key in self.deferred_operations else card.point
+                return ui.RAIL_LAUNCH_CENTER if key in self.deferred_operations and self.ui_profile == "pc_1080" else card.point
             return None
 
         closes = 0
@@ -2201,7 +2204,10 @@ class CurrencyWars:
         def close_target(f):
             # 实机上免费启动前点击空白不会关店，只有确认目录后才发送退出输入。
             if catalog(f):
-                return ((12, 12),) if closes < 2 else ()
+                if closes >= 2 and self.ui_profile == "pc_1080":
+                    return ()
+                point = self._overlay_close_point(f, (12, 12))
+                return (point,) if point is not None else None
             return None
 
         def close(f, *target, mark_sent):
@@ -5196,6 +5202,8 @@ class CurrencyWars:
         def confirm(f):
             if not is_single_supply(f):
                 return None
+            if title == "补给阶段" and self.ui_profile == "touch_720":
+                return ui.point(self._supply_confirm(f))
             if title == "补给阶段" and (count := f.supply_selection()) is not None and count[0] != count[1]:
                 return None
             button = f.find("确认", "确认选择", "选定", "选择", area=confirm_area)
@@ -5270,7 +5278,7 @@ class CurrencyWars:
 
         def confirm(f):
             if button := self._supply_confirm(f, required):
-                if a820 and confirmation_sent:
+                if a820 and confirmation_sent and self.ui_profile == "pc_1080":
                     x, y = button.point
                     alternate = ui.Label(button.text, (x - 105, y))
                     if f.enabled_button(alternate):
@@ -5310,6 +5318,16 @@ class CurrencyWars:
             return stable
 
         while not confirm(frame):
+            # 手机漏读底部按钮时，已选满的卡组只等确认控件或新画面，不能因漏读重选。
+            if self.ui_profile == "touch_720" and count is not None and count[0] == count[1]:
+                frame = self._wait(lambda f: advanced(f) or same_popup(f) and (
+                    confirm(f) or f.supply_selection() not in (None, count)), 12)
+                if frame is None:
+                    raise CurrencyWarsPageBlocked(self.frame, "补给已选满，但未确认可提交的按钮")
+                if advanced(frame):
+                    return frame
+                count = frame.supply_selection() or count
+                continue
             x = next((x for x in fresh_centers if x not in self.supply_attempted
                       and not frame.supply_card_selected(x)), None)
             selection = None
@@ -6325,7 +6343,7 @@ class CurrencyWars:
         return updated
 
     def _close_halo_detail(self, frame):
-        return self._click_to(frame, lambda f: (1863, 65), lambda f: f.page == Page.HALO,
+        return self._click_to(frame, lambda f: self._overlay_close_point(f, (1863, 65)), lambda f: f.page == Page.HALO,
                               "未退出主角光环角色详情", seconds=8)
 
     def _dismiss_event_overlay(self, frame, close, advanced, message):
@@ -7039,7 +7057,8 @@ class CurrencyWars:
             return self._rail_shop(frame)
         if page == Page.BLACK_MARKET:
             return self._dismiss_event_overlay(
-                frame, lambda f: (12, 12), lambda f: f.page in PREP_OVERLAYS - {page} or f.page == Page.BOARD,
+                frame, lambda f: self._overlay_close_point(f, (12, 12)),
+                lambda f: f.page in PREP_OVERLAYS - {page} or f.page == Page.BOARD,
                 "关闭黑市商店后未确认返回备战",
             )
         if page in (Page.DETAIL, Page.PARTNER_DETAIL):

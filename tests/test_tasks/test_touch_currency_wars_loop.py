@@ -6,16 +6,22 @@ from tasks.weekly.currency_wars_ui import Frame, Label, Page
 from tasks.touch import currency_wars as touch
 
 
-def test_loop_repeats_only_after_confirmed_success(monkeypatch):
+def test_wins_saved_on_first_result_even_if_last_run_stops(monkeypatch):
+    outcomes = iter([True, False])
     calls = []
-    outcomes = iter([True, True, False])
-    def start(*, loop):
-        calls.append(loop)
-        return next(outcomes)
-    monkeypatch.setattr(touch, "TouchCurrencyWars", lambda: SimpleNamespace(start=start))
     summaries = []
+    def start(war, *, loop):
+        calls.append(loop)
+        war.result = None
+        frame = touch.TouchFrame(Image.new("RGB", (1280, 720)), (Label("对局胜利", (900, 255)),))
+        frame.__dict__["page"] = Page.MATCH_RESULT
+        war._record_match_result(frame)
+        war._record_match_result(frame)
+        assert len(summaries) == len(calls)
+        return next(outcomes)
+    monkeypatch.setattr(touch.TouchCurrencyWars, "start", start)
     assert touch.run_loop(on_summary=summaries.append) is False
-    assert calls == [True, True, True]
+    assert calls == [True, True]
     assert summaries == ["货币战争已胜利 1 局", "货币战争已胜利 2 局"]
 
 
@@ -222,3 +228,67 @@ def test_mobile_click_uses_device_tap_but_preserves_box_hold(monkeypatch):
     assert war._tap(frame, (150, 150))
     assert war._tap(frame, (150, 150), hold=shared.BOX_HOLD)
     assert durations == [0, shared.BOX_HOLD]
+
+
+def test_mobile_event_shops_and_halo_close_only_on_a_visible_control(monkeypatch):
+    war = touch.TouchCurrencyWars()
+    board = touch.TouchFrame(Image.new("RGB", (1280, 720)), ())
+    board.__dict__.update(page=Page.BOARD, stage="2-2")
+    for layer in (Page.RAIL_SHOP, Page.BLACK_MARKET, Page.HALO_DETAIL):
+        f = touch.TouchFrame(board.image, (Label("返回备战界面", (1700, 80)),))
+        f.__dict__.update(page=layer, stage="2-2")
+        assert war._overlay_close_point(f, (12, 12)) == (1700, 80)
+        if layer == Page.RAIL_SHOP:
+            monkeypatch.setattr(f, "rail_catalog_ready", lambda: True)
+        receipt = board
+        if layer == Page.HALO_DETAIL:
+            receipt = touch.TouchFrame(board.image, ())
+            receipt.__dict__.update(page=Page.HALO, stage="2-2")
+        clicks = []
+        def tap(frame, point, *, mark_sent, before_click=None, **kwargs):
+            mark_sent()
+            if before_click:
+                before_click()
+            clicks.append(point)
+            return True
+        monkeypatch.setattr(war, "_tap", tap)
+        frames = iter(([f] if layer == Page.RAIL_SHOP else []) + [f, receipt])
+        monkeypatch.setattr(war, "_observe", lambda: next(frames))
+        assert war._play_step(f) is receipt
+        assert clicks == [(1700, 80)]
+    empty = touch.TouchFrame(board.image, (Label("详情", (1500, 200)),))
+    empty.__dict__["page"] = Page.BLACK_MARKET
+    assert war._overlay_close_point(empty, (12, 12)) is None
+
+
+def test_mobile_supply_waits_for_visible_enabled_confirm(monkeypatch):
+    from PIL import ImageDraw
+    war = touch.TouchCurrencyWars()
+    def supply(texts, *, lit=True):
+        image = Image.new("RGB", (1280, 720))
+        if lit:
+            ImageDraw.Draw(image).rectangle((1030, 634, 1220, 683), fill="white")
+        frame = touch.TouchFrame(image, tuple(Label(t, pt) for t, pt in texts))
+        frame.__dict__.update(page=Page.CHOICE, choice="补给阶段", supply_layout=(605, 960, 1315), stage="1-3")
+        return frame
+    def labels(count):
+        return [(count, (1650, 918)), ("确认", (1658, 988))]
+    correct = supply(labels("已选择1/1"))
+    missing = supply(labels("已选择1/1")[:1])
+    for blocked in (missing, supply(labels("已选择1/1"), lit=False), supply(labels("已选择0/1"))):
+        assert war._supply_confirm(blocked, 1) is None
+    assert war._supply_confirm(correct, 1).point == (1658, 988)
+    board = touch.TouchFrame(correct.image, ())
+    board.__dict__.update(page=Page.BOARD, stage="1-3")
+    frames = iter([correct, correct, board])
+    monkeypatch.setattr(war, "_observe", lambda: next(frames))
+    clicks = []
+    def tap(frame, point, *, mark_sent, before_click=None, **kwargs):
+        mark_sent()
+        if before_click:
+            before_click()
+        clicks.append(point)
+        return True
+    monkeypatch.setattr(war, "_tap", tap)
+    assert war._play_step(missing) is board
+    assert clicks == [(1658, 988)]

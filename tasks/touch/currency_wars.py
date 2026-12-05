@@ -5,7 +5,7 @@ from module.automation import auto
 from module.logger import log
 from module.screen import screen
 from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsReadTimeout, CurrencyWarsRecoverable, CurrencyWarsUnavailable
-from tasks.weekly.currency_wars_ui import BoardLayout, Frame, Page, ShopLayout
+from tasks.weekly.currency_wars_ui import SUPPLY_CONFIRM, BoardLayout, Frame, Page, ShopLayout
 from utils.pause import pause_ctl
 
 
@@ -92,6 +92,42 @@ class TouchFrame(Frame):
 class TouchCurrencyWars(CurrencyWars):
     frame_type = TouchFrame
     ui_profile = "touch_720"
+
+    def __init__(self, *, on_summary=None):
+        super().__init__()
+        self.wins = 0
+        self.on_summary = on_summary
+
+    def _on_match_result(self, frame):
+        # 共享控制器只在本局首次确认胜负时触发；领奖或返回首页可能稍后被停止。
+        if self.result is True:
+            self.wins += 1
+            summary = f"货币战争已胜利 {self.wins} 局"
+            log.info(summary)
+            if self.on_summary:
+                self.on_summary(summary)
+
+    def _overlay_close_point(self, frame, desktop_point):
+        if frame.page not in (Page.RAIL_SHOP, Page.BLACK_MARKET, Page.HALO_DETAIL):
+            return None
+        for area, names in (
+            ((0, 0, 1920, 165), ("返回备战界面", "返回", "关闭")),
+            ((250, 860, 1880, 1060), ("点击空白处关闭", "返回备战界面", "返回", "关闭")),
+        ):
+            label = frame.find(*names, area=area)
+            if label and label.confidence >= 0.70:
+                return label.point
+        return frame.match("share/plot/close_phone.png", (1500, 0, 1920, 340), 0.94, scale=1.25)
+
+    @staticmethod
+    def _supply_confirm(frame, required=None):
+        count = frame.supply_selection()
+        if count is not None and (count[0] != count[1] or required not in (None, count[1])):
+            return None
+        button = frame.find("确认", area=SUPPLY_CONFIRM)
+        if button and button.confidence >= 0.70:
+            return frame.enabled_button(button)
+        return None
 
     def _choose(self, frame):
         if frame.choice != "遭遇节点":
@@ -186,15 +222,9 @@ class TouchCurrencyWars(CurrencyWars):
 
 
 def run_loop(*, on_summary=None):
-    war = TouchCurrencyWars()
-    wins = 0
+    war = TouchCurrencyWars(on_summary=on_summary)
     while True:
         pause_ctl.checkpoint()
         if not war.start(loop=True):
-            log.error(f"货币战争自动刷取已停止，本轮已胜利 {wins} 局。请查看上一条对局记录。")
+            log.error(f"货币战争自动刷取已停止，本轮已胜利 {war.wins} 局。请查看上一条对局记录。")
             return False
-        wins += 1
-        summary = f"货币战争已胜利 {wins} 局"
-        log.info(summary)
-        if on_summary:
-            on_summary(summary)
