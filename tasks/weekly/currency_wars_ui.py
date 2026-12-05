@@ -393,6 +393,7 @@ class EmployeeHeader:
 
 class Frame:
     employee_header = EmployeeHeader()
+    result_title_area = RESULT_TITLE
     encounter_centers = ENCOUNTER_CENTERS
     active_exit_settle_area = END_ACTIVE_MATCH_CONFIRM_BUTTON
     temporary_leave_area = (977, 696, 1364, 790)
@@ -809,11 +810,11 @@ class Frame:
         if self.find("积分奖励", area=WEEKLY_TITLE):
             return Page.WEEKLY
 
-        node_title = self.find("挑战成功", "挑战失败", "挑战结束", area=RESULT_TITLE)
-        match_title = self.has(*MATCH_WIN_TITLES, *MATCH_LOSS_TITLES, area=RESULT_TITLE)
+        node_title = self.find("挑战成功", "挑战失败", "挑战结束", area=self.result_title_area)
+        match_title = self.has(*MATCH_WIN_TITLES, *MATCH_LOSS_TITLES, area=self.result_title_area)
         if self.promoted_rank is not None or self.has("返回货币战争", area=(500, 735, 1900, 1055)) or (
-                node_title and self.find("对局评价", area=RESULT_TITLE)) or match_title or (
-                self.has("触发晋升赛", area=RESULT_TITLE)
+                node_title and self.find("对局评价", area=self.result_title_area)) or match_title or (
+                self.has("触发晋升赛", area=self.result_title_area)
                 and self.find("下一页", "下一步", "前往结算", area=RESULT_BUTTON)):
             return Page.CONFLICT if self.combat_buttons else Page.MATCH_RESULT
         if node_title and self.find("继续挑战", "前往结算", area=RESULT_BUTTON):
@@ -2070,7 +2071,7 @@ class Frame:
     def result_heading(self) -> str | None:
         if self.promoted_rank is not None:
             return "职级提升"
-        titles = self.matching((*MATCH_WINS, *MATCH_LOSSES, "对局评价"), RESULT_TITLE)
+        titles = self.matching((*MATCH_WINS, *MATCH_LOSSES, "对局评价"), self.result_title_area)
         return "|".join(sorted({label.text for label in titles})) or None
 
     @cached_property
@@ -2078,14 +2079,14 @@ class Frame:
         # 评分有独立的「对局评价」样式，也有画在胜负与博弈模式之间的徽章。
         grade_pattern = r"SSS|SS|S|A|B|C|D"
         grades = set()
-        for label in self.texts(RESULT_TITLE):
+        for label in self.texts(self.result_title_area):
             if grade := re.fullmatch(rf"对局评价[:：]?({grade_pattern})", label.text):
                 grades.add(grade[1])
             if label.text in ("对局评价", "对局评价:", "对局评价："):
                 x, y = label.point
                 nearby = max(410, x - 220), max(135, y - 95), min(1350, x + 305), min(460, y + 150)
                 grades.update(item.text for item in self.texts(nearby) if re.fullmatch(grade_pattern, item.text))
-        outcome = self.find(*MATCH_WIN_TITLES, *MATCH_LOSS_TITLES, "触发晋升赛", area=RESULT_TITLE)
+        outcome = self.find(*MATCH_WIN_TITLES, *MATCH_LOSS_TITLES, "触发晋升赛", area=self.result_title_area)
         mode = self.find(*MODE_NAMES.values(), area=(180, 395, 910, 790))
         if outcome and mode:
             x, y = outcome.point

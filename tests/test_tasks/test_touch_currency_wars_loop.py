@@ -377,3 +377,44 @@ def test_mobile_name_requires_evidence_of_the_header_layout(monkeypatch):
     assert frame.employee_name() == "遐蝶"
     standard = touch.TouchFrame(image, (Label("大丽花", (1590, 225)), Label("前台", (1560, 275))))
     assert standard.employee_name() == "大丽花"
+
+
+def test_mobile_match_summary_progresses_even_with_the_same_next_button(monkeypatch):
+    image = Image.new("RGB", (1280, 720))
+    def frame(*labels):
+        return touch.TouchFrame(image, tuple(Label(text, point) for text, point in labels))
+    next_page = ("下一页", (962, 991))
+    loss = ("对局未完成", (412, 116))
+    tab = ("奖励信息", (268, 547))
+    lineup = ("我的阵容", (790, 360))
+    animation = frame(("对局未完成", (900, 255)), next_page)
+    summary = frame(loss, tab, lineup, next_page)
+    returned = frame(("返回货币战争", (960, 990)))
+    assert animation.page == summary.page == returned.page == Page.MATCH_RESULT
+    assert animation.result_heading != summary.result_heading
+    for incomplete in (frame(loss, next_page), frame(tab, lineup, next_page), frame(loss, tab, next_page)):
+        assert incomplete.page == Page.UNKNOWN
+    war = touch.TouchCurrencyWars()
+    assert war.result is None
+    war._record_match_result(summary)
+    assert war.result is False and war.wins == 0
+    assert war.frame_type(image, ()).result_title_area == Frame.result_title_area
+
+    clicks = []
+    def tap(current, point, *, mark_sent, **kwargs):
+        mark_sent()
+        clicks.append((current, point))
+        return True
+    monkeypatch.setattr(war, "_tap", tap)
+    observations = iter([animation, summary, summary, returned])
+    monkeypatch.setattr(war, "_observe", lambda: next(observations))
+    assert war._play_step(animation) is summary
+    assert war._play_step(summary) is returned
+    assert clicks == [(animation, next_page[1]), (summary, next_page[1])]
+
+    win = frame(("对局胜利", loss[1]), tab, ("晋升点", (195, 866)), next_page)
+    war = touch.TouchCurrencyWars()
+    assert win.page == Page.MATCH_RESULT
+    war._record_match_result(win)
+    war._record_match_result(win)
+    assert war.result is True and war.wins == 1

@@ -77,6 +77,23 @@ class TouchFrame(Frame):
             return self.match("share/plot/close_phone.png", (1515, 242, 1649, 339), 0.92, scale=1.25)
         return None
 
+    @cached_property
+    def result_title_area(self):
+        # 手机结算明细把胜负放在左上，单独出现的“下一页”也可能来自其他界面。
+        if (self.has("奖励信息", "对手信息", area=(130, 490, 660, 590))
+                and (self.has("我的阵容", area=(705, 310, 1040, 410))
+                     or self.has("积分", "晋升点", area=(95, 655, 360, 915)))):
+            return (185, 65, 635, 158)
+        return super().result_title_area
+
+    @cached_property
+    def result_heading(self):
+        heading = super().result_heading
+        if heading and self.result_title_area != super().result_title_area:
+            # 动画与明细可能同为“对局未完成 / 下一页”，明细出现就已收到翻页回执。
+            return f"对局明细/{heading}"
+        return heading
+
     compact_header = EmployeeHeader(
         name=(1380, 102, 1740, 157), role=(1380, 150, 1640, 204),
         function=(1720, 150, 1857, 204), preview_name=(1380, 102, 1740, 157),

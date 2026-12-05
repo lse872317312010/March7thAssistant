@@ -6519,10 +6519,10 @@ class CurrencyWars:
     def _record_match_result(self, frame):
         if frame.page != Page.MATCH_RESULT:
             return
-        win = frame.has(*ui.MATCH_WINS, area=ui.RESULT_TITLE) or (
+        win = frame.has(*ui.MATCH_WINS, area=frame.result_title_area) or (
             self.mode == "normal" and frame.promoted_rank is not None
         )
-        loss = frame.has(*ui.MATCH_LOSSES, area=ui.RESULT_TITLE)
+        loss = frame.has(*ui.MATCH_LOSSES, area=frame.result_title_area)
         if win and loss:
             return
         if not (loss or win) or self._abandon_pending and not win:
