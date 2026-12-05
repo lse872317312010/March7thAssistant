@@ -67,3 +67,22 @@ def run_activity(event, config, *, reopen_event, claim_check_in, run_double_drop
     if not isinstance(result, DoubleDropResult):
         raise TypeError("Expected DoubleDropResult")
     return ActivityResult(event, result.status, result)
+
+
+def run_visible_activity(event, *, max_attempts, prepare_instance=None):
+    """Compose the candidate device adapters for one explicit mobile event.
+
+    Not a released task entry. Bonus drops still require a caller-supplied,
+    independently verified departure route; no fallback to desktop navigation.
+    """
+    from module.config import cfg
+    from module.config.platform import get_ui_profile
+    from tasks.touch.activity import run_selected_double_drop, run_visible_check_in
+    from tasks.touch.activity_navigation import reopen_visible_event
+
+    if get_ui_profile(cfg).name != "touch_720":
+        raise ValueError("Activity action requires touch_720")
+    return run_activity(event, cfg, reopen_event=reopen_visible_event,
+                        claim_check_in=run_visible_check_in,
+                        run_double_drop=run_selected_double_drop,
+                        max_attempts=max_attempts, prepare_instance=prepare_instance)
