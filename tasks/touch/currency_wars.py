@@ -1,4 +1,6 @@
 """安卓 S2 循环入口。沿触屏指南进入，每局复用共享的识别和策略。"""
+from functools import cached_property
+
 from module.automation import auto
 from module.logger import log
 from module.screen import screen
@@ -8,6 +10,8 @@ from utils.pause import pause_ctl
 
 
 class TouchFrame(Frame):
+    active_exit_settle_area = (470, 755, 930, 840)
+    temporary_leave_area = (990, 755, 1450, 840)
     shop_layout = ShopLayout(
         stage=(28, 30, 203, 140), refresh=(1690, 537, 1882, 625),
         refresh_cost=(1789, 616, 1846, 666),
@@ -26,6 +30,32 @@ class TouchFrame(Frame):
         bench_box=(236, 925, 1640, 981), bench_role_x=47, bench_role_y=-13,
         bench_cost_offset=15, bench_star_offset=9,
     )
+
+
+    @cached_property
+    def end_match_confirm_area(self):
+        if (self.has("提示", area=(670, 251, 810, 330))
+                and self.has("中断挑战并保存当前进度", area=(680, 335, 1590, 444), contains=True)
+                and self.find("放弃并结算", area=self.active_exit_settle_area)
+                and self.find("暂时离开", area=self.temporary_leave_area)):
+            return self.active_exit_settle_area
+        return super().end_match_confirm_area
+
+    def exit_dialog_close_point(self):
+        if self.end_match_confirm_area == self.active_exit_settle_area:
+            return self.match("share/plot/close_phone.png", (1515, 242, 1649, 339), 0.92, scale=1.25)
+        return None
+
+    def detail_dismiss_point(self):
+        if self.page not in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):
+            return None
+        # 触屏左上角会退出对局。点选详情面板外的棋盘行标题。
+        for text, area in (("后台区域", (820, 538, 1100, 651)),
+                           ("前台区域", self.board_layout.front_label)):
+            label = self.find(text, area=area, contains=True)
+            if label and label.confidence >= 0.70:
+                return label.point
+        return None
 
 
 class TouchCurrencyWars(CurrencyWars):

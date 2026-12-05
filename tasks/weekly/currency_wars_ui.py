@@ -384,6 +384,8 @@ class ShopLayout:
 
 
 class Frame:
+    active_exit_settle_area = END_ACTIVE_MATCH_CONFIRM_BUTTON
+    temporary_leave_area = (977, 696, 1364, 790)
     shop_layout = ShopLayout()
     board_layout = BoardLayout()
     a820 = False
@@ -761,6 +763,9 @@ class Frame:
     @cached_property
     def end_match_dialog(self) -> bool:
         return self.end_match_confirm_area is not None
+
+    def detail_dismiss_point(self) -> Point | None:
+        return (12, 12)
 
     def end_match_confirm(self) -> Label | None:
         if (area := self.end_match_confirm_area) is not None:

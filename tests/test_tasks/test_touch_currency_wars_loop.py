@@ -69,3 +69,75 @@ def test_investment_followed_by_open_mobile_shop(monkeypatch):
         return locate(f)
     monkeypatch.setattr(war, "_click_to", close)
     assert war._play_step(frame) == (1790, 984)
+
+
+def test_cancel_active_exit_requires_the_visible_close_icon(monkeypatch):
+    labels = tuple(Label(text, point) for text, point in (
+        ("提示", (735, 291)), ("是否中断挑战并保存当前进度？", (1028, 382)),
+        ("放弃并结算", (723, 795)), ("暂时离开", (1245, 795)),
+    ))
+    image = Image.new("RGB", (1280, 720), (217, 216, 226))
+    war = touch.TouchCurrencyWars()
+    blank = war.frame_type(image, labels)
+    assert blank.page == Page.END_MATCH_CONFIRM
+    assert blank.exit_dialog_close_point() is None
+
+    image = image.copy()
+    with Image.open("assets/images/share/plot/close_phone.png") as icon:
+        image.paste(icon.convert("RGB").resize((32, 32)), (1042, 180))
+    dialog = war.frame_type(image, labels)
+    assert war._native_exit_prompt(dialog)
+    assert war.frame_type(image, labels[:-1]).exit_dialog_close_point() is None
+    board = war.frame_type(image, ())
+    board.__dict__.update(page=Page.BOARD, stage="1-2")
+    captured = iter([dialog, board])
+    monkeypatch.setattr(war, "_observe", lambda: next(captured))
+    taps = []
+    def tap(frame, point, *, mark_sent, **kwargs):
+        mark_sent()
+        taps.append(point)
+        return True
+    monkeypatch.setattr(war, "_tap", tap)
+    assert war._play_step(dialog) is board
+    assert len(taps) == 1
+    x, y = taps[0]
+    assert abs(x - 1587) <= 2 and abs(y - 294) <= 2
+
+
+def test_mobile_detail_dismisses_via_visible_board_label():
+    image = Image.new("RGB", (1280, 720))
+    frame = touch.TouchFrame(image, (Label("吕后台区域", (961, 580)),))
+    frame.__dict__["page"] = Page.DETAIL
+    assert frame.detail_dismiss_point() == (961, 580)
+    frame.__dict__["page"] = Page.BOARD
+    assert frame.detail_dismiss_point() is None
+    missing = touch.TouchFrame(image, ())
+    missing.__dict__["page"] = Page.DETAIL
+    assert missing.detail_dismiss_point() is None
+
+
+def test_touch_deployment_allows_slow_ocr_before_dispatch(monkeypatch):
+    from tasks.weekly import currency_wars as shared
+
+    war = touch.TouchCurrencyWars()
+    board = touch.TouchFrame(Image.new("RGB", (1280, 720)), ())
+    board.__dict__.update(page=Page.BOARD, stage="1-2")
+    elapsed = 0.0
+    sends = []
+
+    def observe():
+        nonlocal elapsed
+        elapsed += 7
+        return board
+
+    def send(frame, source, destination, *, mark_sent):
+        mark_sent()
+        sends.append((source, destination))
+        return True
+
+    monkeypatch.setattr(shared, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=lambda _: None))
+    monkeypatch.setattr(war, "_observe", observe)
+    targets = ((310, 899), (730, 397))
+    assert war._action(board, lambda _: targets, send, lambda _: bool(sends),
+                       "部署未确认", seconds=4, attempts=1, track_control=False) is board
+    assert sends == [targets]

@@ -152,6 +152,7 @@ def stage = tasks.register('stageProjectAssets', Zip) {
         include 'assets/config/ocr_replacements.json', 'assets/config/task_mappings.json'
         include 'assets/config/instance_drops.json', 'assets/config/redemption_codes.json'
         include 'assets/config/instance_names.json', 'assets/config/character_names.json'
+        include 'assets/images/share/plot/close_phone.png'
         include 'assets/images/screen/currency_wars/**', 'assets/images/share/base/not_auto.png', 'assets/images/forgottenhall/pause.png'
         include 'assets/touch_720/**', 'assets/images/share/character/*.png'
         include 'assets/images/share/menu/mail.png', 'assets/images/purefiction/battle_speed.png'

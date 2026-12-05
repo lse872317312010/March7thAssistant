@@ -605,6 +605,10 @@ class CurrencyWars:
     def _action(self, frame, locate, send, after, message, *, seconds, attempts, retry_after=2.2,
                 track_control=True, same_view=None, until=None):
         """用新画面确认控件稳定，按实际回执推进；只有原操作仍可确认时才重发。"""
+        # 手机棋盘的一次整帧与局部 OCR 核对可用掉 4–7 秒，要给新帧复核和首次输入留出时间。
+        if self.ui_profile == "touch_720" and frame.page in (
+                Page.BOARD, Page.BENCH_FULL, Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):
+            seconds = max(seconds, 14)
         context = frame.action_context
         started = time.monotonic()
         # 整次操作为稳定控件、各次输入后的复核和迟到回执预留一个有上限的预算。
@@ -718,7 +722,7 @@ class CurrencyWars:
 
         def ready(f):
             nonlocal previous
-            if f.page in (PLAY_PAGES - BOARD_PAGES - {Page.SHOP}) | {Page.CONFIRM_FIGHT}:
+            if self._native_exit_prompt(f) or f.page in (PLAY_PAGES - BOARD_PAGES - {Page.SHOP}) | {Page.CONFIRM_FIGHT}:
                 return True
             if f.page in BOARD_PAGES | {Page.SHOP} and f.stage != stage and f.stage:
                 return True
@@ -1141,7 +1145,7 @@ class CurrencyWars:
 
     @staticmethod
     def _native_exit_prompt(frame):
-        return frame.page == Page.END_MATCH_CONFIRM and frame.end_match_confirm_area == ui.END_ACTIVE_MATCH_CONFIRM_BUTTON
+        return frame.page == Page.END_MATCH_CONFIRM and frame.end_match_confirm_area == frame.active_exit_settle_area
 
     def _restart_match(self, frame, *, can_exit, recovered=None, start_new=True, owns_exit_prompt=False,
                        require_same_origin=False):
@@ -1195,6 +1199,11 @@ class CurrencyWars:
         if not self._native_exit_prompt(frame):
             return self._go_back(frame, Page.MODES)
         try:
+            if self.ui_profile == "touch_720":
+                return self._click_to(
+                    frame, lambda f: f.exit_dialog_close_point() if self._native_exit_prompt(f) else None,
+                    lambda f: f.page in ACTIVE_PAGES, "未确认关闭退局提示并返回原局", seconds=12, attempts=2,
+                )
             return self._action(
                 frame, lambda f: () if self._native_exit_prompt(f) else None, self._send_recovery_escape,
                 lambda f: f.page in ACTIVE_PAGES, "未确认取消局内退局并返回原局", seconds=10, attempts=2,
@@ -1256,7 +1265,7 @@ class CurrencyWars:
 
         def temporary_leave(f):
             if self._native_exit_prompt(f):
-                button = f.find("暂时离开", area=(977, 696, 1364, 790))
+                button = f.find("暂时离开", area=f.temporary_leave_area)
                 return ui.point(f.enabled_button(button))
             return None
 
@@ -1683,8 +1692,9 @@ class CurrencyWars:
         )
 
     def _close_detail(self, frame):
-        return self._click_to(frame, lambda f: (12, 12),
-                              lambda f: f.page in (Page.BOARD, Page.BENCH_FULL) or f.page in PREP_OVERLAYS,
+        return self._click_to(frame, lambda f: f.detail_dismiss_point(),
+                              lambda f: f.page in (Page.BOARD, Page.BENCH_FULL) or f.page in PREP_OVERLAYS
+                              or self._native_exit_prompt(f),
                               "未退出角色详情", seconds=7)
 
     def _landed_card(self, frame, slot):
@@ -3383,31 +3393,34 @@ class CurrencyWars:
         return self._close_detail(frame) if frame.page in (Page.DETAIL, Page.PARTNER_DETAIL) else frame
 
     def _recover_equipment_menu(self, stage):
+        def returned(f):
+            return (f.page in PREP_OVERLAYS or self._native_exit_prompt(f)
+                    or f.page == Page.BOARD and f.stage == stage)
+
         def known(f):
-            return f.page in PREP_OVERLAYS or (
-                f.page in (Page.BOARD, Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT, Page.INVENTORY_CRAFT)
-                and f.stage == stage
-            )
+            return returned(f) or (f.page in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT, Page.INVENTORY_CRAFT)
+                                   and f.stage == stage)
 
         frame = self._expect(known, 7, "装备操作后无法核对备战界面")
         for _ in range(2):
-            if frame.page in PREP_OVERLAYS or frame.page == Page.BOARD:
+            if returned(frame):
                 return frame
             try:
                 recovered = (self._close_inventory_craft(frame) if frame.page == Page.INVENTORY_CRAFT
                              else self._return_from_equipment(frame))
-                if recovered.page in PREP_OVERLAYS or recovered.page == Page.BOARD and recovered.stage == stage:
+                if returned(recovered):
                     return recovered
             except CurrencyWarsRecoverable:
                 pass
             frame = self._expect(known, 5, "装备层关闭后无法识别当前页面")
-        if frame.page in PREP_OVERLAYS or frame.page == Page.BOARD:
+        if returned(frame):
             return frame
         raise CurrencyWarsError("装备推荐层仍未关闭，已保留当前页面")
 
     def _close_equipment(self, frame):
-        return self._click_to(frame, lambda f: (12, 12),
-                              lambda f: f.page in (Page.DETAIL, Page.BOARD) or f.page in PREP_OVERLAYS,
+        return self._click_to(frame, lambda f: f.detail_dismiss_point(),
+                              lambda f: f.page in (Page.DETAIL, Page.BOARD) or f.page in PREP_OVERLAYS
+                              or self._native_exit_prompt(f),
                               "未退出装备推荐", seconds=8)
 
     def _open_equipment(self, frame, slot, *, keep_full_detail=False):
