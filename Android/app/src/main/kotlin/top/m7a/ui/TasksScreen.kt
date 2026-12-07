@@ -76,7 +76,9 @@ import top.m7a.TaskState
 import top.m7a.idle
 import top.m7a.parseRedemptionCodes
 import top.m7a.plannedSteps
+import top.m7a.usedCodesForCurrentServer
 import top.m7a.withFetchedCodes
+import top.m7a.withoutCurrentServerUsedCodes
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
@@ -237,7 +239,7 @@ private fun RedeemCodes(state: TaskState, enabled: Boolean, actions: AppActions,
     var fetching by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<FetchResult?>(null) }
     val codes = config.redemptionCodes
-    val used = config.usedCodes
+    val used = config.usedCodesForCurrentServer()
     val ready = state.permission == PermissionState.READY
 
     fun fetch() {
@@ -245,12 +247,17 @@ private fun RedeemCodes(state: TaskState, enabled: Boolean, actions: AppActions,
         result = null
         scope.launch {
             result = try {
-                val latest = RedemptionCodeList.latest(context)
+                val server = current.gameClient.server
+                val latest = RedemptionCodeList.latest(context, server)
                 val before = current
-                val merged = before.withFetchedCodes(latest.codes)
-                val added = merged.redemptionCodes.count { it !in before.redemptionCodes }
-                if (merged != before) actions.updateConfig(merged)
-                FetchResult(added, bundled = latest.bundled)
+                if (before.gameClient.server != server) {
+                    null
+                } else {
+                    val merged = before.withFetchedCodes(latest.codes)
+                    val added = merged.redemptionCodes.count { it !in before.redemptionCodes }
+                    if (merged != before) actions.updateConfig(merged)
+                    FetchResult(added, bundled = latest.bundled)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -322,7 +329,7 @@ private fun RedeemCodes(state: TaskState, enabled: Boolean, actions: AppActions,
         CodesDialog.CLEAR -> ConfirmDialog(
             tr(R.string.redeem_clear_title), tr(R.string.redeem_clear_body),
             onConfirm = {
-                actions.updateConfig(current.copy(usedCodes = emptyList()))
+                actions.updateConfig(current.withoutCurrentServerUsedCodes())
                 close()
             },
             onDismiss = { dialog = CodesDialog.USED },

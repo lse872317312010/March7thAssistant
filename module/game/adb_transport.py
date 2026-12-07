@@ -53,7 +53,7 @@ class AdbError(RuntimeError):
 def get_adb_game_client(config) -> AdbGameClient:
     client = find_game_client(getattr(config, "adb_game_client", None) or DEFAULT_GAME_CLIENT)
     if client is None or not client.available:
-        raise AdbError("game_client", tr("adb_game_client 必须为 cn（国服原生 App）、bilibili（B 服原生 App）或 cloud（国服云·星穹铁道 App）"))
+        raise AdbError("game_client", tr("adb_game_client 必须为 cn（国服原生 App）、bilibili（B 服原生 App）、global（国际服原生 App）或 cloud（国服云·星穹铁道 App）"))
     return client
 
 
@@ -279,7 +279,7 @@ def _probe_environment(adb: Adb, config) -> AdbEnvironment:
     if device.state != "device":
         raise AdbError("device_not_ready", tr(
             "ADB 设备 {serial} 的状态为 {state}，请检查连接并在设备上授权 USB 调试"
-        ).format(serial=device.serial, state=device.state))
+        ).format(serial="***", state=device.state))
 
     adb.serial = device.serial
     props = ("ro.build.version.sdk", "ro.build.version.release", "ro.product.cpu.abilist",

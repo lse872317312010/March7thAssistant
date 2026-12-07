@@ -352,7 +352,7 @@ def test_stop_arriving_during_game_exit_diagnostics_remains_a_user_stop(adb, s1,
     assert not any(request["cmd"] == "tap" for request in s1.requests)
 
 
-@pytest.mark.parametrize("client_name", ["cn", "cloud", "bilibili"])
+@pytest.mark.parametrize("client_name", ["cn", "cloud", "bilibili", "global"])
 def test_selected_android_app_owns_probe_launch_status_and_stop(adb, s1, monkeypatch, client_name):
     controller, fake = adb
     controller.cfg.adb_game_client = client_name
@@ -385,6 +385,8 @@ def test_selected_android_app_owns_probe_launch_status_and_stop(adb, s1, monkeyp
     ("cn", {"com.miHoYo.hkrpg.bilibili"}, False, ("bilibili",)),
     ("bilibili", {"com.miHoYo.hkrpg"}, False, ("cn",)),
     ("bilibili", {"com.miHoYo.hkrpg.bilibili"}, True, ()),
+    ("global", {"com.miHoYo.hkrpg"}, False, ("cn",)),
+    ("global", {"com.HoYoverse.hkrpgoversea"}, True, ()),
 ])
 def test_official_and_bilibili_installations_are_distinct(adb, client_name, installed, expected, others):
     controller, fake = adb
@@ -402,7 +404,7 @@ def test_official_and_bilibili_installations_are_distinct(adb, client_name, inst
         assert all(request["cmd"] != "launch" for request in fake.service.requests)
 
 
-@pytest.mark.parametrize("name", ["bili", "global", "unknown", 7, ["cn"]])
+@pytest.mark.parametrize("name", ["bili", "unknown", 7, ["cn"]])
 def test_unsupported_android_clients_are_rejected_before_service_launch(adb, s1, name):
     controller, _ = adb
     controller.cfg.adb_game_client = name
@@ -431,6 +433,7 @@ def test_cloud_app_checks_the_selected_package_and_service_capability(adb, s1):
     ("cloud", "com.mihoyo.cloudgame.main.MiHoYoCloudMainActivity"),
     ("cloud", "com.mihoyo.gamecloud.playcenter.main.MainActivity"),
     ("bilibili", "com.mihoyo.combosdk.ComboSDKActivity"),
+    ("global", "com.mihoyo.combosdk.ComboSDKActivity"),
 ])
 def test_android_emulator_focus_accepts_selected_app_and_rejects_other_windows(adb, s1, client_name, activity):
     controller, fake = adb
@@ -929,7 +932,17 @@ def emulator_screencap(adb, monkeypatch):
     return controller, adb_output
 
 
-def test_adb_check_uses_display_zero_physical_id_after_move_back(emulator_screencap, s1, monkeypatch, isolated_layout):
+def test_auto_selected_device_serial_is_not_printed_in_error(adb):
+    controller, fake = adb
+    controller.cfg.adb_serial = None
+    fake.devices_found = [transport.AdbDevice("PrivateUsb123", "unauthorized", "Test")]
+    with pytest.raises(transport.AdbError) as error:
+        transport._probe_environment(fake, controller.cfg)
+    assert error.value.code == "device_not_ready"
+    assert "PrivateUsb123" not in str(error.value) and "unauthorized" in str(error.value)
+
+
+def test_adb_check_uses_display_zero_physical_id_after_move_back(emulator_screencap, s1, monkeypatch, isolated_layout, capsys):
     controller, adb_output = emulator_screencap
     primary_id = "4619827259835644673"
     explicit_capture = (*_SCREEN_CAP, "-d", primary_id)
@@ -984,6 +997,7 @@ def test_adb_check_uses_display_zero_physical_id_after_move_back(emulator_screen
         monkeypatch.setattr(module, "auto", auto)
         monkeypatch.setattr(module, "screen", screen)
     assert adb_check.run(controller) is True
+    assert controller.cfg.adb_serial not in capsys.readouterr().out
     assert [call.args[0] for call in adb_output.call_args_list] == [_SCREEN_CAP, _DISPLAY_LIST] + [explicit_capture] * 3
     touch_targets = [request["display_id"] for request in s1.requests if request["cmd"] == "tap"]
     assert touch_targets == [0]

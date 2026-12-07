@@ -116,6 +116,8 @@ def install(monkeypatch, backend, outcomes, **options):
     ))
     monkeypatch.setattr("tasks.reward.start_specific", mail)
     monkeypatch.setattr("tasks.touch.rewards.claim_mail", mail)
+    if backend == "local" and redemption.sys.platform == "win32":
+        monkeypatch.setattr("utils.registry.star_rail_setting.get_server_by_registry", lambda: "cn")
     return config, ui, game, mail
 
 
@@ -212,6 +214,29 @@ def test_adb_automatic_fetch_uses_cn_server_and_leaves_unknown_codes_for_next_ti
     assert redemption.Redemption.get() is False
     fetch.assert_called_once_with("cn")
     assert cfg.already_used_codes == ["CODE1"]
+
+
+def test_adb_global_client_fetches_global_server_codes(monkeypatch):
+    cfg, _, _, _ = install(monkeypatch, "adb", ["兑换成功", "兑换成功"])
+    cfg.adb_game_client = "global"
+    cfg.already_used_codes = ["SHARED"]
+    fetch = Mock(return_value=["SHARED", "GLOBAL1"])
+    monkeypatch.setattr(redemption, "valid_codes_for_server", fetch)
+    assert redemption.Redemption.get() is True
+    fetch.assert_called_once_with("global")
+    assert cfg.already_used_codes == ["SHARED", "global:SHARED", "global:GLOBAL1"]
+
+
+def test_adb_global_start_stores_prefixed_keys_and_notifies_raw_codes(monkeypatch):
+    cfg, _, _, _ = install(monkeypatch, "adb", ["兑换成功", "兑换码已过期"])
+    cfg.adb_game_client = "global"
+    notify = Mock()
+    monkeypatch.setattr(redemption.notif, "notify", notify)
+    assert redemption.Redemption.start(["STARRAILGIFT", "EXPIRED"], send_notification=True) is True
+    assert cfg.already_used_codes == ["global:STARRAILGIFT", "global:EXPIRED"]
+    notify.assert_called_once()
+    assert "STARRAILGIFT" in notify.call_args.kwargs["content"]
+    assert "global:" not in notify.call_args.kwargs["content"]
 
 
 def test_adb_catalog_opens_manual_and_automatic_redemption():

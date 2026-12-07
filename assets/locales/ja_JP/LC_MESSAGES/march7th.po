@@ -5326,8 +5326,8 @@ msgid "请在“设置”→“程序”中配置"
 msgstr "「設定」→「プログラム」で設定してください"
 
 #: app/tools/check_update.py:238
-msgid "请在“设置 → 关于 → 更新源”中选择 Mirror酱 并填写有效 CDK"
-msgstr "「設定 → バージョン情報 → 更新ソース」で Mirror を選択し、有効な CDK を入力してください"
+msgid "请在“设置 → 更新 → 更新源”中选择 Mirror酱 并填写有效 CDK"
+msgstr "「設定 → アップデート → 更新ソース」で Mirror を選択し、有効な CDK を入力してください"
 
 #: app/tools_interface.py:208
 msgid "请在“设置”→“程序”中配置正确的游戏路径"
@@ -8026,8 +8026,11 @@ msgid "导出排查包"
 msgstr "診断用ファイルをエクスポート"
 
 #: app/data_settings.py:70
-msgid "隐藏 Token、密码、Cookie 和推送密钥后，导出设置和最近一次运行的日志，可以直接发到群里或 Issue"
-msgstr "トークン、パスワード、Cookie、通知用キーを伏せて、設定と直近の実行ログを書き出します。グループや Issue で共有できます。"
+msgid "导出脱敏设置、最近运行和最近失败的日志、失败记录与截图，以及崩溃、配置和桌面分身日志。分享前请检查截图。"
+msgstr "個人情報を伏せて、設定、直近の実行と失敗のログ、失敗時の記録と画像、クラッシュ・設定・デスクトップ分身のログを書き出します。共有前に画像を確認してください。"
+
+msgid "正在导出…"
+msgstr "書き出し中…"
 
 #: app/data_settings.py:37
 msgid "截图"
@@ -13517,9 +13520,10 @@ msgstr ""
 
 #: module/game/adb_transport.py:56
 msgid ""
-"adb_game_client 必须为 cn（国服原生 App）、bilibili（B 服原生 App）或 cloud（国服云·星穹铁道 App）"
+"adb_game_client 必须为 cn（国服原生 App）、bilibili（B 服原生 App）、global（国际服原生 App）或 "
+"cloud（国服云·星穹铁道 App）"
 msgstr ""
-"adb_game_client には cn（中国本土版ネイティブアプリ）、bilibili（Bilibili 版ネイティブアプリ）、または "
+"adb_game_client には cn（中国本土版ネイティブアプリ）、bilibili（Bilibili 版ネイティブアプリ）、global（グローバル版ネイティブアプリ）、または "
 "cloud（中国本土版クラウドスターレイル）を指定してください"
 
 #: app/card/adb_setting_cards.py:461
@@ -13710,3 +13714,23 @@ msgstr "タイトル画面を連続で何度もタップしても反応があり
 #: app/content/special_model.py:30
 msgid "要先在游戏里解锁「谁人的陵寝」"
 msgstr "先にゲーム内で「ある人の墓」を解放してください"
+
+#: app/tools/desktop_twin.py:855
+msgid "切换分身窗口（Alt+Tab）或显示桌面（Win+D）"
+msgstr "分身内でウィンドウを切り替え（Alt+Tab）またはデスクトップを表示（Win+D）"
+
+#: app/tools/desktop_twin.py:856
+msgid "切换窗口"
+msgstr "ウィンドウ切替"
+
+#: app/tools/desktop_twin.py:857
+msgid "显示桌面"
+msgstr "デスクトップを表示"
+
+#: app/tools/desktop_twin.py:1199
+msgid "无法向分身发送窗口切换快捷键"
+msgstr "分身へウィンドウ切替ショートカットを送信できませんでした"
+
+#: app/tools/desktop_twin.py:1206
+msgid "无法向分身发送显示桌面快捷键"
+msgstr "分身へデスクトップ表示ショートカットを送信できませんでした"

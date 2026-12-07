@@ -275,6 +275,77 @@ def test_connection_error_opens_matching_docs(qtbot, monkeypatch, rdp_code, sect
     dialog.close()
 
 
+def test_failed_login_exports_windows_reason_before_dispose(qtbot, isolated_layout, tmp_path):
+    """复现 #1539 的导出顺序。只创建真实控件读取系统错误文字，不建立连接。"""
+    import zipfile
+    from app.tools import desktop_twin as ui
+    from utils import data_backup
+
+    dialog = ui.DesktopTwinDialog(None, Mock())
+    qtbot.addWidget(dialog)
+    dialog._timer.stop()
+    dialog._auth_policy = Mock(restore_available=False)
+    dialog._auth_policy.guest_only.return_value = True
+    dialog._rdp.prepare()
+    try:
+        expected = dialog._rdp._client.GetErrorDescription(4871, 0)
+        assert expected
+        dialog._connect_until = float("inf")
+        dialog._rdp._events.OnDisconnected(4871)
+        dialog._poll()
+        assert dialog._rdp._client is None and dialog._connect_until is None
+        assert "RDP 4871" in dialog._error
+        assert not dialog._force_guest_available
+        dialog._auth_policy.use_classic.assert_not_called()
+        output = tmp_path / "report.zip"
+        data_backup.diagnostics(output)
+        with zipfile.ZipFile(output) as archive:
+            report = archive.read("desktop-twin.log").decode()
+        assert "首次连接分身" in report and "RDP 4871" in report
+        assert "ExtendedDisconnectReason=0" in report and "logged_on=False" in report
+        assert "ForceGuest=1" in report and " ".join(expected.split()) in report
+    finally:
+        dialog._rdp.dispose()
+
+
+def test_live_disconnect_keeps_code_if_description_unavailable(qtbot, isolated_layout):
+    from app.tools import desktop_twin as ui
+    from utils import paths
+
+    dialog = ui.DesktopTwinDialog(None, Mock())
+    qtbot.addWidget(dialog)
+    dialog._timer.stop()
+    dialog._connected = True
+    client = Mock(Connected=0, ExtendedDisconnectReason=7)
+    client.GetErrorDescription.side_effect = RuntimeError("private argument")
+    dialog._rdp._client = client
+    dialog._rdp._events.OnLoginComplete()
+    dialog._rdp._events.OnDisconnected(2308)
+    dialog._poll()
+    dialog._poll()
+    assert not dialog._connected and dialog._rdp._client is None
+    client.GetErrorDescription.assert_called_once_with(2308, 7)
+    report = (isolated_layout.path(paths.LOGS) / "desktop-twin.log").read_text(encoding="utf-8")
+    assert report.count("运行中分身连接断开") == 1
+    assert "RDP 2308" in report and "logged_on=True" in report and "ExtendedDisconnectReason=7" in report
+    assert "private argument" not in report
+
+
+def test_rdp_fatal_error_does_not_use_disconnect_descriptions(qtbot):
+    from app.tools.rdp_control import RdpControl
+
+    control = RdpControl()
+    qtbot.addWidget(control)
+    control._client = Mock(Connected=0)
+    control._events.OnFatalError(5)
+    assert "OnFatalError=5" in control.error_details()
+    control._client.GetErrorDescription.assert_not_called()
+    control._events.OnDisconnected(1)
+    details = control.error_details()
+    assert "OnFatalError=5" in details and "OnDisconnected=1" in details
+    control._client.GetErrorDescription.assert_called_once_with(1, 0)
+
+
 def test_busy_states_explain_disabled_buttons(qtbot):
     from PySide6.QtWidgets import QWidget
     from app.tools import desktop_twin as ui
@@ -1161,3 +1232,212 @@ def test_twin_notice_icon_uses_theme_color(qtbot):
             assert close is accent
     finally:
         setThemeColor(previous, save=False)
+
+
+def test_rdp_control_prepares_windows_key_and_finds_input_window(qtbot, monkeypatch):
+    import pywintypes
+    from app.tools import rdp_control as rdp_mod
+
+    control = rdp_mod.RdpControl()
+    qtbot.addWidget(control)
+    control.prepare()
+    try:
+        assert int(control._client.AdvancedSettings8.EnableWindowsKey) == 1
+    finally:
+        control.dispose()
+
+    # _find_input_hwnd 优先匹配 IHWindowClass，其次按标题匹配，找不到时退回宿主窗口。
+    monkeypatch.setattr(rdp_mod.win32gui, "IsWindow", lambda hwnd: hwnd == 100)
+    children = [(101, "UIMainClass", ""), (102, "Static", "Input Capture Window"), (103, "IHWindowClass", "")]
+
+    def fake_enum(host, cb, param):
+        for hwnd, _, _ in children:
+            if not cb(hwnd, param):
+                break
+
+    monkeypatch.setattr(rdp_mod.win32gui, "EnumChildWindows", fake_enum)
+    monkeypatch.setattr(rdp_mod.win32gui, "GetClassName", lambda h: dict((c[0], c[1]) for c in children)[h])
+    monkeypatch.setattr(rdp_mod.win32gui, "GetWindowText", lambda h: dict((c[0], c[2]) for c in children)[h])
+    assert rdp_mod._find_input_hwnd(100) == 103
+
+    children.pop()
+    assert rdp_mod._find_input_hwnd(100) == 102
+    children.pop()
+    assert rdp_mod._find_input_hwnd(100) == 100
+
+    # focus_input 遇到 SetFocus 异常或焦点未落到目标窗口时返回 False。
+    control._hwnd = 100
+    monkeypatch.setattr(rdp_mod.win32gui, "SetFocus", Mock())
+    monkeypatch.setattr(rdp_mod.win32gui, "GetFocus", lambda: 100)
+    assert control.focus_input() is True
+    monkeypatch.setattr(rdp_mod.win32gui, "GetFocus", lambda: 999)
+    assert control.focus_input() is False
+    monkeypatch.setattr(rdp_mod.win32gui, "SetFocus", Mock(side_effect=pywintypes.error(5, "SetFocus", "denied")))
+    assert control.focus_input() is False
+
+
+def test_rdp_control_send_keys_com_marshaling_and_chords(qtbot, monkeypatch):
+    import ctypes
+    from app.tools import rdp_control as rdp_mod
+
+    released = []
+    sent = []
+    send_hr = [0]
+
+    qi_type = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p))
+    rel_type = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+    send_type = ctypes.WINFUNCTYPE(
+        ctypes.c_long, ctypes.c_void_p, ctypes.c_long,
+        ctypes.POINTER(ctypes.c_short), ctypes.POINTER(ctypes.c_long),
+    )
+
+    ns_vtable = (ctypes.c_void_p * 15)()
+    ctrl_vtable = (ctypes.c_void_p * 3)()
+
+    class FakeComObj(ctypes.Structure):
+        _fields_ = [("lpVtbl", ctypes.POINTER(ctypes.c_void_p))]
+
+    ns_obj = FakeComObj(ns_vtable)
+    ctrl_obj = FakeComObj(ctrl_vtable)
+
+    @qi_type
+    def fake_qi(this, iid_ptr, out_ptr):
+        assert ctypes.string_at(iid_ptr, 16) == rdp_mod._NON_SCRIPTABLE
+        out_ptr[0] = ctypes.addressof(ns_obj)
+        return 0
+
+    @rel_type
+    def fake_ns_release(this):
+        released.append("ns")
+        return 0
+
+    @send_type
+    def fake_send_keys(this, count, key_up, key_data):
+        sent.append(([key_up[i] for i in range(count)], [key_data[i] for i in range(count)]))
+        return send_hr[0]
+
+    ctrl_vtable[0] = ctypes.cast(fake_qi, ctypes.c_void_p).value
+    ns_vtable[2] = ctypes.cast(fake_ns_release, ctypes.c_void_p).value
+    ns_vtable[14] = ctypes.cast(fake_send_keys, ctypes.c_void_p).value
+
+    # 成功发送扩展键与普通键，并释放 IMsRdpClientNonScriptable。
+    rdp_mod._send_keys_to_control(
+        ctypes.c_void_p(ctypes.addressof(ctrl_obj)),
+        [(0x5B, True, False), (0x20, False, False), (0x20, False, True), (0x5B, True, True)],
+    )
+    assert sent == [([0, 0, -1, -1], [0x015B, 0x20, 0x20, 0x015B])]
+    assert released == ["ns"]
+
+    # SendKeys 返回失败 HRESULT 时也会释放接口并抛异常。
+    send_hr[0] = -2147467259  # E_FAIL
+    with pytest.raises(OSError):
+        rdp_mod._send_keys_to_control(ctypes.c_void_p(ctypes.addressof(ctrl_obj)), [(0x0F, False, False)])
+    assert released == ["ns", "ns"]
+
+    with pytest.raises(ValueError):
+        rdp_mod._send_keys_to_control(ctypes.c_void_p(ctypes.addressof(ctrl_obj)), [])
+    with pytest.raises(ValueError):
+        rdp_mod._send_keys_to_control(
+            ctypes.c_void_p(ctypes.addressof(ctrl_obj)), [(0x0F, False, False)] * 21
+        )
+
+    # 未连接或无法获取焦点时拒绝发送。
+    control = rdp_mod.RdpControl()
+    qtbot.addWidget(control)
+    with pytest.raises(RuntimeError, match="尚未连接"):
+        control.send_keys([(0x0F, False, False)])
+
+    control._hwnd = 100
+    control._client = Mock(Connected=1)
+    monkeypatch.setattr(control, "focus_input", lambda: False)
+    with pytest.raises(RuntimeError, match="键盘焦点"):
+        control.send_keys([(0x0F, False, False)])
+
+    # 高层快捷键方法按正确顺序构造 Ctrl+Alt+Tab 与 Win+D。
+    recorded = []
+    monkeypatch.setattr(control, "send_keys", lambda strokes: recorded.append(strokes))
+    monkeypatch.setattr(rdp_mod, "_vk_to_scan_code", lambda vk, fallback: 0x20)
+    control.send_window_switch()
+    control.send_show_desktop()
+    assert recorded == [
+        [(0x1D, False, False), (0x38, False, False), (0x0F, False, False),
+         (0x0F, False, True), (0x38, False, True), (0x1D, False, True)],
+        [(0x5B, True, False), (0x20, False, False), (0x20, False, True), (0x5B, True, True)],
+    ]
+
+
+def test_assistant_split_button_runs_primary_and_dropdown_shortcuts(qtbot, monkeypatch):
+    from PySide6.QtCore import QPoint, QRect, QSize
+    from PySide6.QtWidgets import QWidget
+    from qfluentwidgets import MenuAnimationType, SplitPushButton
+    from app.tools import desktop_twin as ui
+    from utils.windows_session import SessionIdentity
+
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    dialog = ui.DesktopTwinDialog(parent, Mock())
+    dialog._timer.stop()
+    dialog.show()
+
+    assert isinstance(dialog._assistant_button, SplitPushButton)
+    actions = dialog._assistant_menu.actions()
+    assert [action.text() for action in actions] == [ui.tr("切换窗口"), ui.tr("显示桌面")]
+    assert dialog._assistant_button.flyout is dialog._assistant_menu
+
+    # 未连接时触发下拉菜单项不调用 RDP。
+    dialog._rdp.send_window_switch = Mock()
+    dialog._rdp.send_show_desktop = Mock()
+    dialog._switch_window_action.trigger()
+    dialog._show_desktop_action.trigger()
+    dialog._rdp.send_window_switch.assert_not_called()
+    dialog._rdp.send_show_desktop.assert_not_called()
+
+    # 连接后主按钮仍打开小助手，下拉项分别发送 Ctrl+Alt+Tab 与 Win+D。
+    dialog._session = SessionIdentity(2, 200)
+    dialog._connected = True
+    dialog._set_screen_visible(True)
+    dialog.retranslateUi()
+    dialog._open_assistant = Mock()
+    dialog._assistant_button.button.click()
+    dialog._open_assistant.assert_called_once_with()
+
+    dialog._switch_window_action.trigger()
+    dialog._rdp.send_window_switch.assert_called_once_with()
+    dialog._show_desktop_action.trigger()
+    dialog._rdp.send_show_desktop.assert_called_once_with()
+
+    # 快捷键发送失败时仅报告错误，不断开分身；下次发送成功后清除错误提示。
+    dialog._rdp.send_window_switch.side_effect = RuntimeError("E_FAIL")
+    dialog._switch_window_action.trigger()
+    assert dialog._connected
+    assert dialog._indicator.level() == "error"
+    assert dialog._status.fullText() == ui.tr("无法向分身发送窗口切换快捷键")
+
+    dialog._rdp.send_window_switch.side_effect = None
+    dialog._show_desktop_action.trigger()
+    assert dialog._error == ""
+    assert dialog._indicator.level() == "ok"
+
+    # 侧栏模式下，即使其他按钮更宽，拆分按钮也与它们保持等宽对齐。
+    dialog._logoff_button.setText("注销当前分身窗口")
+    dialog.resize(1920, 1009)
+    qtbot.waitUntil(lambda: dialog.size() == QSize(1920, 1009) and dialog._side_bar)
+    assert dialog._logoff_button.sizeHint().width() > dialog._assistant_button.sizeHint().width()
+    assert dialog._assistant_button.width() == dialog._logoff_button.width()
+
+    # 靠近屏幕底边时向上展开菜单，留有下方空间时向下展开。
+    exec_calls = []
+    monkeypatch.setattr(dialog._assistant_menu, "exec", lambda pos, aniType=None: exec_calls.append((pos, aniType)))
+    fake_screen = Mock(availableGeometry=lambda: QRect(0, 0, 1920, 1040))
+    monkeypatch.setattr(dialog._assistant_button, "screen", lambda: fake_screen)
+
+    monkeypatch.setattr(dialog._assistant_button, "mapToGlobal", lambda pt: QPoint(500 + pt.x(), 1000 + pt.y()))
+    dialog._assistant_button.showFlyout()
+    assert exec_calls[-1][1] == MenuAnimationType.PULL_UP
+
+    monkeypatch.setattr(dialog._assistant_button, "mapToGlobal", lambda pt: QPoint(500 + pt.x(), 400 + pt.y()))
+    dialog._assistant_button.showFlyout()
+    assert exec_calls[-1][1] == MenuAnimationType.DROP_DOWN
+
+    dialog._session = None
+    dialog.close()
