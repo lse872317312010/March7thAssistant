@@ -861,9 +861,9 @@ class CurrencyWars:
             return frame
         if frame.page in ACTIVE_PAGES:
             raise CurrencyWarsError("当前存在进行中的货币战争对局，请使用「货币战争中途接管」继续")
-        return self._open_homepage(frame)
+        return self._open_homepage(frame, autotry=autotry)
 
-    def _open_homepage(self, frame):
+    def _open_homepage(self, frame, *, autotry=False):
         if self.lineup and self.lineup.a820 and self._at_world_entry(frame):
             log.info("已确认朝露公馆的货币战争交互入口，直接进入")
 
@@ -2517,7 +2517,8 @@ class CurrencyWars:
         population = board.used, board.capacity
         probe = board.exp is None
         purchases = 1 if probe else board.purchases_to_level
-        if get_ui_profile(cfg).name == "touch_720":
+        touch_purchase = get_ui_profile(cfg).name == "touch_720"
+        if touch_purchase:
             purchases = min(purchases, 1)
         if not purchases or price is None or board.gold is None or board.gold < purchases * price:
             raise CurrencyWarsActionUnready("未确认本批经验的预算")
@@ -2622,7 +2623,15 @@ class CurrencyWars:
                 status = "部分按键未生效且没有扣费，本节点按现场经验补买一次"
             else:
                 status = "已确认部分经验到账，本节点暂缓再次购买"
-            log.info(f"{status}，按 F {sent} 次，金币 {board.gold} → {updated.gold}，"
+            if (touch_purchase and self.default_strategy and defer_at_node and not probe
+                    and sent == 1 and batch_confirmed and updated.page == frame.page
+                    and updated.stage == board.stage and updated.level == board.level
+                    and updated.capacity == population and updated.gold == board.gold - price
+                    and updated.experience == (board.exp[0] + board.exp_per_purchase, board.exp[1])):
+                # 手机一次只点一笔。两帧确认足额扣费、经验到账后，让备战循环重读阵容和整级预算。
+                self.deferred_operations.discard((board.stage, "经验"))
+            control = "点按购买经验" if touch_purchase else "按 F"
+            log.info(f"{status}，{control} {sent} 次，金币 {board.gold} → {updated.gold}，"
                      f"经验 {board.exp} → {updated.experience}")
             floor = strategy.a820_late_shop_interest_floor(board)
             if (floor is not None and updated.page == Page.BOARD and updated.stage == board.stage

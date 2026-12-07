@@ -277,7 +277,7 @@ class TouchCurrencyWars(CurrencyWars):
             return frame.find(*labels, area=area)
         return None
 
-    def _open_homepage(self, frame):
+    def _open_homepage(self, frame, *, autotry=False):
         if self._world_interaction(frame):
             try:
                 return self._enter_from_world()

@@ -13031,3 +13031,49 @@ def test_unverified_result_profile_refuses_desktop_navigation(monkeypatch, world
     world.war._click_to.assert_not_called()
     world.war._wait.assert_not_called()
     world.auto.click_element_with_pos.assert_not_called()
+
+
+@pytest.mark.parametrize(("outcome", "purchases"), (
+    ("level", 11), ("ambiguous_gold", 1), ("interrupted", 1), ("insufficient_budget", 0),
+))
+def test_touch_default_exp_rechecks_each_payment_until_level(monkeypatch, world, outcome, purchases):
+    from tasks.touch.currency_wars import TouchCurrencyWars, TouchFrame
+
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    war = world.war = TouchCurrencyWars()
+    war.default_strategy = True
+    stage = "3-1"
+    image = Image.new("RGB", (1280, 720))
+    team = tuple(slot("front", i, CORE) for i in range(4)) + tuple(slot("back", i, CER) for i in range(4))
+    reserve, seat = slot("bench", 0, BAILU), slot("back", 4)
+    end = page(Page.GARDEN, stage=stage)
+    def screen(count):
+        leveled = count == 11
+        gold = 43 if outcome == "insufficient_budget" else 94
+        if outcome != "ambiguous_gold":
+            gold -= 4 * count
+        f = TouchFrame(image, labels(("购买经验", 132, 836)))
+        f.__dict__.update(page=Page.BOARD, stage=stage, level=9 if leveled else 8,
+                          experience=(2, 80) if leveled else (18 + 4 * count, 60),
+                          gold=gold, capacity=(8, 9 if leveled else 8), experience_cost=4)
+        monkeypatch.setattr(f, "deployed_copy", lambda *_: None)
+        return f
+    def read(f, **kwargs):
+        return f, board(*team, reserve, seat, stage=stage, used=8, capacity=f.capacity[1],
+                        level=f.level, gold=f.gold, exp=f.experience)
+    monkeypatch.setattr(war, "_read_default_board", read)
+    def move(f, b, source, target, **kwargs):
+        assert b.capacity == 9 and source == reserve and target == seat
+        return end
+    monkeypatch.setattr(war, "_move", move)
+    def tap(s, point):
+        assert point == (132, 836)
+        s.frame = end if outcome == "interrupted" else screen(len(s.clicks))
+    initial = screen(0)
+    state = drive(monkeypatch, world, initial, tap)
+    result = war._prepare_default_team(initial)
+    assert len(state.clicks) == purchases and not state.keys
+    if outcome in ("level", "interrupted"):
+        assert result is end
+    if outcome in ("interrupted", "ambiguous_gold"):
+        assert (stage, "经验") in war.deferred_operations
