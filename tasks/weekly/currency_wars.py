@@ -16,6 +16,7 @@ from module.automation.background_input import GameWindowLost, input_wait_limit
 from module.automation.input_base import observe_input_dispatch
 from module.config import cfg
 from module.config.platform import get_ui_profile
+from module.game.adb_transport import AdbError
 from module.logger import log
 from module.notification.notification import NotificationLevel
 from module.screen import screen
@@ -163,6 +164,12 @@ class CurrencyWarsUnavailable(CurrencyWarsTerminalError):
     """游戏画面或连接持续不可用。"""
 
     reason = "currencywars_unavailable"
+
+
+def _check_touch_session(error):
+    # ADB 已封锁本次输入会话，重试取帧或补发动作都不能确认上一个触点。
+    if isinstance(error, AdbError) and error.code == "touch_release_uncertain":
+        raise CurrencyWarsUnavailable(str(error)) from error
 
 
 class CurrencyWarsPageBlocked(CurrencyWarsUnavailable):
@@ -316,6 +323,7 @@ class CurrencyWars:
         self.moved_identities = {}
         # 因备战席已满没能收下的晶矿位置，按节点记录。满席时先收其余晶矿并腾位，不再反复扫它。
         self.blocked_orbs = {}
+        self.unconfirmed_orbs = {}
         self.equipment_checks = {}
         # 开新局后在对局内读推荐攻略（按当前阵容动态推荐），首次备战页触发
         self._inmatch_guide_pending = False
@@ -427,6 +435,7 @@ class CurrencyWars:
             except CurrencyWarsTerminalError:
                 raise
             except Exception as error:
+                _check_touch_session(error)
                 check_time()
                 if attempts == MAX_CAPTURE_ATTEMPTS:
                     raise CurrencyWarsUnavailable(f"连续无法获取或识别游戏画面：{error}") from error
@@ -693,6 +702,7 @@ class CurrencyWars:
                 except CurrencyWarsTerminalError:
                     raise
                 except Exception as error:
+                    _check_touch_session(error)
                     state = "输入回执待核对" if dispatched else "暂未发送输入"
                     log.warning(f"货币战争{state}：{error}")
                 if dispatched:
@@ -1026,12 +1036,13 @@ class CurrencyWars:
                 "入画奇航模式菜单没有可确认的续局入口，保留对局",
             )
         mode = frame.menu_mode
-        self._set_strategy_for_mode(mode)
+        selected = self._set_strategy_for_mode(mode)
 
         def continue_match():
             self.mode = mode
             self.mode_confirmed = True
-            log.info(f"继续{ui.MODE_NAMES[mode]}存档，使用当前配置的阵容策略")
+            label = strategy.STRATEGY_NAMES.get(selected, "沿用当前阵容")
+            log.info(f"继续{ui.MODE_NAMES[mode]}存档，阵容策略：{label}")
         return self._click_to(
             frame, lambda f: ui.point(resume_button(f, mode)),
             lambda f: self.mode_confirmed and self._accept_recovered_match(f),
@@ -1837,7 +1848,9 @@ class CurrencyWars:
                 return not (restore or restores_halo) or f.slot_portrait_matches(destination.point, portrait)
             if source.zone != "bench" or cv2.absdiff(f.slot_mark(source.point), portrait).mean() <= 27:
                 return False
-            # 原备战位可能马上被候补角色或占位图案填入。普通棋盘还要复核目标格的肖像。
+            # 备战位被补入时，手机人口增加、目标格占用或同星都无法说明到位的是刚拖的角色。
+            if self.ui_profile == "touch_720":
+                return f.slot_portrait_matches(destination.point, portrait)
             return (overflow_deploy or f.slot_portrait_matches(destination.point, portrait)
                     or self.default_strategy and wanted != board.used and source.unit.stars is not None
                     and self._card_stars(f, destination) == source.unit.stars)
@@ -2082,22 +2095,30 @@ class CurrencyWars:
                     return fresh
                 frame = fresh
         blocked_orbs = self.blocked_orbs.setdefault(stage, [])
+        unconfirmed = self.unconfirmed_orbs.setdefault(stage, [])
+        touch = self.ui_profile == "touch_720"
+
+        def nearby(a, b):
+            return max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= 40
 
         def near_blocked(point):
-            return any(abs(point[0] - x) <= 40 and abs(point[1] - y) <= 40 for x, y in blocked_orbs)
+            return any(nearby(point, other) for other in blocked_orbs)
 
-        def collectable(f):
+        def available(f):
+            return tuple(p for p in reward_orbs(f) if not any(nearby(p, other) for other in unconfirmed))
+
+        def collectable(f, found):
             # 装角色的晶矿在备战席满时开不了。挡下过的位置等腾出格子再收，先收其余晶矿。
-            found = reward_orbs(f)
             if not blocked_orbs or any(not slot.occupied and not slot.blocked for slot in f.bench_slots()):
                 return found
             return tuple(point for point in found if not near_blocked(point))
 
         for _ in range(18):
-            orbs = reward_orbs(frame)
+            orbs = available(frame)
             if not orbs:
                 return frame
-            if not collectable(frame):
+            candidates = collectable(frame, orbs)
+            if not candidates:
                 log.debug(f"{stage}备战席已满，被挡下的晶矿等腾出格子后再收")
                 frame, finished = self._free_slot_for_orbs(frame, stage)
                 if finished or frame.page != Page.BOARD:
@@ -2107,12 +2128,18 @@ class CurrencyWars:
             items = len(frame.inventory_items())
             bench = sum(slot.occupied for slot in frame.bench_slots()) if track_bench else 0
             boxes = self._box_count(frame)
+            anchor = candidates[0]
             swept = None
+            missing = False
 
             def sweep(f):
                 nonlocal swept
-                if found := collectable(f):
-                    # 球体会漂移，每次横扫都使用最新的坐标。
+                found = collectable(f, available(f))
+                if touch:
+                    # OCR 和圆形检测的返回顺序会变，本次输入只跟随选中的晶矿。
+                    found = sorted((p for p in found if nearby(p, anchor)),
+                                   key=lambda p: (p[0] - anchor[0]) ** 2 + (p[1] - anchor[1]) ** 2)
+                if found:
                     swept = x, y = found[0]
                     return (max(1275, x - 86), y), (min(1638, x + 88), y)
                 return None
@@ -2121,17 +2148,36 @@ class CurrencyWars:
                 return f.has("备战席已满", area=(440, 275, 1480, 327), contains=True)
 
             def collected(f):
-                return blocked(f) or f.page in PREP_OVERLAYS or f.page == Page.BOARD and f.stage == stage and (
-                    len(reward_orbs(f)) < len(orbs)
-                    or gold is not None and f.gold is not None and f.gold > gold
+                nonlocal missing
+                if blocked(f) or f.page in PREP_OVERLAYS:
+                    return True
+                if f.page != Page.BOARD or f.stage != stage:
+                    missing = False
+                    return False
+                visible = available(f)
+                fewer = len(visible) < len(orbs)
+                gone = fewer and not any(nearby(anchor, p) for p in visible)
+                disappeared = missing and gone if touch else fewer
+                missing = gone
+                return (
+                    disappeared or gold is not None and f.gold is not None and f.gold > gold
                     or len(f.inventory_items()) > items
                     or track_bench and sum(slot.occupied for slot in f.bench_slots()) > bench
                     # 晶矿也会扫出武装箱：箱子落在备战席，金币、物品和角色都还没变。
                     or self._box_count(f) > boxes
                 )
 
-            frame = self._drag_to(frame, sweep, collected, "拖动后未确认收集节点奖励",
-                                  seconds=4, attempts=1, track_control=False)
+            try:
+                frame = self._drag_to(frame, sweep, collected, "拖动后未确认收集节点奖励",
+                                      seconds=4, attempts=1, track_control=False)
+            except CurrencyWarsReceiptTimeout:
+                if not touch or self.frame is None or self.frame.page != Page.BOARD or self.frame.stage != stage:
+                    raise
+                # 已经发过拖动。同一位置可能只是动画闪烁，避免重复输入，仍可核对其他晶矿。
+                unconfirmed.append(anchor)
+                log.warning(f"{stage} 晶矿 {anchor} 拖动后未确认领取，本节点保留该位置")
+                frame = self.frame
+                continue
             if blocked(frame) and frame.page not in PREP_OVERLAYS:
                 if swept is not None and not near_blocked(swept):
                     blocked_orbs.append(swept)
@@ -5468,7 +5514,7 @@ class CurrencyWars:
         name = f"「{target.unit.name}」" if target.unit else ""
         log.warning(f"{stage} 前台第 {target.index + 1} 格{name}{reason}，前台相似度 {readings}")
         attempts = self.halo_identity_retries.get(stage, 0)
-        if target.unit is None or attempts >= MAX_HALO_IDENTITY_RETRIES:
+        if attempts >= MAX_HALO_IDENTITY_RETRIES or (target.unit is None and self.ui_profile != "touch_720"):
             return self._place_halo_by_position(frame, selection)
 
         self.halo_identity_retries[stage] = attempts + 1
@@ -5486,7 +5532,25 @@ class CurrencyWars:
                 self.slot_cache.pop(key, None)
         return updated
 
+    def _skip_unverified_halo(self, frame, stage, reason):
+        if frame.page == Page.HALO and frame.halo_skip():
+            log.warning(f"{stage} {reason}，使用当前画面的跳过按钮")
+            try:
+                return self._click_to(
+                    frame, lambda f: ui.point(f.halo_skip()),
+                    lambda f: f.page in PLAY_PAGES - {Page.HALO, Page.HALO_REPLACE, Page.HALO_DETAIL}
+                    and (f.page != Page.BOARD or not f.halo_preview()),
+                    "跳过主角光环后未确认转场", seconds=8, attempts=1,
+                )
+            except CurrencyWarsRecoverable as error:
+                raise CurrencyWarsUnavailable(f"{stage} 跳过主角光环未确认，保留当前对局") from error
+        raise CurrencyWarsUnavailable(f"{stage} 无法核实主角光环的目标角色（{reason}），保留当前对局")
+
     def _place_halo_by_position(self, frame, selection):
+        touch = self.ui_profile == "touch_720"
+        target, _ = selection.cards[0]
+        if touch and (target.unit is None or target.unit.name.endswith("格角色")):
+            return self._skip_unverified_halo(frame, selection.stage, "未读到前台角色姓名")
         before = frame.crop(ui.HALO_TARGET_FACE)
         previous = None
         attempted = 0
@@ -5520,14 +5584,25 @@ class CurrencyWars:
         try:
             updated = self._action(
                 frame, positions, drag, placed, "未确认固定卡位放入主角",
-                seconds=6, attempts=len(selection.cards), track_control=False,
+                seconds=6, attempts=1 if touch else len(selection.cards), track_control=False,
             )
         except CurrencyWarsRecoverable as error:
+            if touch:
+                return self._skip_unverified_halo(self.frame, selection.stage, str(error))
             raise CurrencyWarsPageBlocked(self.frame, f"{selection.stage} {error}，已保留当前现场") from error
         if updated.page == Page.HALO:
             index = attempted - 1
             cards = selection.cards[index:] + selection.cards[:index]
-            self.halo_candidate = replace(selection, cards=cards, selected_face=updated.crop(ui.HALO_TARGET_FACE).copy())
+            preview = replace(selection, cards=cards, selected_face=updated.crop(ui.HALO_TARGET_FACE).copy())
+            if touch:
+                # 固定格位仅用于预选。确认详情姓名与返回后的同一头像，才能把光环交给策略。
+                try:
+                    updated, matches = self._inspect_halo_target(updated, target.unit.name)
+                except CurrencyWarsRecoverable as error:
+                    return self._skip_unverified_halo(self.frame, selection.stage, str(error))
+                if not matches or not preview.same_face(updated):
+                    return self._skip_unverified_halo(updated, selection.stage, f"详情未证实当前预选的是{target.unit.name}")
+            self.halo_candidate = preview
         return updated
 
     def _select_halo_target(self, frame):
@@ -6845,6 +6920,7 @@ class CurrencyWars:
         self.slot_cache.clear()
         self.moved_identities.clear()
         self.blocked_orbs.clear()
+        self.unconfirmed_orbs.clear()
         self.equipment_checks.clear()
         self.pointer_parked_stage = None
         self.shop_catalog = None

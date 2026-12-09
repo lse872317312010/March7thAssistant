@@ -3049,12 +3049,15 @@ def test_overflow_move_verifies_source_refilled_by_waiting_employee(monkeypatch,
     world.auto.drag_mouse.assert_called_once()
 
 
+@pytest.mark.parametrize("start_page,mobile_default", (
+    (Page.BOARD, False), (Page.BOARD, True), (Page.BENCH_FULL, True),
+))
 @pytest.mark.parametrize("same_portrait", (False, True))
-def test_regular_deployment_verifies_the_target_portrait_if_the_bench_slot_is_refilled(
-        monkeypatch, world, same_portrait):
+def test_deployment_verifies_the_target_portrait_if_the_bench_slot_is_refilled(
+        monkeypatch, world, same_portrait, start_page, mobile_default):
     source, destination = slot("bench", 0, CORE), slot("front", 0)
     a, b = source.point, destination.point
-    first = page(Page.BOARD, stage="1-1", capacity=(0, 3))
+    first = page(start_page, stage="1-1", capacity=(0, 3))
     after = page(Page.BOARD, stage="1-1", capacity=(1, 3))
     first.image = CANVAS.copy()
     draw = ImageDraw.Draw(first.image)
@@ -3067,6 +3070,12 @@ def test_regular_deployment_verifies_the_target_portrait_if_the_bench_slot_is_re
                           (b[0] - 20, b[1] - 43))
     monkeypatch.setattr(first, "slot_occupied", lambda point: point == a)
     monkeypatch.setattr(after, "slot_occupied", lambda point: point in (a, b))
+    if mobile_default:
+        world.war.ui_profile = "touch_720"
+        world.war.default_strategy = True
+        monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+        # 误上阵的另一张卡也可以与目标角色同星。
+        monkeypatch.setattr(world.war, "_card_stars", lambda *_: source.unit.stars)
     state = drive(monkeypatch, world, first)
     world.auto.drag_mouse.side_effect = lambda *args, **kwargs: setattr(state, "frame", after)
     team = board(source, destination, stage="1-1", used=0, capacity=3)
@@ -10722,6 +10731,27 @@ def test_capture_retries_a_transient_screenshot_timeout_without_input(monkeypatc
     world.auto.press_key.assert_not_called()
 
 
+@pytest.mark.parametrize("source", ["capture", "input"])
+def test_uncertain_touch_release_ends_session_without_retry(monkeypatch, world, source):
+    error = task.AdbError("touch_release_uncertain", "Android 触点释放未确认")
+    if source == "capture":
+        operation = Mock(side_effect=error)
+        monkeypatch.setattr(world.war, "_capture", operation)
+        run = world.war._observe
+    else:
+        frame = page(Page.BOARD, stage="1-2")
+        drive(monkeypatch, world, frame)
+        operation = world.auto.click_element_with_pos
+        operation.side_effect = error
+        def run():
+            return world.war._click_to(frame, lambda _: (720, 360), lambda _: False, "未确认")
+
+    with pytest.raises(task.CurrencyWarsUnavailable, match="^Android 触点释放未确认$") as raised:
+        run()
+    assert raised.value.__cause__ is error
+    operation.assert_called_once()
+
+
 @pytest.mark.parametrize("current_match", ("playing", "entry_sent", None))
 def test_observation_preserves_the_first_result_only_for_the_current_match(monkeypatch, world, current_match):
     result = Frame(CANVAS, labels(("对局胜利", 960, 233)))
@@ -11053,6 +11083,58 @@ def test_play_step_recovery_keeps_confirmed_names(monkeypatch, world):
     state = drive(monkeypatch, world, page(Page.BOARD, stage="1-6"))
     assert world.war._recover_play_step(before, task.CurrencyWarsActionUnready("光环点选后未转场")) is state.frame
     assert ("bench", 2) in world.war.slot_cache and world.war.deployment_moves == ()
+
+
+@pytest.mark.parametrize("outcome", ("matched", "different_name", "unreadable", "changed_face", "skipped"))
+def test_touch_halo_position_preview_verifies_employee_before_committing(monkeypatch, world, outcome):
+    from tasks.touch.currency_wars import TouchCurrencyWars
+
+    world.war = TouchCurrencyWars()
+    target = slot("front", 1, CORE)
+    selection = world.war.halo_candidate = halo_selection(target)
+    world.war.halo_identity_retries[selection.stage] = task.MAX_HALO_IDENTITY_RETRIES
+    empty = page(Page.HALO)
+    placed = page(Page.HALO, ("角色详情", 147, 954), ("尚未选择主角光环", 960, 890))
+    placed.image = CANVAS.copy()
+    x1, y1, x2, y2 = ui.HALO_TARGET_FACE
+    ImageDraw.Draw(placed.image).rectangle((x1, y1, (x1 + x2) // 2, y2), fill=(186, 93, 124))
+    name = CORE.name if outcome in ("matched", "changed_face") else BAILU.name
+    detail_labels = [] if outcome == "unreadable" else [(name, 862, 203)]
+    detail = page(Page.HALO_DETAIL, ("返回", 1863, 65), *detail_labels)
+    monkeypatch.setattr(detail, "read_local", lambda _: None)
+    returned = page(Page.HALO, ("尚未选择主角光环", 960, 890))
+    returned.image = CANVAS.copy() if outcome == "changed_face" else placed.image
+    board_after_skip = page(Page.BOARD)
+    skip = Label("跳过", (956, 950))
+    monkeypatch.setattr(returned, "halo_skip", lambda: skip if outcome == "skipped" else None)
+    routes = {(placed, (147, 954)): detail, (detail, (1863, 65)): returned, (returned, skip.point): board_after_skip}
+    state = drive(monkeypatch, world, empty, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    world.auto.drag_mouse.side_effect = lambda *a, **k: setattr(state, "frame", placed) or True
+
+    if outcome == "matched":
+        assert world.war._recover_halo_identity(empty, (0.2,) * 4, "无法辨认") is returned
+        assert world.war.halo_candidate.same_face(returned)
+    elif outcome == "skipped":
+        assert world.war._recover_halo_identity(empty, (0.2,) * 4, "无法辨认") is board_after_skip
+    else:
+        with pytest.raises(task.CurrencyWarsUnavailable, match="无法核实主角光环"):
+            world.war._recover_halo_identity(empty, (0.2,) * 4, "无法辨认")
+    if outcome != "matched":
+        assert world.war.halo_candidate.selected_face is None
+    world.auto.drag_mouse.assert_called_once()
+    assert state.clicks == [(Page.HALO, (147, 954)), (Page.HALO_DETAIL, (1863, 65))] + (
+        [(Page.HALO, skip.point)] if outcome == "skipped" else []
+    )
+
+
+@pytest.mark.parametrize("unit", (None, replace(CORE, name="前台第 2 格角色")))
+def test_touch_halo_never_preselects_an_unidentifiable_slot_after_board_rechecks(world, unit):
+    world.war.ui_profile = "touch_720"
+    selection = world.war.halo_candidate = halo_selection(slot("front", 1, unit, occupied=True))
+    world.war.halo_identity_retries[selection.stage] = task.MAX_HALO_IDENTITY_RETRIES
+    with pytest.raises(task.CurrencyWarsUnavailable, match="无法核实主角光环"):
+        world.war._recover_halo_identity(page(Page.HALO), (), "身份未确认")
+    world.auto.drag_mouse.assert_not_called()
 
 
 def test_halo_identity_recheck_only_forgets_front_names(monkeypatch, world):
@@ -11831,9 +11913,50 @@ def test_orb_blocked_by_a_full_bench_waits_for_a_free_slot_instead_of_another_sw
     assert world.war.blocked_orbs[stage] == []
 
 
-def test_orb_hit_that_drops_a_box_is_confirmed_without_waiting(monkeypatch, world):
+def test_touch_orb_receipt_tracks_the_swept_target_and_preserves_other_rewards(monkeypatch, world):
+    stage = "2-4"
+    stuck, other = (1603, 257), (1420, 374)
+    world.war.ui_profile = "touch_720"
+
+    def screen(*orbs):
+        frame = page(Page.BOARD, stage=stage, gold=76, capacity=(7, 7))
+        frame.reward_orbs = lambda: orbs
+        frame.inventory_items = lambda: ()
+        return frame
+
+    both = screen(stuck, other)
+    reordered = screen(other, stuck)
+    only_stuck = screen(stuck)
+    only_other = screen(other)
+    sweeps = []
+
+    def drag(f, locate, receipt, *_, **__):
+        sweeps.append(locate(reordered))
+        if len(sweeps) == 1:
+            # 另一颗消失、目标一帧漏检又出现，都不能算本次领取成功。
+            assert not receipt(only_stuck)
+            assert not receipt(only_other)
+            assert not receipt(both)
+            world.war.frame = reordered
+            raise task.CurrencyWarsReceiptTimeout("拖动后未确认收集节点奖励")
+        assert not receipt(only_stuck)
+        assert receipt(screen(stuck))
+        return only_stuck
+
+    monkeypatch.setattr(world.war, "_drag_to", drag)
+    assert world.war._gather(both) is only_stuck
+    assert world.war._gather(only_stuck) is only_stuck
+    assert sweeps == [((1517, 257), (1638, 257)), ((1334, 374), (1508, 374))]
+    assert world.war.unconfirmed_orbs[stage] == [stuck]
+    world.war._reset_match_state()
+    assert world.war.unconfirmed_orbs == {}
+
+
+@pytest.mark.parametrize("profile", ("pc_1080", "touch_720"))
+def test_orb_hit_that_drops_a_box_is_confirmed_without_waiting(monkeypatch, world, profile):
     """复现 2026-11-21 第 11 局 1-9：这一下扫出武装箱，奖励区的晶矿还在，金币、物品和角色都没变，等满时限后
     本节点的晶矿记为暂缓。备战席新出现的「开启」也算收集回执，接着再扫，扫空后交回开箱。"""
+    world.war.ui_profile = profile
     stage, orb = "1-9", (1315, 286)
 
     def screen(orbs, *boxes):
