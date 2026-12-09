@@ -27,6 +27,33 @@ def test_wins_saved_on_first_result_even_if_last_run_stops(monkeypatch):
     assert summaries == ["货币战争已胜利 1 局", "货币战争已胜利 2 局"]
 
 
+def test_loop_reports_confirmed_loss_after_win_before_settlement_is_interrupted(monkeypatch):
+    from utils.pause import RunStopRequested
+
+    summaries = []
+    titles = iter(("对局胜利", "对局未完成"))
+    image = Image.new("RGB", (1280, 720))
+
+    def start(war, *, loop):
+        war.result = None
+        # 只有翻页控件时，保留此前的累计胜局。
+        war._record_match_result(touch.TouchFrame(image, (Label("下一页", (962, 991)),)))
+        assert len(summaries) == war.wins
+        title = next(titles)
+        frame = touch.TouchFrame(image, (Label(title, (900, 255)), Label("下一页", (962, 991))))
+        assert frame.page == Page.MATCH_RESULT
+        war._record_match_result(frame)
+        war._record_match_result(frame)
+        if war.result is True:
+            return True
+        raise RunStopRequested()
+
+    monkeypatch.setattr(touch.TouchCurrencyWars, "start", start)
+    with pytest.raises(RunStopRequested):
+        touch.run_loop(on_summary=summaries.append)
+    assert summaries == ["货币战争已胜利 1 局", "货币战争本局战败，本轮已胜利 1 局"]
+
+
 def test_visible_control_requires_two_fresh_matching_frames(monkeypatch):
     war = touch.TouchCurrencyWars()
     points = [None, (400, 600), (960, 540), (961, 541)]
@@ -78,6 +105,22 @@ def test_phone_preparation_board_uses_mobile_shop_and_bench():
     assert [slot.point for slot in frame.bench_slots()][::4] == [(310, 899), (934, 899), (1558, 899)]
     assert Frame(image, labels).page == Page.UNKNOWN
     assert touch.TouchCurrencyWars.frame_type(image, labels[:-1]).page == Page.UNKNOWN
+
+
+def test_mobile_investment_requires_visible_unique_confirm_on_a_lit_button():
+    from PIL import ImageDraw
+
+    image = Image.new("RGB", (1280, 720))
+    ImageDraw.Draw(image).rectangle((592, 637, 704, 678), fill="white")
+    button = Label("确认", (962, 984), 0.99)
+    def confirm(image, labels):
+        return touch.TouchFrame(image, labels).investment_confirm(enabled_only=True)
+
+    assert confirm(image, [button]) == button
+    assert confirm(image, []) is None
+    assert confirm(image, [button, button]) is None
+    assert confirm(image, [Label("确认", button.point, 0.55)]) is None
+    assert confirm(Image.new("RGB", image.size), [button]) is None
 
 
 def test_investment_followed_by_open_mobile_shop(monkeypatch):

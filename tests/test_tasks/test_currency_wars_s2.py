@@ -2685,6 +2685,27 @@ def test_purchase_needs_both_gold_delta_and_slot_change(monkeypatch, world, conf
     assert state.clicks.count((Page.SHOP, (470, 192))) == 1
 
 
+@pytest.mark.parametrize("catalog_state", ("empty_before_tap", "forced_refresh"))
+def test_shop_buy_rechecks_catalog_before_dispatch(monkeypatch, world, catalog_state):
+    offer = policy.Offer("那刻夏", 1, (470, 192), 0)
+    team = board(slot("bench", 0), gold=7, lineup=policy.LINEUPS[policy.HIGH_ANAXA])
+    shop = page(Page.SHOP, stage=team.stage, gold=7, offers=(offer,))
+    changed = page(Page.SHOP, stage=team.stage, gold=7,
+                   offers=() if catalog_state == "empty_before_tap" else (offer,),
+                   shop_auto_refreshing=catalog_state == "forced_refresh")
+    changed.shop_slot_empty = changed.shop_changed = lambda *_: True
+    world.war.ui_profile = "touch_720"
+    state = drive(monkeypatch, world, changed)
+    monkeypatch.setattr(world.war, "_open_shop", lambda _: shop)
+    monkeypatch.setattr(world.war, "_settle_shop", lambda f: f)
+    monkeypatch.setattr(world.war, "_close_shop", lambda _: page(Page.BOARD, stage=team.stage, gold=7))
+
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._shop(shop, team, 0)
+    assert not state.clicks
+    assert world.war.purchased_card is None
+
+
 @pytest.mark.parametrize("credited_gold", (4, 8))
 def test_sold_slot_with_unclear_balance_is_checked_on_board_without_repurchase(monkeypatch, world, credited_gold):
     offer = policy.Offer("那刻夏", 1, (470, 192), 0)
@@ -4747,6 +4768,26 @@ def test_high_fast_mode_only_checks_equipment_at_possible_boss_stages(
     assert state.clicks == expected
     assert not state.keys
 
+
+
+@pytest.mark.parametrize("default_strategy,ocr_seconds", ((True, 4.0), (False, 6.5)))
+@pytest.mark.parametrize("worn", (False, True))
+def test_touch_equipment_receipt_allows_two_slow_board_reads(monkeypatch, world, default_strategy, ocr_seconds, worn):
+    world.war.ui_profile = "touch_720"
+    world.war.default_strategy = default_strategy
+    target = slot("back", 1, BAILU)
+    before, after = [page(Page.BOARD, stage="2-5", capacity=(4, 4)) for _ in range(2)]
+    monkeypatch.setattr(before, "card_equipment", lambda _: 0)
+    monkeypatch.setattr(after, "slot_occupied", lambda p: p == target.point)
+    monkeypatch.setattr(after, "slot_portrait_matches", lambda *_: True)
+    monkeypatch.setattr(after, "card_equipment", lambda _: int(worn))
+
+    def slow_ocr(_):
+        world.now[0] += ocr_seconds
+
+    state = drive(monkeypatch, world, after, after_capture=slow_ocr)
+    assert world.war._verify_equipment_on_board(after, before, target) == (after, worn)
+    assert not state.clicks
 
 
 @pytest.mark.parametrize(("same_employee", "worn"), ((True, False), (True, True), (False, False)))
@@ -11083,6 +11124,62 @@ def test_play_step_recovery_keeps_confirmed_names(monkeypatch, world):
     state = drive(monkeypatch, world, page(Page.BOARD, stage="1-6"))
     assert world.war._recover_play_step(before, task.CurrencyWarsActionUnready("光环点选后未转场")) is state.frame
     assert ("bench", 2) in world.war.slot_cache and world.war.deployment_moves == ()
+
+
+@pytest.mark.parametrize("outcome", ("delayed", "other_card", "still_unselected", "missing_button",
+                                     "changed_title", "unread_title"))
+def test_touch_halo_waits_for_chosen_effect_before_submitting(monkeypatch, world, outcome):
+    from tasks.touch.currency_wars import TouchCurrencyWars, TouchFrame
+
+    world.war = TouchCurrencyWars()
+    effect = ("前台专家", 420, 436)
+    cards = (effect, ("获得40%伤害增幅", 420, 537), ("仰卧起坐", 1480, 436))
+    prompt = ("尚未选择主角光环", 955, 890)
+    button = ("确认", 965, 957)
+
+    def halo(entries, *, enabled=False):
+        image = CANVAS.copy()
+        if enabled:
+            ImageDraw.Draw(image).rectangle((847, 936, 1083, 978), fill="white")
+        f = TouchFrame(image.resize((1280, 720)), labels(*cards, *entries))
+        f.__dict__["page"] = Page.HALO
+        return f
+
+    before = halo((prompt, button))
+    lagging = halo((prompt, button))
+    current = halo((prompt, button) if outcome == "still_unselected" else
+                   () if outcome == "missing_button" else (button,), enabled=True)
+    if outcome in ("changed_title", "unread_title"):
+        current.labels = tuple(label for label in current.labels if label.text != effect[0])
+        if outcome == "changed_title":
+            current.labels += labels(("闭关", *effect[1:]))
+    monkeypatch.setattr(current, "halo_effect_selected", lambda index: outcome == "other_card" and index == 1)
+    team = halo_selection(slot("front", 0, CORE))
+    world.war.halo_candidate = replace(team, selected_face=before.crop(ui.HALO_TARGET_FACE))
+    board_after = page(Page.BOARD)
+    def observe(state):
+        if state.frame is lagging and state.lagged:
+            state.frame = current
+        elif state.frame is lagging:
+            state.lagged = True
+
+    confirmations = []
+    def click(state, point):
+        if point == effect[1:]:
+            if state.frame is before:
+                state.frame, state.lagged = lagging, False
+        else:
+            confirmations.append((state.frame, point))
+            state.frame = board_after
+
+    drive(monkeypatch, world, before, click, observe)
+    if outcome == "delayed":
+        assert world.war._halo(before) is board_after
+        assert confirmations == [(current, button[1:])]
+    else:
+        with pytest.raises(task.CurrencyWarsRecoverable):
+            world.war._halo(before)
+        assert confirmations == []
 
 
 @pytest.mark.parametrize("outcome", ("matched", "different_name", "unreadable", "changed_face", "skipped"))

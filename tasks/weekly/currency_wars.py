@@ -43,6 +43,7 @@ MAX_ENTRY_ESCAPES = 3
 MAX_ENTRY_ATTEMPTS = 4
 MAX_CAPTURE_ATTEMPTS = 5
 CAPTURE_SECONDS = 3
+TOUCH_BOARD_VERIFY_SECONDS = 14
 MATCH_UNIDENTIFIED_SECONDS = 60
 STALLED_LAYOUT_SECONDS = 18
 BATTLE_SECONDS = 10 * 60
@@ -632,7 +633,7 @@ class CurrencyWars:
         # 手机棋盘的一次整帧与局部 OCR 核对可用掉 4–7 秒，要给新帧复核和首次输入留出时间。
         if self.ui_profile == "touch_720" and frame.page in (
                 Page.BOARD, Page.BENCH_FULL, Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):
-            seconds = max(seconds, 14)
+            seconds = max(seconds, TOUCH_BOARD_VERIFY_SECONDS)
         context = frame.action_context
         started = time.monotonic()
         # 整次操作为稳定控件、各次输入后的复核和迟到回执预留一个有上限的预算。
@@ -2444,7 +2445,7 @@ class CurrencyWars:
                                  == (offer.name, offer.cost, offer.column) and card.stars == offer.stars), None)
 
                 def locate(f):
-                    if (f.gold == before.gold and (card := same_offer(f)) is not None
+                    if (not f.shop_auto_refreshing and f.gold == before.gold and (card := same_offer(f)) is not None
                             and (not self.default_strategy or card.front)):
                         return (card.point,)
 
@@ -2458,7 +2459,8 @@ class CurrencyWars:
                     return self._tap(f, point, mark_sent=mark_sent, before_click=mark_purchase)
 
                 def sold(f):
-                    return (f.page == Page.SHOP and f.shop_changed(before, offer.column)
+                    return (pressed and f.page == Page.SHOP and f.stage in (None, board.stage)
+                            and not f.shop_auto_refreshing and f.shop_changed(before, offer.column)
                             and same_offer(f) is None
                             and (f.gold == minimum_gold or f.shop_slot_empty(offer.column)))
 
@@ -3677,7 +3679,10 @@ class CurrencyWars:
             previous = current
             return stable_board is not None and (len(current[0]) < materials or current[1] > before_count)
 
-        confirmed = frame if frame.page in PREP_OVERLAYS else self._wait(receipt, 2.5 if self.default_strategy else 6)
+        seconds = 2.5 if self.default_strategy else 6
+        if self.ui_profile == "touch_720":
+            seconds = TOUCH_BOARD_VERIFY_SECONDS
+        confirmed = frame if frame.page in PREP_OVERLAYS else self._wait(receipt, seconds)
         if confirmed is not None and confirmed.page == Page.BOARD:
             log.info(f"已从备战棋盘确认{slot.unit.name}装备更新或材料扣除")
             return confirmed, True
@@ -5681,6 +5686,15 @@ class CurrencyWars:
         self.halo_candidate = replace(selection, selected_face=frame.crop(ui.HALO_TARGET_FACE).copy())
         return frame
 
+    def _choose_halo_effect(self, frame, option, advanced, can_confirm):
+        def confirm(f):
+            return ui.point(f.find("确认", area=ui.HALO_CONFIRM)) or (969, 954)
+
+        return self._choose_single(
+            frame, option, confirm, advanced, "主角光环点选并确认后未转场",
+            can_confirm=lambda f, _: can_confirm(f),
+        )
+
     def _halo(self, frame):
         if self.lineup and self.lineup.a820:
             return self._a820_halo(frame)
@@ -5784,13 +5798,7 @@ class CurrencyWars:
             index = indices[attempt % len(indices)]
             return ui.Label("光环卡片", ui.HALO_OPTION_POINTS[index])
 
-        def confirm(f):
-            return ui.point(f.find("确认", area=ui.HALO_CONFIRM)) or (969, 954)
-
-        updated = self._choose_single(
-            frame, option, confirm, advanced, "主角光环点选并确认后未转场",
-            can_confirm=lambda f, _: selection.same_face(f),
-        )
+        updated = self._choose_halo_effect(frame, option, advanced, selection.same_face)
         return self._settle_halo_confirmation(updated)
 
     def _a820_halo(self, frame):
@@ -5961,14 +5969,10 @@ class CurrencyWars:
                             or label.point[0] > 960 and 1 in allowed)
             return choices[attempt % len(choices)] if choices else None
 
-        def confirm(f):
-            return ui.point(f.find("确认", area=ui.HALO_CONFIRM)) or (969, 954)
+        def can_confirm(f):
+            return selection.same_face(f) and (effect is None or f.halo_title(effect[1]) == effect[2].text)
 
-        updated = self._choose_single(
-            frame, option, confirm, advanced, "主角光环点选并确认后未转场",
-            can_confirm=lambda f, _: (selection.same_face(f) and (
-                effect is None or f.halo_title(effect[1]) == effect[2].text)),
-        )
+        updated = self._choose_halo_effect(frame, option, advanced, can_confirm)
         if (effect is not None and target.unit is not None and updated.page != Page.HALO_REPLACE
                 and advanced(updated)):
             title = effect[2].text

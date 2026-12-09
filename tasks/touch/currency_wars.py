@@ -6,7 +6,10 @@ from module.logger import log
 from module.screen import screen
 from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsReadTimeout, CurrencyWarsRecoverable, CurrencyWarsUnavailable
 from tasks.weekly.currency_wars_touch import observed_point
-from tasks.weekly.currency_wars_ui import DETAIL_EQUIP, DETAIL_RECOMMEND, DETAIL_SELL, EMPLOYEE_NAME, SUPPLY_CONFIRM, BoardLayout, EmployeeHeader, Frame, Page, ShopLayout
+from tasks.weekly.currency_wars_ui import (
+    DETAIL_EQUIP, DETAIL_RECOMMEND, DETAIL_SELL, EMPLOYEE_NAME, HALO_CONFIRM, INVESTMENT_CONFIRM, SUPPLY_CONFIRM,
+    BoardLayout, EmployeeHeader, Frame, Page, ShopLayout,
+)
 from utils.pause import pause_ctl
 
 
@@ -63,6 +66,12 @@ class TouchFrame(Frame):
             if label and label.confidence >= 0.70 and self.enabled_button(label):
                 return label.point
         return None
+
+    def investment_confirm(self, *, enabled_only=False):
+        button = self.find("确认", area=INVESTMENT_CONFIRM)
+        if observed_point(self, button) is None:
+            return None
+        return self.enabled_button(button) if enabled_only else button
 
     @cached_property
     def end_match_confirm_area(self):
@@ -177,9 +186,13 @@ class TouchCurrencyWars(CurrencyWars):
         if self.result is True:
             self.wins += 1
             summary = f"货币战争已胜利 {self.wins} 局"
-            log.info(summary)
-            if self.on_summary:
-                self.on_summary(summary)
+        elif self.result is False:
+            summary = f"货币战争本局战败，本轮已胜利 {self.wins} 局"
+        else:
+            return
+        log.info(summary)
+        if self.on_summary:
+            self.on_summary(summary)
 
     def _locate_game_action(self, frame, action):
         if action == "back":
@@ -216,6 +229,55 @@ class TouchCurrencyWars(CurrencyWars):
         if observed_point(frame, button) is not None:
             return frame.enabled_button(button)
         return None
+
+    def _choose_halo_effect(self, frame, option, advanced, can_confirm):
+        planned = option(frame, 0)
+        column = int(planned.point[0] > 960) if planned is not None else None
+        title = frame.halo_title(column) if column is not None else None
+        selected = None
+        was_empty = False
+
+        def same_target(f):
+            return can_confirm(f) and (title is None or f.halo_title(column) == title)
+
+        def empty(f):
+            return f.has("尚未选择主角角色和光环", "尚未选择主角光环")
+
+        def choose(f, _):
+            # 等待回执和补点时保持策略首选，避免下一次重试切到另一张卡。
+            if f.has("尚未选择主角角色和光环") or not same_target(f):
+                return None
+            candidate = option(f, 0)
+            if candidate is not None and (column is None or int(candidate.point[0] > 960) == column):
+                return candidate
+            return None
+
+        def mark_selection(f, point):
+            nonlocal selected, was_empty
+            index = int(point[0] > 960)
+            button = f.find("确认", area=HALO_CONFIRM)
+            was_disabled = observed_point(f, button) is not None and not f.enabled_button(button)
+            was_empty = (empty(f) and was_disabled) or (selected == index and was_empty)
+            selected = index
+
+        def confirm(f):
+            nonlocal was_empty
+            if selected is None or not same_target(f) or empty(f):
+                return None
+            button = f.find("确认", area=HALO_CONFIRM)
+            if not observed_point(f, button) or not f.enabled_button(button):
+                return None
+            if f.halo_effect_selected(1 - selected):
+                was_empty = False
+                return None
+            if was_empty or f.halo_effect_selected(selected):
+                return button.point
+            return None
+
+        return self._choose_single(
+            frame, choose, confirm, advanced, "手机主角光环选中或提交后未确认",
+            ready_confirm=confirm, on_select=mark_selection,
+        )
 
     def _choose(self, frame):
         if frame.choice != "遭遇节点":
