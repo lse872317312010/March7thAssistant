@@ -268,7 +268,7 @@ public final class DeviceService implements Watchdog.Host {
         out.put("features", new JSONArray(java.util.Arrays.asList(
                 "screen_power", "mute", "stop_app", "events", "focus", "frame_after_ns", "keep_awake", "auto_wake",
                 "startup_snapshot", "display_focus_recovery", "clipboard", "multiple_main_activities",
-                "sdk_exit_recovery", "game_exit_diagnostics")));
+                "sdk_exit_recovery", "game_exit_diagnostics", "input_frame_guard")));
         out.put("default_tap_ms", DEFAULT_TAP_MS);
         return out;
     }
@@ -697,6 +697,10 @@ public final class DeviceService implements Watchdog.Host {
         Watchdog dog = watchdog;
         if (dog != null) {
             dog.checkInput(displayId, ownDisplay);
+        }
+        if (ownDisplay && request.has("source_frame_seq")
+                && !sequencer.acceptsInputFrom(JsonIntegers.integer(request.opt("source_frame_seq"), "source_frame_seq"))) {
+            throw new CommandException(Protocol.E_STALE_INPUT_FRAME, "the game display changed after the input frame");
         }
     }
 
@@ -1154,7 +1158,15 @@ public final class DeviceService implements Watchdog.Host {
                 event.put("event_seq", eventSeq);
                 event.put("time_ms", System.currentTimeMillis());
                 event.put("device_ms", SystemClock.elapsedRealtime());
-                event.put("frame_seq", sequencer.latest());
+                long frameSeq = sequencer.latest();
+                event.put("frame_seq", frameSeq);
+                if ("move_back_succeeded".equals(type)) {
+                    sequencer.invalidateInputBefore(fields.optLong("first_frame_seq", frameSeq + 1));
+                } else if ("task_display_changed".equals(type) || "move_back_started".equals(type)
+                        || "move_back_frame_timeout".equals(type) || "sdk_window_shown".equals(type)
+                        || "sdk_window_gone".equals(type) || "device_wake".equals(type) && fields.optBoolean("interactive_after")) {
+                    sequencer.invalidateInputBefore(frameSeq + 1);
+                }
                 Iterator<String> keys = fields.keys();
                 while (keys.hasNext()) {
                     String key = keys.next();

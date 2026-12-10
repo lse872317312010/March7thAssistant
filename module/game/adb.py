@@ -90,6 +90,7 @@ class AdbGameController(GameControllerBase):
         self._last_event_poll = 0.0
         self._frame_seq = 0
         self._min_seq = 0
+        self._input_frame_floor = 0
         self._input_ns = None
         self._frame_times = deque(maxlen=20)
         self._interactive = True
@@ -204,8 +205,10 @@ class AdbGameController(GameControllerBase):
                 self._keyguard_locked = bool(event["keyguard_locked"])
             if event.get("interactive_after"):
                 self._interactive = True
-                self._min_seq = max(self._min_seq, event.get("frame_seq", 0) + 1, self._frame_seq + 1)
+                self._invalidate_input_frame(event.get("frame_seq", 0) + 1)
         elif name == "task_display_changed":
+            if self._game_display_id is not None and event.get("to") != self._game_display_id:
+                self._invalidate_input_frame()
             self._game_display_id = event.get("to")
             if self._game_display_id != self._display_id:
                 self._moving = False
@@ -217,9 +220,9 @@ class AdbGameController(GameControllerBase):
         elif name in ("move_back_succeeded", "move_back_frame_timeout", "move_back_failed"):
             self._moving = False
             if name == "move_back_succeeded":
-                self._min_seq = max(self._min_seq, event.get("first_frame_seq", 0))
+                self._invalidate_input_frame(event.get("first_frame_seq", 0))
             elif name == "move_back_frame_timeout":
-                self._min_seq = max(self._min_seq, event.get("frame_seq", 0) + 1)
+                self._invalidate_input_frame(event.get("frame_seq", 0) + 1)
             elif event.get("final"):
                 self._failure = AdbError("move_back_failed", tr("游戏未能回到目标 Android 屏幕，请结束游戏后重试"))
         elif name == "manual_action_required":
@@ -252,6 +255,13 @@ class AdbGameController(GameControllerBase):
         except Exception as error:
             pause_ctl.check_stop()
             return {"status": "unavailable", "error": str(error)[:500]}
+
+    def _invalidate_input_frame(self, first_valid=0):
+        # 迁屏或唤醒前定位的坐标已作废。普通连续手势的取帧下限单独记在 _min_seq。
+        if self._display_id == 0:
+            first_valid = 0  # screencap 的帧号在本机生成。
+        self._input_frame_floor = max(self._input_frame_floor, self._frame_seq + 1, first_valid)
+        self._min_seq = max(self._min_seq, self._input_frame_floor)
 
     def _poll_events(self, *, force=False, startup=False, frame_health=False, timeout=None):
         if not self._watching or (not force and time.monotonic() - self._last_event_poll < 0.35):
@@ -353,7 +363,7 @@ class AdbGameController(GameControllerBase):
                     raise AdbError("inject_denied", tr("Android 拒绝触摸注入，请检查开发者选项中的「USB 调试（安全设置）」「禁止权限监控」等模拟点击相关开关是否开启"))
                 if report.get("attempted"):
                     # 本次截图在恢复输入之前取得，交回任务前必须跨过新的帧边界。
-                    self._min_seq = max(self._min_seq, snapshot["frame"]["seq"] + 1, self._frame_seq + 1)
+                    self._invalidate_input_frame(snapshot["frame"]["seq"] + 1)
                     self._focus_recovery_epoch += 1
                     self.log_warning("后台虚拟屏画面持续异常，已尝试一次焦点恢复，继续等待游戏画面")
                     return "requested"
@@ -676,7 +686,7 @@ class AdbGameController(GameControllerBase):
         self._keyguard_locked = keyguard_locked
         if not interactive:
             raise AdbError("device_asleep", tr("设备已息屏且自动唤醒失败，请点亮屏幕后重试"))
-        self._min_seq = max(self._min_seq, response.get("frame_seq", 0) + 1, self._frame_seq + 1)
+        self._invalidate_input_frame(response.get("frame_seq", 0) + 1)
         sdk = getattr(self._environment, "sdk", 33) if self._environment is not None else 33
         if keyguard_locked and (self._display_id == 0 or sdk < 33):
             raise AdbError("keyguard_locked", tr("设备已点亮但仍处于锁屏界面，请解锁后重试"))
@@ -696,7 +706,7 @@ class AdbGameController(GameControllerBase):
             raise
 
     def send_input(self, command, *, timeout=4, **params):
-        from module.automation.input_base import begin_input_dispatch, input_deadline
+        from module.automation.input_base import begin_input_dispatch, input_deadline, input_frame_sequence
 
         with self._lock:
             action = params.get("action")
@@ -707,7 +717,8 @@ class AdbGameController(GameControllerBase):
                     raise self._failure
                 if self._display_id is None:
                     raise AdbError("no_display", tr("ADB 尚未准备游戏画面，请先启动游戏"))
-                self._poll_events()
+                source_seq = input_frame_sequence.get()
+                self._poll_events(force=source_seq is not None)
                 if self._interactive is False and "auto_wake" in self.service_features():
                     now = time.monotonic()
                     deadline = min(v for v in (input_deadline.get(), now + 4.5) if v is not None)
@@ -716,6 +727,10 @@ class AdbGameController(GameControllerBase):
                     return False
                 if not self._display_available():
                     return False
+                if (self._frame_seq if source_seq is None else source_seq) < self._input_frame_floor:
+                    return False
+                if source_seq is not None and self._display_id and "input_frame_guard" in self.service_features():
+                    params["source_frame_seq"] = source_seq
                 if self._display_id == 0 and not (self._landscape and self._emulator_game_has_focus()):
                     return False
             if command == "tap":
@@ -733,6 +748,9 @@ class AdbGameController(GameControllerBase):
                         return False
                     response, _ = self._call(command, timeout=timeout, display_id=self._display_id, **params)
             except AdbError as error:
+                if error.code == "stale_input_frame":
+                    self._invalidate_input_frame()
+                    return False
                 if error.code in _TEMPORARY_INPUT_ERRORS:
                     return False
                 if error.code == "device_asleep" and action != "up" and "auto_wake" in self.service_features():
@@ -791,12 +809,17 @@ class AdbGameController(GameControllerBase):
             elif self._display_id == 0:
                 result = self._capture_emulator(pixels)
             else:
-                result = self._capture_virtual(pixels, fresh)
+                if fresh and capture_deadline is not None:
+                    result = self._capture_virtual(pixels, fresh, deadline=capture_deadline)
+                else:
+                    result = self._capture_virtual(pixels, fresh)
             self._poll_events()
             frame = False
             if result and self._display_available() and (self._interactive or "auto_wake" not in self.service_features()):
                 seq, image = result
                 if seq >= self._min_seq:
+                    image.info["adb_frame_seq"] = seq
+                    image.info["adb_input_floor"] = self._input_frame_floor
                     if seq > self._frame_seq:
                         self._frame_seq = seq
                         self._frame_times.append(time.monotonic())

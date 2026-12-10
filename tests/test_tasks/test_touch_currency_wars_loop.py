@@ -12,7 +12,7 @@ def test_wins_saved_on_first_result_even_if_last_run_stops(monkeypatch):
     outcomes = iter([True, False])
     calls = []
     summaries = []
-    def start(war, *, loop):
+    def start(war, *, loop, run_deadline):
         calls.append(loop)
         war.result = None
         frame = touch.TouchFrame(Image.new("RGB", (1280, 720)), (Label("对局胜利", (900, 255)),))
@@ -34,7 +34,7 @@ def test_loop_reports_confirmed_loss_after_win_before_settlement_is_interrupted(
     titles = iter(("对局胜利", "对局未完成"))
     image = Image.new("RGB", (1280, 720))
 
-    def start(war, *, loop):
+    def start(war, *, loop, run_deadline):
         war.result = None
         # 只有翻页控件时，保留此前的累计胜局。
         war._record_match_result(touch.TouchFrame(image, (Label("下一页", (962, 991)),)))
@@ -560,3 +560,51 @@ def test_mobile_supply_confirmation_rechecks_known_count_and_point(count, requir
                             enabled_button=lambda label: label if enabled else None)
     result = touch.TouchCurrencyWars._supply_confirm(frame, required)
     assert result is (button if accepted else None)
+
+
+def test_double_observation_requires_distinct_frames_after_the_display_returned(monkeypatch):
+    war = touch.TouchCurrencyWars()
+    button = Label("货币战争", (950, 530))
+    samples = []
+    for sequence, floor in ((8, 0), (8, 0), (10, 10), (11, 10)):
+        image = Image.new("RGB", (1280, 720))
+        image.info.update(adb_frame_seq=sequence, adb_input_floor=floor)
+        samples.append(touch.TouchFrame(image, (button,)))
+
+    def observe(predicate, *_):
+        assert [predicate(f) for f in samples] == [False, False, False, True]
+        war.frame = samples[-1]
+        return war.frame
+
+    calls = []
+    monkeypatch.setattr(war, "_expect", observe)
+    monkeypatch.setattr(touch.auto, "click_element", lambda *args, **kwargs: calls.append(args) or True)
+    war._tap_visible(lambda f: f.find("货币战争"), "入口未确认")
+    assert len(calls) == 1
+
+
+def test_cold_launch_only_recognizes_currency_wars_specific_anchors():
+    image = Image.new("RGB", (1280, 720))
+    labels = (Label("备战阶段", (517, 31)), Label("1-1", (515, 70)), Label("前台区域", (961, 302)),
+              Label("后台区域", (961, 580)), Label("出战", (1792, 722)), Label("商店", (1790, 985)))
+    assert touch.TouchFrame(image, labels).currency_wars_start_page()
+    for page in (Page.BATTLE, Page.REWARD_RECEIPT, Page.CONFIRM_FIGHT, Page.MATCH_RESULT, Page.UNKNOWN):
+        other = touch.TouchFrame(image, (Label("下一页", (962, 991)),))
+        other.__dict__["page"] = page
+        assert not other.currency_wars_start_page()
+
+
+def test_equipment_uses_the_slots_beside_the_compact_recommend_button():
+    from PIL import ImageDraw
+
+    compact = (Label("前后台", (1470, 178)), Label("推荐", (1408, 954)))
+    image = Image.new("RGB", (1280, 720), (28, 28, 30))
+    draw = ImageDraw.Draw(image)
+    for x in (1646, 1731, 1819):
+        draw.rectangle((x / 1.5, 790 / 1.5, (x + 25) / 1.5, 844 / 1.5), fill="white")
+    frame = touch.TouchFrame(image, compact)
+    assert frame.equipment_recommend.point == (1408, 954)
+    assert not frame.equipment_full()
+    for x, y in frame.equipped_centers:
+        draw.rectangle((x / 1.5, (y - 26) / 1.5, (x + 24) / 1.5, (y + 26) / 1.5), fill="white")
+    assert touch.TouchFrame(image, compact).equipment_full()

@@ -35,6 +35,7 @@ public final class FrameSequencer {
     private long generation;
     private boolean active;
     private Frame current;
+    private long firstInputFrame;
 
     /** 开始或停止采集，返回这次采集的代号。旧屏上的等待不会被重建后的帧满足。 */
     public synchronized long setActive(boolean active) {
@@ -42,6 +43,7 @@ public final class FrameSequencer {
             this.active = active;
             generation++;
             current = null;
+            firstInputFrame = latest + 1;
             notifyAll();
         }
         return generation;
@@ -63,6 +65,14 @@ public final class FrameSequencer {
     /** 最新一帧的序号，还没有帧时为 0。 */
     public synchronized long latest() {
         return latest;
+    }
+
+    public synchronized void invalidateInputBefore(long firstValid) {
+        firstInputFrame = Math.max(firstInputFrame, firstValid);
+    }
+
+    public synchronized boolean acceptsInputFrom(long seq) {
+        return current != null && seq >= firstInputFrame && seq <= latest;
     }
 
     /** 当前屏上的最新帧，首帧到来前为 null。 */

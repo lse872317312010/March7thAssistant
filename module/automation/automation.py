@@ -214,7 +214,8 @@ class Automation(metaclass=SingletonMeta):
         )
 
     @pause_guard
-    def take_screenshot(self, crop=(0, 0, 1, 1), use_background_screenshot=None, prefer_frame_screenshot=True):
+    def take_screenshot(self, crop=(0, 0, 1, 1), use_background_screenshot=None, prefer_frame_screenshot=True,
+                        *, fresh=False):
         """
         捕获游戏窗口的截图。
         :param crop: 截图的裁剪区域，格式为(x1, y1, x2, y2)，默认为全屏。
@@ -246,6 +247,8 @@ class Automation(metaclass=SingletonMeta):
                 handler.wait_for_window(max(0.0, deadline - time.monotonic()))
             try:
                 options = {"capture_deadline": deadline} if adb else {}
+                if adb and fresh:
+                    options["fresh"] = True
                 result = Screenshot.take_screenshot(
                     self.window_title,
                     crop=crop,

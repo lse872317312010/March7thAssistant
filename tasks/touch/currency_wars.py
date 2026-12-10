@@ -5,10 +5,10 @@ from module.automation import auto
 from module.logger import log
 from module.screen import screen
 from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsReadTimeout, CurrencyWarsRecoverable, CurrencyWarsUnavailable
-from tasks.weekly.currency_wars_touch import observed_point
+from tasks.weekly.currency_wars_touch import observed_point, same_display_frames
 from tasks.weekly.currency_wars_ui import (
     DETAIL_EQUIP, DETAIL_RECOMMEND, DETAIL_SELL, EMPLOYEE_NAME, HALO_CONFIRM, INVESTMENT_CONFIRM, SUPPLY_CONFIRM,
-    BoardLayout, EmployeeHeader, Frame, Page, ShopLayout,
+    TEA_RETURN, BoardLayout, EmployeeHeader, Frame, Page, ShopLayout,
 )
 from utils.pause import pause_ctl
 
@@ -124,6 +124,17 @@ class TouchFrame(Frame):
         return self.find("推荐", "装备推荐", area=(1260, 910, 1500, 990))
 
     @cached_property
+    def equipped_centers(self):
+        if self.employee_header is self.compact_header:
+            return ((1575, 954), (1685, 954), (1794, 954))
+        return super().equipped_centers
+
+    @cached_property
+    def equipment_recommend(self):
+        button = self.compact_recommend if self.employee_header is self.compact_header else super().equipment_recommend
+        return button if observed_point(self, button) is not None else None
+
+    @cached_property
     def compact_identity_row(self):
         function = self.find("输出", "辅助", "治疗", "守护", area=self.compact_header.function)
         return bool(function and function.confidence >= 0.70
@@ -171,6 +182,28 @@ class TouchFrame(Frame):
                 return label.point
         return None
 
+    def currency_wars_start_page(self):
+        """只有本玩法独有的标记可以放行冷启动或接管。普通战斗和领奖页也会出现相似按钮。"""
+        if self.image.size != (1280, 720):
+            return False
+        page = self.page
+        if page in (Page.HOME, Page.MODES, Page.RANK):
+            return self.season
+        if page == Page.END_MATCH_CONFIRM:
+            return CurrencyWars._native_exit_prompt(self)
+        if page == Page.MATCH_RESULT:
+            return (self.result_title_area != Frame.result_title_area
+                    or self.has("返回货币战争", area=(500, 735, 1900, 1055)))
+        if page not in ACTIVE_PAGES or page == Page.BATTLE:
+            return False
+        if self.stage and self.has("备战阶段", area=self.stage_area):
+            return True
+        if page == Page.REVEAL:
+            return self.intro_button() is not None or self.has("入画奇航", contains=True)
+        if page == Page.HALO:
+            return True  # 此页面要求出现“选择一个角色获得主角光环”。
+        return page in (Page.CHOICE, Page.TEA) and self.has("返回备战界面", area=TEA_RETURN, contains=True)
+
 
 class TouchCurrencyWars(CurrencyWars):
     frame_type = TouchFrame
@@ -193,6 +226,10 @@ class TouchCurrencyWars(CurrencyWars):
         log.info(summary)
         if self.on_summary:
             self.on_summary(summary)
+
+    def _resume_on_launch(self, frame):
+        return (isinstance(frame, TouchFrame) and frame.currency_wars_start_page()
+                and (frame.page in ACTIVE_PAGES or self._native_exit_prompt(frame)))
 
     def _locate_game_action(self, frame, action):
         if action == "back":
@@ -346,18 +383,30 @@ class TouchCurrencyWars(CurrencyWars):
             nonlocal previous
             label = locate(frame)
             point = observed_point(frame, label)
-            current = (label.text, point) if point is not None else None
+            current = (label.text, point, frame) if point is not None else None
             matched = (current is not None and previous is not None
                        and current[0] == previous[0]
+                       and same_display_frames(previous[2], frame)
                        and max(abs(a - b) for a, b in zip(current[1], previous[1])) <= 8)
             previous = current
             return matched
 
-        self._expect(stable, 12, message)
-        x, y = previous[1]
-        if not self._dispatch_input(auto.click_element, (x / 1920, y / 1080, 0, 0), "crop",
-                                    take_screenshot=False, need_ocr=False):
-            raise CurrencyWarsUnavailable(message)
+        dispatched = False
+
+        def mark_sent(*_):
+            nonlocal dispatched
+            dispatched = True
+
+        for _ in range(2):
+            previous = None
+            self._expect(stable, 12, message)
+            x, y = previous[1]
+            if self._dispatch_input(auto.click_element, (x / 1920, y / 1080, 0, 0), "crop",
+                                    take_screenshot=False, need_ocr=False, mark_sent=mark_sent):
+                return
+            if dispatched:
+                break
+        raise CurrencyWarsUnavailable(message)
 
     def _guide_label(self, frame, *labels, area):
         if screen.check_screen("guide5", take_screenshot=False):
@@ -399,10 +448,22 @@ class TouchCurrencyWars(CurrencyWars):
         return None
 
 
+def recognize_start_page(image):
+    import numpy as np
+    from module.ocr import ocr
+
+    if image.size == (1280, 720):
+        frame = TouchFrame.from_ocr(image, ocr.recognize_multi_lines(np.asarray(image)) or ())
+        if frame.currency_wars_start_page():
+            return frame.page.value
+    return None
+
+
 def run_loop(*, on_summary=None):
     war = TouchCurrencyWars(on_summary=on_summary)
+    deadline = war.run_deadline()
     while True:
         pause_ctl.checkpoint()
-        if not war.start(loop=True):
+        if not war.start(loop=True, run_deadline=deadline):
             log.error(f"货币战争自动刷取已停止，本轮已胜利 {war.wins} 局。请查看上一条对局记录。")
             return False

@@ -400,6 +400,7 @@ class Frame:
     shop_layout = ShopLayout()
     board_layout = BoardLayout()
     a820 = False
+    equipped_centers = ((1646, 817), (1731, 817), (1819, 817))
 
     def __init__(self, image: Image.Image, labels: tuple[Label, ...]):
         self.image = image
@@ -1670,8 +1671,12 @@ class Frame:
         return min(self.equipment_actions(),
                    key=lambda button: (button.text != "穿戴", button.point[1], button.point[0]), default=None)
 
+    @cached_property
+    def equipment_recommend(self):
+        return self.find(*DETAIL_RECOMMEND, area=DETAIL_EQUIP)
+
     def equipped_slots(self) -> tuple[np.ndarray, ...]:
-        return tuple(self.crop((x - 26, 790, x + 26, 844)) for x in (1646, 1731, 1819))
+        return tuple(self.crop((x - 26, y - 27, x + 26, y + 27)) for x, y in self.equipped_centers)
 
     def equipment_option(self, button: Label) -> Equipment:
         x, y = button.point
@@ -1690,9 +1695,9 @@ class Frame:
 
     def equipped_names(self) -> tuple[str | None, ...]:
         names = []
-        for x, mark in zip((1646, 1731, 1819), self.equipped_slots()):
+        for (x, y), mark in zip(self.equipped_centers, self.equipped_slots()):
             if mark.std(axis=(0, 1)).max() >= 28:
-                names.append(self._equipment_icon(x, 817))
+                names.append(self._equipment_icon(x, y))
         return tuple(names)
 
     def equipment_full(self) -> bool:
@@ -1709,6 +1714,8 @@ class Frame:
 
     def equipment_slots_changed(self, before) -> bool:
         # 推荐面板会盖住右侧材料栏。校验角色详情中穿戴槽实际变为物品图标。
+        if self.equipped_centers != before.equipped_centers:
+            return False
         return any(
             np.abs(previous.astype(np.int16) - current).mean() > 22
             and current.std(axis=(0, 1)).max() > 28
@@ -2097,8 +2104,8 @@ class Frame:
         return next(iter(grades)) if len(grades) == 1 else None
 
     def result_buttons(self, area):
-        return tuple(label.text for label in self.texts(area)
-                     if label.text in ("下一页", "下一步", "继续挑战", "前往结算", "返回货币战争"))
+        return frozenset(label.text for label in self.texts(area)
+                         if label.text in ("下一页", "下一步", "继续挑战", "前往结算", "返回货币战争"))
 
 
     def intro_button(self):

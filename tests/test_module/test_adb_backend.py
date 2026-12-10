@@ -1442,6 +1442,11 @@ def test_send_input_wakes_asleep_device_and_discards_stale_coordinates(adb, s1):
     assert controller._min_seq >= old_seq + 1
     assert controller._interactive is True
 
+    assert controller.send_input("tap", x=100, y=200) is False
+    assert not any(r["cmd"] == "tap" for r in s1.requests)
+    s1.sequence = old_seq + 1
+    assert controller.capture_frame(fresh=True)
+
     # 竞态场景：send_input 期间刚熄屏返回 device_asleep，应唤醒并同样返回 False 不复用旧坐标
     s1.tap_asleep_once = True
     assert controller.send_input("tap", x=100, y=200) is False
@@ -1790,3 +1795,55 @@ def test_capture_virtual_discards_stale_frame_after_overdue_freeze(adb, s1, monk
     captured = controller.capture_frame()
     assert captured
     assert controller.frame_sequence == s1.sequence
+
+
+@pytest.mark.parametrize("transition", ("move_back", "wake"))
+def test_old_input_frame_is_rejected_across_display_transitions(adb, s1, transition):
+    controller, _ = adb
+    assert controller.start_game_process()
+    first = controller.capture_frame()[0].info["adb_frame_seq"]
+    assert controller.capture_frame(fresh=True) is False
+    if transition == "move_back":
+        s1.event("task_display_changed", to=0)
+        s1.event("task_display_changed", to=controller.display_id)
+        s1.event("move_back_succeeded", first_frame_seq=first + 2)
+    else:
+        s1.event("device_wake", interactive_after=True, frame_seq=first)
+    observed = Mock()
+    with observe_input_dispatch(observed, frame_sequence=first):
+        assert not controller.send_input("tap", x=300, y=400)
+        s1.sequence = first + 2
+        current = controller.capture_frame(fresh=True)[0]
+        assert not controller.send_input("tap", x=300, y=400)
+    observed.assert_not_called()
+    with observe_input_dispatch(observed, frame_sequence=current.info["adb_frame_seq"]):
+        assert controller.send_input("tap", x=300, y=400)
+    assert sum(req["cmd"] == "tap" for req in s1.requests) == 1
+    observed.assert_called_once()
+
+
+def test_device_can_reject_a_transition_between_poll_and_touch(adb, s1, monkeypatch):
+    controller, _ = adb
+    s1.features.append("input_frame_guard")
+    controller.start_game_process()
+    frame = controller.capture_frame()[0]
+    initial = frame.info["adb_frame_seq"]
+    reply = s1.reply
+    sent = []
+
+    def transition(header):
+        if header["cmd"] == "tap":
+            sent.append(header["source_frame_seq"])
+            if header["source_frame_seq"] == initial:
+                return {"error": {"code": "stale_input_frame"}}, b""
+        return reply(header)
+
+    monkeypatch.setattr(s1, "reply", transition)
+    with observe_input_dispatch(Mock(), frame_sequence=initial):
+        assert not controller.send_input("tap", x=25, y=25)
+        assert not controller.send_input("tap", x=25, y=25)
+    s1.sequence += 1
+    fresh = controller.capture_frame(fresh=True)[0]
+    with observe_input_dispatch(Mock(), frame_sequence=fresh.info["adb_frame_seq"]):
+        assert controller.send_input("tap", x=25, y=25)
+    assert sent == [initial, initial + 1]

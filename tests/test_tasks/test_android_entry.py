@@ -505,7 +505,8 @@ def test_app_startup_recovers_only_after_confirmed_task_loss(entry, device, monk
 
     monkeypatch.setattr(adb_ready.screen, "get_current_screen", ready)
     controller = AdbGameController(SimpleNamespace(ui_profile="touch_720", adb_tap_ms=None), logger=log)
-    monkeypatch.setattr(controller, "_capture_virtual", lambda pixels, fresh: (9, object()))
+    image = Image.new("RGB", (1280, 720))
+    monkeypatch.setattr(controller, "_capture_virtual", lambda pixels, fresh: (9, image))
     monkeypatch.setattr(module.game, "get_game_controller", lambda backend: controller)
 
     bridge = Bridge()

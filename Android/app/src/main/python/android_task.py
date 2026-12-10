@@ -506,7 +506,11 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
         started = time.monotonic()
         startup_deadline = started + min(cfg.start_game_timeout * 60, 600)
         controller.start_game_process(recover_startup=True)
-        wait_for_game(controller, startup_deadline - time.monotonic(), recover_without_frame=controller.recover_game_start)
+        readiness = {"recover_without_frame": controller.recover_game_start}
+        if task == "CURRENCY_WARS":
+            from tasks.touch.currency_wars import recognize_start_page
+            readiness["recognize_task_page"] = recognize_start_page
+        wait_for_game(controller, startup_deadline - time.monotonic(), **readiness)
         controller.finish_game_startup()
         if bridge.isCancelled():
             raise RunStopRequested()

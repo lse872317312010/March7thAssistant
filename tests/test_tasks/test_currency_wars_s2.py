@@ -13516,3 +13516,87 @@ def test_touch_default_exp_rechecks_each_payment_until_level(monkeypatch, world,
         assert result is end
     if outcome in ("interrupted", "ambiguous_gold"):
         assert (stage, "经验") in war.deferred_operations
+
+
+def test_mobile_sale_closes_an_unrequested_detail_before_selecting_a_reserve(monkeypatch, world):
+    world.war.ui_profile = "touch_720"
+    wanted = slot("bench", 0, BAILU)
+    before = board_screen(portraits((wanted.point, 13)), (wanted,))
+    foreign = employee("那刻夏")
+    correct = employee("白露")
+    for panel in (foreign, correct):
+        panel.labels += (Label("出售", (1770, 917)),)
+    emptied = board_screen(CANVAS, (replace(wanted, unit=None, occupied=False),))
+    routes = {(foreign, (12, 12)): before, (before, wanted.point): correct, (correct, (1770, 917)): emptied}
+    state = drive(monkeypatch, world, foreign, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    assert world.war._sell_reserve(before, wanted) == (emptied, True)
+    assert state.clicks == [(Page.DETAIL, (12, 12)), (Page.BOARD, wanted.point), (Page.DETAIL, (1770, 917))]
+
+
+def test_mobile_board_invalidates_a_previously_empty_reserve_after_reading_details(monkeypatch, world):
+    world.war.ui_profile = "touch_720"
+    front, reserve = slot("front", 0, occupied=True), slot("bench", 0)
+    before = board_screen(portraits((front.point, 5)), (front, reserve))
+    after = board_screen(portraits((front.point, 5), (reserve.point, 8)),
+                         (front, replace(reserve, occupied=True)))
+    detail = employee("白露")
+    routes = {(before, front.point): detail, (detail, (12, 12)): after}
+    drive(monkeypatch, world, before, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    assert world.war._read_board(before) == (after, None)
+
+
+@pytest.mark.parametrize("reverse_ocr", (False, True))
+def test_mobile_result_waits_for_real_progress_and_stops_stuck_settlement(monkeypatch, world, reverse_ocr):
+    world.war.ui_profile = "touch_720"
+    title = ("对局未完成", 900, 255)
+    forward = ("下一页", 965, 990)
+    back = ("返回货币战争", 1495, 989)
+    before = page(Page.MATCH_RESULT, title, forward, back)
+    other = page(Page.MATCH_RESULT, title, back, forward) if reverse_ocr else before
+    state = drive(monkeypatch, world, other)
+    with pytest.raises(task.CurrencyWarsUnavailable, match="未确认翻页"):
+        world.war._play_with_restarts(before)
+    assert state.clicks == [(Page.MATCH_RESULT, (965, 990))] * 2
+    assert world.war.result is False and world.war.weekly_reward_pending
+    assert world.now[0] < 65
+
+
+@pytest.mark.parametrize("limit", (0, 1))
+def test_one_click_resumes_only_the_initial_live_game_and_shares_one_budget(monkeypatch, world, limit):
+    from tasks.touch import currency_wars as mobile
+
+    war = mobile.TouchCurrencyWars()
+    world.war = war
+    world.cfg.currencywars_strategy = policy.DEFAULT_STRATEGY
+    world.cfg.currencywars_time_limit = limit
+    monkeypatch.setattr(task, "get_ui_profile", lambda cfg: SimpleNamespace(name="touch_720"))
+    monkeypatch.setattr(mobile, "TouchCurrencyWars", lambda on_summary=None: war)
+    image = Image.new("RGB", (1280, 720))
+    playing = mobile.TouchFrame(image, labels(("备战阶段", 517, 31), ("1-1", 515, 70), ("前台区域", 961, 302),
+                                              ("后台区域", 961, 580), ("出战", 1792, 722), ("商店", 1790, 985)))
+    lobby = mobile.TouchFrame(image, ())
+    lobby.__dict__["page"] = Page.HOME
+    launches = []
+    deadlines = []
+    monkeypatch.setattr(war, "_observe", lambda: playing if not deadlines else lobby)
+    monkeypatch.setattr(war, "_enter_with_recovery", lambda frame, *, resume: launches.append(resume) or playing)
+    monkeypatch.setattr(war, "_save_failure", Mock())
+    monkeypatch.setattr(war, "_notify", Mock())
+
+    def play(frame):
+        assert frame is playing
+        deadlines.append(war.deadline)
+        world.now[0] += 45
+        war._check_budget()
+        title = "对局胜利" if len(deadlines) < 3 else "对局未完成"
+        war._record_match_result(mobile.TouchFrame(image, labels((title, 900, 255), ("下一页", 962, 991))))
+        return lobby
+
+    monkeypatch.setattr(war, "_play_with_restarts", play)
+    if limit:
+        with pytest.raises(task.CurrencyWarsBudgetExceeded):
+            mobile.run_loop()
+        assert deadlines == [60, 60] and launches == [False] and war.wins == 1
+    else:
+        assert not mobile.run_loop()
+        assert deadlines == [None, None, None] and launches == [False, False] and war.wins == 2

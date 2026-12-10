@@ -6,6 +6,16 @@ from math import isfinite
 _BACK_PAGES = frozenset(("RANK", "MODES", "WEEKLY"))
 
 
+def same_display_frames(previous, current):
+    """核对控件的两次设备采样必须不同，而且都在最近一次迁屏或唤醒之后。"""
+    current_info = getattr(current.image, "info", {})
+    sequence = current_info.get("adb_frame_seq")
+    if sequence is None:
+        return True
+    old_sequence = getattr(previous.image, "info", {}).get("adb_frame_seq")
+    return old_sequence is not None and current_info["adb_input_floor"] <= old_sequence < sequence
+
+
 def action_target(frame, action):
     """Return an observed point in Frame's shared 1920x1080 design coordinates.
 

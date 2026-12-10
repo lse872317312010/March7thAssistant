@@ -164,7 +164,7 @@ class _EnterTapWatch:
         )
 
 
-def wait_for_game(controller, timeout, *, recover=None, recover_without_frame=None):
+def wait_for_game(controller, timeout, *, recover=None, recover_without_frame=None, recognize_task_page=None):
     """点按标题进入，处理列车补给弹窗，等待游戏可操作。"""
     deadline = time.monotonic() + timeout
     cloud = None
@@ -177,6 +177,7 @@ def wait_for_game(controller, timeout, *, recover=None, recover_without_frame=No
     enter_watch = _EnterTapWatch()
     next_enter = 0.0
     next_recovery = 0.0
+    next_task_probe = 0.0
     while time.monotonic() < (cloud.deadline if cloud else deadline):
         if cloud:
             deadline = cloud.deadline
@@ -226,7 +227,14 @@ def wait_for_game(controller, timeout, *, recover=None, recover_without_frame=No
             elif cloud and cloud.handle(image, inputs):
                 time.sleep(0.35)
                 continue
-            elif recover is not None and max(next_enter, next_recovery) <= time.monotonic() < deadline:
+            elif recognize_task_page is not None and next_task_probe <= time.monotonic() < deadline:
+                with limit_input_deadline(deadline):
+                    recognized = recognize_task_page(image)
+                    pause_ctl.check_stop()
+                    if recognized and time.monotonic() < deadline:
+                        return recognized
+                next_task_probe = time.monotonic() + 1
+            if point is None and recover is not None and max(next_enter, next_recovery) <= time.monotonic() < deadline:
                 with limit_input_deadline(deadline):
                     recover()
                 next_recovery = time.monotonic() + 4
