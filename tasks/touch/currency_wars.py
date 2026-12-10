@@ -286,31 +286,56 @@ class TouchCurrencyWars(CurrencyWars):
             frame = self._prepare_a820_encounter(frame)
             if frame.page != Page.CHOICE or frame.choice != "遭遇节点":
                 return frame
+        stage = frame.stage
+        submitted = None
+
+        def same_encounter(f):
+            return f.page == Page.CHOICE and f.choice == "遭遇节点" and (stage is None or f.stage in (None, stage))
 
         def advanced(f):
-            return f.page in ACTIVE_PAGES and (f.page != Page.CHOICE or f.choice != "遭遇节点")
+            return f.page in ACTIVE_PAGES and not same_encounter(f)
 
-        def selected(f):
-            return bool(f.easiest_encounter and f.selected_encounter_x == f.easiest_encounter.point[0])
+        def selected_card(f):
+            if f.easiest_encounter and f.selected_encounter_x == f.easiest_encounter.point[0]:
+                return min(level for level, _ in f.encounter_levels), f.selected_encounter_x
+            return None
 
         def card(f):
-            if f.easiest_encounter and not selected(f):
+            if f.easiest_encounter and selected_card(f) is None:
                 return f.easiest_encounter.point
             return None
 
+        def confirmation(f):
+            point = f.encounter_submit_point()
+            if point is not None and (submitted is None or selected_card(f) == submitted):
+                return (point,)
+
+        def submit(f, point, *, mark_sent):
+            def mark_submit():
+                nonlocal submitted
+                submitted = selected_card(f)
+
+            return self._tap(f, point, mark_sent=mark_sent, before_click=mark_submit)
+
         try:
-            if not selected(frame):
-                frame = self._click_to(
-                    frame, card, lambda f: advanced(f) or (f.page == Page.CHOICE
-                                                          and f.choice == "遭遇节点" and selected(f)),
-                    "未确认手机遭遇卡片已选中", seconds=12, attempts=2,
+            for _ in range(3):
+                if selected_card(frame) is None:
+                    frame = self._click_to(
+                        frame, card, lambda f: advanced(f) or same_encounter(f) and selected_card(f) is not None,
+                        "未确认手机遭遇卡片已选中", seconds=12, attempts=2, same_view=same_encounter,
+                    )
+                    if advanced(frame):
+                        return frame
+                # 发出确认前可重新选卡；发出后只允许在同一难度、同一栏补点确认。
+                frame = self._action(
+                    frame, confirmation, submit,
+                    lambda f: advanced(f) or submitted is None and same_encounter(f) and card(f) is not None,
+                    "未确认手机遭遇选择后转场", seconds=14, attempts=2,
+                    same_view=same_encounter,
                 )
                 if advanced(frame):
                     return frame
-            return self._click_to(
-                frame, lambda f: f.encounter_submit_point(), advanced,
-                "未确认手机遭遇选择后转场", seconds=14, attempts=2,
-            )
+            raise CurrencyWarsUnavailable("遭遇卡选中状态反复变化，已保留现场")
         except CurrencyWarsRecoverable as error:
             raise CurrencyWarsUnavailable(f"遭遇选择未完成，已保留现场：{error}") from error
 

@@ -666,7 +666,11 @@ class CurrencyWars:
                     return frame
                 same_context = same_view(frame) if same_view else frame.action_context == context
                 if sent and not same_context and frame.page not in (Page.UNKNOWN, Page.CONFLICT):
-                    left_context = True
+                    # 手机上的关卡号偶尔只漏读一帧。该帧不点击，读回原页面和原关卡后仍可重试。
+                    missing_stage = (self.ui_profile == "touch_720" and same_view is None and context[1] is not None
+                                     and frame.action_context == (context[0], None, context[2]))
+                    if not missing_stage:
+                        left_context = True
                 target = locate(frame) if same_context and not left_context else None
                 stable = (target is not None and previous_target is not None
                           and (not track_control
@@ -1584,8 +1588,17 @@ class CurrencyWars:
         frame, slots = self._settle_identities(frame, slots, front_only=front_only, bench_only=bench_only)
         bought = None if front_only else self._purchased_slot(frame, slots)
         occupied, capacity = frame.capacity
-        board_page = frame.page
+        board_page, stage = frame.page, frame.stage
         a820 = bool(self.lineup and self.lineup.a820)
+        touch = self.ui_profile == "touch_720"
+        layout_frame = frame
+
+        def rescan(f, key):
+            self.slot_cache.pop(key, None)
+            self.moved_identities.pop(key, None)
+            log.debug(f"{stage}棋盘或{key[0]}第 {key[1] + 1} 格已变化，重新读盘")
+            return f, None
+
         scanned = []
         for slot in slots:
             if front_only and (slot.zone != "front" or frame.assigned_halo(slot.point)):
@@ -1610,10 +1623,18 @@ class CurrencyWars:
                 self.slot_cache[key] = SlotIdentity(portrait, name, output, mark.copy())
                 log.debug(f"{frame.stage}备战席第 {slot.index + 1} 格是刚买下的{name}，沿用商店里的姓名，不再打开详情")
             elif front or back or a820:
+                def same_card(f):
+                    return (f.page == board_page and f.stage == stage and f.capacity == (occupied, capacity)
+                            and f.slot_occupied(slot.point) and (
+                                cv2.absdiff(f.slot_mark(slot.point), mark).mean() <= IDENTITY_STABLE_DIFF
+                                or f.slot_portrait_score(slot.point, mark) >= IDENTITY_PORTRAIT_SCORE))
+
                 try:
-                    detail = self._open_detail(frame, slot)
+                    detail = self._open_detail(frame, slot, ready=same_card if touch else None)
                 except CurrencyWarsRecoverable as error:
-                    stage = frame.stage
+                    current = self.frame
+                    if touch and current is not None and current.page == board_page and not same_card(current):
+                        return rescan(current, key)
                     expected = frame.capacity
 
                     def same_slot(f):
@@ -1632,15 +1653,17 @@ class CurrencyWars:
                     frame = fresh
                     scanned.append(slot)
                     continue
+                if detail.page not in (Page.DETAIL, Page.PARTNER_DETAIL):
+                    return detail, None
+                frame = self._close_detail(detail)
+                if frame.page != board_page:
+                    return frame, None
+                if touch and not same_card(frame):
+                    return rescan(frame, key)
                 if detail.page == Page.PARTNER_DETAIL:
-                    frame = self._close_detail(detail)
-                    if frame.page != board_page:
-                        return frame, None
                     self.slot_cache[key] = SlotIdentity(portrait, Page.PARTNER_DETAIL if a820 else None, False, mark.copy())
                     scanned.append(replace(slot, blocked=True) if a820 else slot)
                     continue
-                if detail.page != Page.DETAIL:
-                    return detail, None
                 if slot.zone == "bench" and detail.employee_deployment_locked():
                     slot = replace(slot, blocked=True)
                     self.slot_cache.pop(key, None)
@@ -1652,9 +1675,6 @@ class CurrencyWars:
                 if name:
                     output = detail.employee_output(allow_dual=True) if self.lineup else detail.employee_output()
                     self.unit_outputs[name] = output
-                frame = self._close_detail(detail)
-                if frame.page != board_page:
-                    return frame, None
                 if not slot.blocked and frame.slot_occupied(slot.point):
                     # 读不出姓名的卡（如单字的开拓者）也按肖像记住，卡没换就不再重开详情。
                     current = frame.slot_mark(slot.point)
@@ -1676,6 +1696,10 @@ class CurrencyWars:
             cost = frame.card_cost(slot) if self.lineup and self.lineup.a820 and slot.zone == "bench" else None
             unit = strategy.Unit(name, front, back, stars, output, equipment=equipped, cost=cost)
             scanned.append(replace(slot, unit=unit))
+        if touch and frame is not layout_frame:
+            for slot in scanned:
+                if slot.unit and (not frame.slot_occupied(slot.point) or self._cached_identity(frame, slot) is None):
+                    return rescan(frame, (slot.zone, slot.index))
         # 读详情会多次切换画面，统一从返回棋盘后的同一帧确认光环。
         scanned = [replace(slot, unit=replace(slot.unit, has_halo=True))
                    if slot.zone == "front" and slot.unit and frame.assigned_halo(slot.point) else slot

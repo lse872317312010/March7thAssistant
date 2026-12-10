@@ -4055,6 +4055,32 @@ def test_unreadable_stage_on_the_same_board_is_not_a_fight_receipt(monkeypatch, 
     assert state.clicks == [(Page.BOARD, fight[1:])]
 
 
+@pytest.mark.parametrize("receipt", ("lost", "delayed", "next_stage", "other_page"))
+def test_touch_fight_rechecks_the_stage_after_the_first_tap(monkeypatch, world, receipt):
+    world.war.ui_profile = "touch_720"
+    fight = ("出战", 1817, 751)
+    ready = page(Page.BOARD, fight, stage="1-2", capacity=(3, 3))
+    ready.field_slots = lambda: (slot("front", 0, CORE),)
+    unreadable = page(Page.BOARD, fight, stage=None, capacity=(3, 3))
+    outcome = page(Page.BOARD, fight, stage="1-3") if receipt == "next_stage" else battle(True)
+    observations = []
+
+    def click(state, point):
+        assert state.frame is ready
+        if len(state.clicks) == 1:
+            if receipt == "other_page":
+                observations.extend([unreadable, page(Page.DETAIL, stage=ready.stage), *([ready] * 15), outcome])
+            else:
+                observations.extend([unreadable, ready if receipt == "lost" else outcome])
+        else:
+            state.frame = outcome
+
+    state = drive(monkeypatch, world, ready, click,
+                  lambda s: setattr(s, "frame", observations.pop(0)) if observations else None)
+    assert world.war._advance_board(ready, ready.board_advance) is outcome
+    assert state.clicks == [(Page.BOARD, fight[1:])] * (2 if receipt == "lost" else 1)
+
+
 @pytest.fixture
 def fuel_ticket_reward(monkeypatch, world):
     monkeypatch.setattr(task, "TASK_SECONDS", 60)
@@ -6923,6 +6949,44 @@ def test_touch_investment_retries_the_planned_column_when_title_taps_do_not_regi
     state = drive(monkeypatch, world, options, click)
     assert world.war._choose(options) is board
     assert [point for _, point in state.clicks] == [title_point] * 3 + [target, (960, 984)]
+
+
+@pytest.mark.parametrize("change", ("highlight_lost", "other_highlighted", "after_submit", "replacement_after_submit"))
+def test_touch_encounter_rechecks_the_highlight_until_confirmation_is_sent(monkeypatch, world, change):
+    from tasks.touch.currency_wars import TouchCurrencyWars, TouchFrame
+
+    world.war = TouchCurrencyWars()
+    image = Image.new("RGB", (1280, 720))
+    ImageDraw.Draw(image).rectangle((495, 640, 785, 680), fill="white")
+    words = labels(("遭遇其二", 594, 352), ("遭遇其一", 1326, 352), ("选择", 961, 990))
+
+    def encounter(highlight, captions=words):
+        frame = TouchFrame(image, captions)
+        frame.__dict__.update(page=Page.CHOICE, choice="遭遇节点", selected_encounter_x=highlight)
+        return frame
+
+    ready = encounter(1326)
+    changed = encounter(594 if change == "other_highlighted" else None)
+    replacement = encounter(1326, labels(("遭遇其三", 594, 352), ("遭遇其二", 1326, 352), ("选择", 961, 990)))
+    board = page(Page.BOARD, stage="1-3")
+    arriving = []
+
+    def click(state, point):
+        if point == (1326, 390):
+            state.frame = ready
+        elif point == (961, 990):
+            if state.frame is ready:
+                if change == "replacement_after_submit":
+                    arriving.extend([replacement] * 12 + [board])
+                else:
+                    arriving.extend([changed, changed, board] if change == "after_submit" else [board])
+
+    already_submitted = change in ("after_submit", "replacement_after_submit")
+    state = drive(monkeypatch, world, ready if already_submitted else changed, click,
+                  lambda s: setattr(s, "frame", arriving.pop(0)) if arriving else None)
+    assert world.war._play_step(ready) is board
+    expected = [(961, 990)] if already_submitted else [(1326, 390), (961, 990)]
+    assert [point for _, point in state.clicks] == expected
 
 
 def test_investment_confirmation_requires_an_enabled_button():
@@ -11103,6 +11167,55 @@ def employee(name, role="前台", stage="2-5"):
     detail = page(Page.DETAIL, (name, 1610, 228), (role, 1575, 279), stage=stage)
     detail.employee_output = lambda **_: False
     return detail
+
+
+@pytest.mark.parametrize("change", ("different_card", "before_open", "empty", "population", "stage",
+                                    "same_brighter", "partner"))
+def test_touch_board_scan_rechecks_the_card_when_closing_its_detail(monkeypatch, world, change):
+    world.war.ui_profile = "touch_720"
+    seat = slot("front", 0, occupied=True)
+    first = board_screen(portraits((seat.point, 11)), (seat,))
+    current_seat = slot("front", 0) if change == "empty" else seat
+    seed = 18 if change in ("different_card", "before_open", "partner") else 11
+    current = board_screen(portraits((seat.point, seed, 38 if change == "same_brighter" else 0)), (current_seat,),
+                           stage="2-6" if change == "stage" else first.stage)
+    if change == "population":
+        current.capacity = (1, 3)
+    detail = page(Page.PARTNER_DETAIL, stage=first.stage) if change == "partner" else employee("花火")
+    new_detail = employee("白露")
+    routes = {(first, seat.point): detail, (detail, (12, 12)): current,
+              (current, seat.point): new_detail, (new_detail, (12, 12)): current}
+    state = drive(monkeypatch, world, current if change == "before_open" else first,
+                  lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    frame, scanned = world.war._read_board(first)
+    assert frame is current
+    if change == "same_brighter":
+        assert scanned.slots[0].unit.name == "花火"
+        assert world.war._cached_identity(current, seat).name == "花火"
+    else:
+        assert scanned is None and ("front", 0) not in world.war.slot_cache
+        if change == "before_open":
+            assert not state.clicks
+        if change in ("different_card", "before_open", "partner"):
+            assert world.war._read_board(current)[1].slots[0].unit.name == "白露"
+            assert state.clicks.count((Page.BOARD, seat.point)) == (1 if change == "before_open" else 2)
+
+
+def test_touch_board_scan_rechecks_earlier_seats_after_reading_another_card(monkeypatch, world):
+    world.war.ui_profile = "touch_720"
+    left, right = slot("front", 0, occupied=True), slot("front", 1, occupied=True)
+    first = board_screen(portraits((left.point, 11), (right.point, 17)), (left, right))
+    current = board_screen(portraits((left.point, 18), (right.point, 17)), (left, right))
+    flower, healer, replacement = employee("花火"), employee("白露"), employee("知更鸟")
+    routes = {(first, left.point): flower, (flower, (12, 12)): first,
+              (first, right.point): healer, (healer, (12, 12)): current,
+              (current, left.point): replacement, (replacement, (12, 12)): current}
+    state = drive(monkeypatch, world, first, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    assert world.war._read_board(first) == (current, None)
+    assert ("front", 0) not in world.war.slot_cache
+    assert world.war.slot_cache["front", 1].name == "白露"
+    assert [s.unit.name for s in world.war._read_board(current)[1].slots] == ["知更鸟", "白露"]
+    assert state.clicks.count((Page.BOARD, right.point)) == 1
 
 
 def test_board_scan_keeps_an_unreadable_name_until_the_card_changes(monkeypatch, world):
