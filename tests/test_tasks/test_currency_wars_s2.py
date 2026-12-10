@@ -4028,6 +4028,33 @@ def test_visible_fight_remains_usable_when_only_the_deployment_count_raises(monk
     assert state.clicks == [(Page.BOARD, (1817, 751))]
 
 
+@pytest.mark.parametrize("population,front", [((1, 3), False), ((4, 3), True), ((0, 3), None)])
+def test_touch_fight_replans_if_the_latest_deployment_is_invalid(monkeypatch, world, population, front):
+    world.war.ui_profile = "touch_720"
+    fight = ("出战", 1817, 751)
+    ready = page(Page.BOARD, fight, stage="1-2", capacity=(3, 3))
+    ready.field_slots = lambda: (slot("front", 0, CORE),)
+    changed = page(Page.BOARD, fight, stage=ready.stage, capacity=population)
+    changed.field_slots = lambda: () if front is None else (slot("front", 0, occupied=front), slot("back", 0, CORE))
+    state = drive(monkeypatch, world, changed, lambda s, _: setattr(s, "frame", battle(True)))
+    assert world.war._advance_board(ready, ready.board_advance) is changed
+    assert state.clicks == []
+
+
+def test_unreadable_stage_on_the_same_board_is_not_a_fight_receipt(monkeypatch, world):
+    world.war.ui_profile = "touch_720"
+    fight = ("出战", 1817, 751)
+    ready = page(Page.BOARD, fight, stage="1-2", capacity=(3, 3))
+    ready.field_slots = lambda: (slot("front", 0, CORE),)
+    transient = page(Page.BOARD, fight, stage=None)
+    fighting = battle(True)
+    captures = iter([ready, transient, ready, ready])
+    state = drive(monkeypatch, world, ready, lambda s, _: setattr(s, "frame", fighting),
+                  lambda s: setattr(s, "frame", next(captures, s.frame)))
+    assert world.war._advance_board(ready, ready.board_advance) is fighting
+    assert state.clicks == [(Page.BOARD, fight[1:])]
+
+
 @pytest.fixture
 def fuel_ticket_reward(monkeypatch, world):
     monkeypatch.setattr(task, "TASK_SECONDS", 60)
@@ -6817,6 +6844,85 @@ def test_supply_retries_lost_input_only_after_confirming_the_unselected_card(mon
             world.war.start(resume=True)
         assert card_clicks == first_pass
         assert selected == {250, 1670}
+
+
+@pytest.mark.parametrize("scenario", ["preselected", "replacement", "rejected", "all_blocked"])
+def test_touch_investment_submits_only_the_current_strategy_choice(monkeypatch, world, scenario):
+    from tasks.touch.currency_wars import TouchCurrencyWars, TouchFrame
+
+    world.war = TouchCurrencyWars()
+    world.war.default_strategy = True
+    confirm = (960, 984)
+
+    def screen(names, enabled):
+        image = Image.new("RGB", (1280, 720))
+        if enabled:
+            ImageDraw.Draw(image).rectangle((600, 645, 680, 670), fill="white")
+        words = [("请选择投资策略", 960, 120), ("确认", *confirm)]
+        for name, x in zip(names, ui.INVESTMENT_CENTERS):
+            words.extend([(name, x, 490), ("我方小队恢复能量", x, 542)])
+        frame = TouchFrame(image, labels(*words))
+        assert frame.investment_titles() == names
+        return frame
+
+    safe = ("正能量", "大裁员", "现金为王")
+    blocked = ("全员晋升", "大裁员", "现金为王")
+    initial = screen(blocked if scenario == "all_blocked" else safe, scenario != "replacement")
+    replacement = screen(("全员晋升", "大裁员", "正能量"), True)
+    settled = page(Page.BOARD, stage="2-1")
+    first, third = (460, 490), (1460, 490)
+    chosen = []
+
+    def click(state, point):
+        if point == confirm:
+            state.frame = settled
+        elif point == first and scenario == "rejected" and not chosen:
+            chosen.append(point)
+            return False
+        else:
+            chosen.append(point)
+            if scenario == "replacement":
+                state.frame = replacement
+
+    state = drive(monkeypatch, world, initial, click)
+    if scenario == "all_blocked":
+        with pytest.raises(task.CurrencyWarsPageBlocked):
+            world.war._choose(initial)
+        assert not state.clicks
+        return
+    assert world.war._choose(initial) is settled
+    expected = {"preselected": [first], "replacement": [first, third], "rejected": [first, first]}
+    assert [point for _, point in state.clicks] == expected[scenario] + [confirm]
+
+
+def test_touch_investment_retries_the_planned_column_when_title_taps_do_not_register(monkeypatch, world):
+    from tasks.touch.currency_wars import TouchCurrencyWars, TouchFrame
+
+    world.war = TouchCurrencyWars()
+    world.war.default_strategy = True
+    title_point = (1482, 477)
+    words = labels(("请选择投资策略", 960, 120), ("积攒收益", 460, 490), ("获得2金币。", 460, 540),
+                   ("大裁员", 960, 490), ("出售我方角色", 960, 540),
+                   ("正能量", *title_point), ("我方小队恢复能量", 1460, 540), ("确认", 960, 984))
+    image = Image.new("RGB", (1280, 720))
+    options = TouchFrame(image, words)
+    enabled = image.copy()
+    ImageDraw.Draw(enabled).rectangle((600, 645, 680, 670), fill="white")
+    selected = TouchFrame(enabled, words)
+    for frame in (options, selected):
+        frame.uncollected_investment_columns = frozenset({2})
+    target = options.investment_card_point(2)
+    board = page(Page.BOARD)
+
+    def click(state, point):
+        if point == (960, 984):
+            state.frame = board
+        elif point != title_point:
+            state.frame = selected
+
+    state = drive(monkeypatch, world, options, click)
+    assert world.war._choose(options) is board
+    assert [point for _, point in state.clicks] == [title_point] * 3 + [target, (960, 984)]
 
 
 def test_investment_confirmation_requires_an_enabled_button():

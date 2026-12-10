@@ -4533,11 +4533,19 @@ class CurrencyWars:
             button = f.board_advance
             return button.point if button is not None and button.text == fight.text else None
 
+        def advanced_or_replan(f):
+            if f.page not in PLAY_PAGES | {Page.CONFIRM_FIGHT}:
+                return False
+            if f.page != Page.BOARD and (f.page != Page.SHOP or self.default_strategy):
+                return True
+            if f.stage is not None and f.stage != stage:
+                return True
+            # 同一个出战按钮可能仍在，但最新棋盘已经不能出战。把这一帧交还给部署流程。
+            return (self.ui_profile == "touch_720" and fight.text == "出战" and f.page == Page.BOARD
+                    and f.stage == stage and self._deployment_blocks_fight(f))
+
         return self._click_to(
-            frame, advance,
-            lambda f: f.page in PLAY_PAGES | {Page.CONFIRM_FIGHT}
-            and (f.page != Page.BOARD and (f.page != Page.SHOP or self.default_strategy)
-                 or f.stage != stage),
+            frame, advance, advanced_or_replan,
             f"点击{fight.text}后未确认离开当前备战节点", seconds=22, attempts=2,
             before_click=self._mark_battle_entry if fight.text == "出战" or fight.text.startswith("跳过") else None,
         )
@@ -4555,7 +4563,7 @@ class CurrencyWars:
             log.debug(f"出战前暂未识别部署人数：{error}")
             capacity = None
         return (bool(slots) and not any(s.occupied for s in slots if s.zone == "front")
-                or capacity is not None and capacity[0] > capacity[1])
+                or capacity is not None and (capacity[0] == 0 or capacity[0] > capacity[1]))
 
     def _advance_existing_team(self):
         frame = self._observe()
@@ -4973,8 +4981,6 @@ class CurrencyWars:
             attempted += 1
             if candidate is not None and dialog == "补给阶段":
                 self.supply_attempted[candidate.point[0]] = f.supply_selection()
-            if candidate is not None and on_select is not None:
-                on_select(f, candidate.point)
 
         def send_confirmation(f, point, mark_sent, *, count_attempt=False):
             def before_click():
@@ -4990,6 +4996,10 @@ class CurrencyWars:
                 return send_confirmation(f, confirm(f), mark_sent, count_attempt=True)
             log.info(f"{dialog or page.value}：选择「{candidate.text}」")
             result = self._tap(f, candidate.point, mark_sent=mark_sent, before_click=lambda: mark_choice(f, candidate))
+            if result is False:
+                return False
+            if on_select is not None:
+                on_select(f, candidate.point)
             if confirm is None:
                 return result
             current = self._observe()
@@ -5021,6 +5031,7 @@ class CurrencyWars:
         selected_layout = ()
         selected_group = ()
         a820 = self.lineup is not None and self.lineup.a820
+        verify_selection = a820 or self.ui_profile == "touch_720"
 
         def same_investment(f):
             return f.page == Page.CHOICE and f.choice == title and (stage is None or f.stage in (None, stage))
@@ -5037,11 +5048,14 @@ class CurrencyWars:
                     return ui.Label("投资卡牌", f.investment_card_point(column))
             return None
 
+        def card_column(f, point):
+            return min(range(len(ui.INVESTMENT_CENTERS)),
+                       key=lambda i: abs(f.investment_card_point(i)[0] - point[0]))
+
         def remember_selection(f, point):
             nonlocal selected_layout, selected_group
-            if a820:
-                column = min(range(len(ui.INVESTMENT_CENTERS)),
-                             key=lambda index: abs(f.investment_card_point(index)[0] - point[0]))
+            if verify_selection:
+                column = card_column(f, point)
                 selected_layout = f.investment_titles()
                 selected_group = next(group for group in f.investment_groups if column in group)
 
@@ -5063,8 +5077,16 @@ class CurrencyWars:
             return updated
 
         def enabled_confirmation(f):
-            if previous_titles is not None or a820 and (not selected_group or selected_layout != f.investment_titles()):
+            if previous_titles is not None:
                 return None
+            if verify_selection:
+                if (selected_group not in f.investment_groups
+                        or not self._blacklisted_investment_columns(f).isdisjoint(selected_group)):
+                    return None
+                titles = f.investment_titles()
+                if (a820 and titles != selected_layout
+                        or any(titles[i] != selected_layout[i] for i in selected_group)):
+                    return None
             return f.investment_confirm(enabled_only=True)
 
         def confirm(f):
@@ -5111,6 +5133,11 @@ class CurrencyWars:
             if button := enabled_confirmation(f):
                 return button.point, None
             blocked = self._blacklisted_investment_columns(f)
+            # 卡名点不动时改点这张卡的中央；当前布局仍有策略首选，就不能换成左边第一张。
+            if self.ui_profile == "touch_720" and (preferred := self._choice_option(f)) is not None:
+                column = card_column(f, preferred.point)
+                if column not in blocked:
+                    return f.investment_card_point(column), column
             for column in range(next_column, len(ui.INVESTMENT_CENTERS)):
                 if column not in blocked:
                     return f.investment_card_point(column), column
@@ -5122,8 +5149,12 @@ class CurrencyWars:
             log.info(f"「{title}」尝试第 {next_column} 张卡的固定位置")
 
         def send_fixed(f, point, column, *, mark_sent):
-            before_click = (lambda: remember_confirmation(f)) if column is None else (lambda: mark_card(column))
-            return self._tap(f, point, mark_sent=mark_sent, before_click=before_click)
+            if column is None:
+                return self._tap(f, point, mark_sent=mark_sent, before_click=lambda: remember_confirmation(f))
+            delivered = self._tap(f, point, mark_sent=mark_sent, before_click=lambda: mark_card(column))
+            if delivered is not False:
+                remember_selection(f, point)
+            return delivered
 
         try:
             updated = self._action(
