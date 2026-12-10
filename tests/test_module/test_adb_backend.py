@@ -1839,11 +1839,62 @@ def test_device_can_reject_a_transition_between_poll_and_touch(adb, s1, monkeypa
         return reply(header)
 
     monkeypatch.setattr(s1, "reply", transition)
-    with observe_input_dispatch(Mock(), frame_sequence=initial):
+    dispatched = Mock()
+    with observe_input_dispatch(dispatched, frame_sequence=initial):
         assert not controller.send_input("tap", x=25, y=25)
         assert not controller.send_input("tap", x=25, y=25)
+    dispatched.assert_not_called()
     s1.sequence += 1
     fresh = controller.capture_frame(fresh=True)[0]
     with observe_input_dispatch(Mock(), frame_sequence=fresh.info["adb_frame_seq"]):
         assert controller.send_input("tap", x=25, y=25)
     assert sent == [initial, initial + 1]
+
+
+@pytest.mark.parametrize("command,code", (("tap", "sdk_window_active"), ("swipe", "stale_input_frame"),
+                                          ("swipe", "game_not_on_display")))
+def test_device_preflight_rejection_preserves_the_input_attempt(adb, s1, monkeypatch, command, code):
+    controller, _ = adb
+    s1.features.append("input_frame_guard")
+    assert controller.start_game_process()
+    seq = controller.capture_frame()[0].info["adb_frame_seq"]
+    reply = s1.reply
+    received = []
+    params = {"x": 25, "y": 25} if command == "tap" else {"points": [[12, 25], [40, 25]], "duration_ms": 100}
+
+    def reject_old_frame(request):
+        if request["cmd"] == command:
+            received.append(request["source_frame_seq"])
+            if len(received) == 1:
+                return {"error": {"code": code}}, b""
+        return reply(request)
+
+    monkeypatch.setattr(s1, "reply", reject_old_frame)
+    reported = []
+    with observe_input_dispatch(reported.append, frame_sequence=seq):
+        assert not controller.send_input(command, **params)
+        assert not controller.send_input(command, **params)
+    assert reported == []
+    s1.sequence += 1
+    current = controller.capture_frame(fresh=True)[0]
+    with observe_input_dispatch(reported.append, frame_sequence=current.info["adb_frame_seq"]):
+        assert controller.send_input(command, **params)
+    assert len(reported) == 1
+    assert received == [seq, seq + 1]
+
+
+def test_sdk_popup_invalidates_coordinates_even_without_a_task_move(adb, s1):
+    controller, _ = adb
+    assert controller.start_game_process()
+    first = controller.capture_frame()[0].info["adb_frame_seq"]
+    s1.event("sdk_window_shown", display_id=0, frame_seq=first + 2)
+    s1.event("sdk_window_gone", frame_seq=first + 3)
+    with observe_input_dispatch(Mock(), frame_sequence=first):
+        assert not controller.send_input("tap", x=22, y=33)
+    s1.sequence = first + 3
+    assert not controller.capture_frame(fresh=True)
+    s1.sequence += 1
+    restored = controller.capture_frame(fresh=True)[0]
+    with observe_input_dispatch(Mock(), frame_sequence=restored.info["adb_frame_seq"]):
+        assert controller.send_input("tap", x=22, y=33)
+    assert sum(request["cmd"] == "tap" for request in s1.requests) == 1

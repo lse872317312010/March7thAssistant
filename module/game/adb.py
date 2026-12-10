@@ -18,7 +18,7 @@ from module.localization import tr
 from utils.pause import RunStopRequested, pause_ctl
 
 
-_TEMPORARY_INPUT_ERRORS = {"game_not_on_display", "sdk_window_active"}
+_TEMPORARY_INPUT_ERRORS = {"game_not_on_display", "sdk_window_active", "stale_input_frame"}
 _STARTUP_TASK_MISSING_MS = 1000
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _MULTI_DISPLAY_WARNING = b"[Warning] Multiple displays were found"
@@ -208,14 +208,16 @@ class AdbGameController(GameControllerBase):
                 self._invalidate_input_frame(event.get("frame_seq", 0) + 1)
         elif name == "task_display_changed":
             if self._game_display_id is not None and event.get("to") != self._game_display_id:
-                self._invalidate_input_frame()
+                self._invalidate_input_frame(event.get("frame_seq", 0) + 1)
             self._game_display_id = event.get("to")
             if self._game_display_id != self._display_id:
                 self._moving = False
         elif name in ("sdk_window_shown", "sdk_window_gone"):
+            self._invalidate_input_frame(event.get("frame_seq", 0) + 1)
             self._sdk_window = name == "sdk_window_shown"
             self._sdk_window_event = event if self._sdk_window else None
         elif name == "move_back_started":
+            self._invalidate_input_frame(event.get("frame_seq", 0) + 1)
             self._moving = True
         elif name in ("move_back_succeeded", "move_back_frame_timeout", "move_back_failed"):
             self._moving = False
@@ -706,7 +708,9 @@ class AdbGameController(GameControllerBase):
             raise
 
     def send_input(self, command, *, timeout=4, **params):
-        from module.automation.input_base import begin_input_dispatch, input_deadline, input_frame_sequence
+        from module.automation.input_base import (
+            input_deadline, input_deadline_reached, input_frame_sequence, record_input_dispatch,
+        )
 
         with self._lock:
             action = params.get("action")
@@ -737,6 +741,7 @@ class AdbGameController(GameControllerBase):
                 params["duration_ms"] = self._tap_ms
                 timeout += self._tap_ms / 1000
             release_confirmed = False
+            attempted_at = None
             try:
                 if action == "up":
                     # SDK 迁移或手动登录期间也要允许结束已经按下的触点。
@@ -744,13 +749,16 @@ class AdbGameController(GameControllerBase):
                     release_confirmed = response.get("delivered") is True
                 else:
                     pause_ctl.check_stop()
-                    if not begin_input_dispatch(time.monotonic()):
+                    now = time.monotonic()
+                    if input_deadline_reached(now):
                         return False
+                    attempted_at = now
                     response, _ = self._call(command, timeout=timeout, display_id=self._display_id, **params)
             except AdbError as error:
-                if error.code == "stale_input_frame":
+                # 这些回包来自设备注入前的检查。断线、回包丢失或手势中断仍须按可能已送达处理。
+                if error.code in _TEMPORARY_INPUT_ERRORS or error.code in ("device_asleep", "keyguard_locked"):
+                    attempted_at = None
                     self._invalidate_input_frame()
-                    return False
                 if error.code in _TEMPORARY_INPUT_ERRORS:
                     return False
                 if error.code == "device_asleep" and action != "up" and "auto_wake" in self.service_features():
@@ -764,6 +772,8 @@ class AdbGameController(GameControllerBase):
                     raise AdbError(error.code, tr("Android 拒绝触摸注入，请检查开发者选项中的「USB 调试（安全设置）」「禁止权限监控」等模拟点击相关开关是否开启")) from error
                 raise
             finally:
+                if attempted_at is not None:
+                    record_input_dispatch(attempted_at)
                 if action == "up":
                     # 本地放弃该触点，不代表设备已经释放。回执不确定时不重发 UP，
                     # 也不允许在同一会话继续注入；close 后才能重新连接。

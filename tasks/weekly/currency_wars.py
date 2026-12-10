@@ -334,7 +334,7 @@ class CurrencyWars:
         # 最近一次开始备战前移开指针的节点。
         self.pointer_parked_stage = None
         self.shop_catalog = None
-        # 刚买下的卡，以及本局读过详情的角色是否算输出。下次读盘只多出这一张时按商店的姓名记下，不再打开详情。
+        # 桌面可按唯一新增的备战卡位沿用商店姓名，手机仍核对新卡的详情。
         self.purchased_card = None
         self.unit_outputs: dict[str, bool] = {}
         self.halo_candidate = None
@@ -1565,7 +1565,7 @@ class CurrencyWars:
         return frame, slots
 
     def _refresh_moved_identities(self, frame, stale, stable_points):
-        """本节点拖动后记下的卡面取自落位动画。同一格在新画面里已稳定却仍对不上时，沿用拖动时确认的姓名并更新卡面。"""
+        """卡面在落位后稳定，核对拖动期间缓存的角色身份。"""
         for slot in stale:
             key = slot.zone, slot.index
             entry = self.slot_cache.get(key)
@@ -1573,15 +1573,21 @@ class CurrencyWars:
             if (entry is None or moved is None or moved[1] is not entry or moved[0] != frame.stage
                     or slot.point not in stable_points or self._cached_identity(frame, slot) is not None):
                 continue
+            if self.ui_profile == "touch_720":
+                # 卡面稳定只能证明动画结束。对不上原肖像时，读盘必须打开现在的角色详情。
+                del self.moved_identities[key]
+                del self.slot_cache[key]
+                continue
             mark = frame.slot_mark(slot.point)
             self.slot_cache[key] = entry._replace(portrait=cv2.resize(mark, (12, 12)).astype(np.int16), mark=mark.copy())
             del self.moved_identities[key]
             log.debug(f"{frame.stage}{slot.zone}第 {slot.index + 1} 格刚挪入的{entry.name}卡面已稳定，沿用姓名并更新卡面")
 
     def _purchased_slot(self, frame, slots):
-        """刚买下的卡落在买前空着的备战格。只多出这一张、且本局读过这名角色的详情时，沿用商店里的姓名。"""
+        """桌面可在唯一新增的格子复用商店姓名。手机上买卡合成与奖励角色入席可能同时发生。"""
         card, self.purchased_card = self.purchased_card, None
-        if card is None or card.stage != frame.stage or (output := self.unit_outputs.get(card.name)) is None:
+        if (self.ui_profile == "touch_720" or card is None or card.stage != frame.stage
+                or (output := self.unit_outputs.get(card.name)) is None):
             return None
         fresh = [slot for slot in slots if slot.zone == "bench" and slot.occupied and not slot.blocked
                  and slot.index in card.empty_bench]
@@ -1828,6 +1834,8 @@ class CurrencyWars:
         landed = self.moved_identities.get((source.zone, source.index))
         if named and not self.default_strategy and landed is not None and landed[0] == board.stage:
             frame = self._landed_card(frame, source)
+            if self.ui_profile == "touch_720" and self._cached_identity(frame, source) is None:
+                raise CurrencyWarsActionUnready(f"{source.unit.name}落位后的卡面已变化，需要重新识别")
         upgrade = strategy.stronger_bench_copy(board, source) if sends_to_bench and not self.default_strategy else None
         next_move = self.deployment_moves[1:2]
         replacing_same_name = bool(upgrade and next_move and next_move[0][0] == upgrade
@@ -1899,13 +1907,14 @@ class CurrencyWars:
                 return False
             if restores_halo and not f.assigned_halo(destination.point):
                 return False
-            if not f.slot_occupied(source.point):
-                return not (restore or restores_halo) or f.slot_portrait_matches(destination.point, portrait)
-            if source.zone != "bench" or cv2.absdiff(f.slot_mark(source.point), portrait).mean() <= 27:
+            empty = not f.slot_occupied(source.point)
+            if not empty and (source.zone != "bench" or cv2.absdiff(f.slot_mark(source.point), portrait).mean() <= 27):
                 return False
-            # 备战位被补入时，手机人口增加、目标格占用或同星都无法说明到位的是刚拖的角色。
+            # 空位和人口变化不能确认手机上到位的是哪名角色。
             if self.ui_profile == "touch_720":
-                return f.slot_portrait_matches(destination.point, portrait)
+                return f.moved_portrait_matches(destination.point, portrait)
+            if empty:
+                return not (restore or restores_halo) or f.slot_portrait_matches(destination.point, portrait)
             return (overflow_deploy or f.slot_portrait_matches(destination.point, portrait)
                     or self.default_strategy and wanted != board.used and source.unit.stars is not None
                     and self._card_stars(f, destination) == source.unit.stars)
@@ -1941,8 +1950,9 @@ class CurrencyWars:
             after = cv2.resize(updated.slot_mark(destination.point), (12, 12)).astype(np.int16)
             key = destination.zone, destination.index
             self.slot_cache.pop(key, None)
-            # 原位已空而目标格新占用，落下的就是拖动的这张卡。备战席和场上卡面大小不同，不必再比肖像。
-            if named and (not updated.slot_occupied(source.point) or np.abs(before - after).mean() < 32
+            # 手机回执已经核对落位肖像；桌面继续按卡位或卡面变化确认。
+            if named and (self.ui_profile == "touch_720" or not updated.slot_occupied(source.point)
+                          or np.abs(before - after).mean() < 32
                           or updated.slot_portrait_matches(destination.point, portrait)):
                 entry = SlotIdentity(after, source.unit.name, source.unit.output,
                                      updated.slot_mark(destination.point).copy())
@@ -2185,7 +2195,7 @@ class CurrencyWars:
             boxes = self._box_count(frame)
             anchor = candidates[0]
             swept = None
-            missing = False
+            missing = None
 
             def sweep(f):
                 nonlocal swept
@@ -2207,13 +2217,15 @@ class CurrencyWars:
                 if blocked(f) or f.page in PREP_OVERLAYS:
                     return True
                 if f.page != Page.BOARD or f.stage != stage:
-                    missing = False
+                    missing = None
                     return False
                 visible = available(f)
-                fewer = len(visible) < len(orbs)
-                gone = fewer and not any(nearby(anchor, p) for p in visible)
-                disappeared = missing and gone if touch else fewer
-                missing = gone
+                if touch:
+                    gone = not any(nearby(anchor, p) for p in visible)
+                    disappeared = gone and missing is not None and same_display_frames(missing, f)
+                    missing = f if gone else None
+                else:
+                    disappeared = len(visible) < len(orbs)
                 return (
                     disappeared or gold is not None and f.gold is not None and f.gold > gold
                     or len(f.inventory_items()) > items
@@ -6809,14 +6821,38 @@ class CurrencyWars:
                 return frame
         before = frame
         before_buttons = before.result_buttons(button_area).intersection(actions)
+        touch = self.ui_profile == "touch_720"
+        before_action = result_button(before).text
+        pending_step = None
+
+        def target(f):
+            button = result_button(f)
+            if button is not None and (not touch or button.text == before_action):
+                return button.point
 
         def next_result(f):
+            nonlocal pending_step
             if not ending_saved_match:
                 self._record_match_result(f)
             if f.page not in later:
+                pending_step = None
                 return False
             if f.page != before.page:
                 return True
+            if touch:
+                button = result_button(f)
+                if button and (button.text not in before_buttons or
+                               f.page == Page.MATCH_RESULT and before.result_heading and f.result_heading
+                               and f.result_heading != before.result_heading):
+                    return True
+                if button is None or button.text == before_action:
+                    pending_step = None
+                    return False
+                # 仅剩原先的次要按钮，可能是主按钮漏字。等两帧都确认，再进入下一步。
+                confirmed = (pending_step is not None and pending_step[0] == button.text
+                             and same_display_frames(pending_step[1], f))
+                pending_step = button.text, f
+                return confirmed
             buttons = f.result_buttons(button_area).intersection(actions)
             if buttons and buttons != before_buttons:
                 return True
@@ -6824,7 +6860,7 @@ class CurrencyWars:
                     and f.result_heading and f.result_heading != before.result_heading)
 
         try:
-            return self._click_to(frame, lambda f: ui.point(result_button(f)), next_result,
+            return self._click_to(frame, target, next_result,
                                   "结算页未确认转场", seconds=16, attempts=2, retry_after=5)
         except CurrencyWarsRecoverable as error:
             if self.ui_profile != "touch_720" or ending_saved_match:

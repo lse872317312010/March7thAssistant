@@ -12268,6 +12268,32 @@ def test_touch_orb_receipt_tracks_the_swept_target_and_preserves_other_rewards(m
     assert world.war.unconfirmed_orbs == {}
 
 
+def test_touch_orb_receipt_when_another_crystal_appears_during_the_sweep(monkeypatch, world):
+    world.war.ui_profile = "touch_720"
+    original, new = (1550, 285), (1360, 285)
+    stage = "2-4"
+
+    def board_with(*orbs):
+        frame = page(Page.BOARD, stage=stage, gold=76, capacity=(7, 7))
+        frame.reward_orbs = lambda: orbs
+        frame.inventory_items = lambda: ()
+        return frame
+
+    first, second, done = board_with(original), board_with(new), board_with()
+    state = drive(monkeypatch, world, first)
+    sweeps = []
+
+    def drag(start, end, **kwargs):
+        sweeps.append(start)
+        state.frame = second if len(sweeps) == 1 else done
+        return True
+
+    world.auto.drag_mouse.side_effect = drag
+    assert world.war._gather(first) is done
+    assert len(sweeps) == 2 and sweeps[0] != sweeps[1]
+    assert world.war.unconfirmed_orbs[stage] == []
+
+
 @pytest.mark.parametrize("profile", ("pc_1080", "touch_720"))
 def test_orb_hit_that_drops_a_box_is_confirmed_without_waiting(monkeypatch, world, profile):
     """复现 2026-11-21 第 11 局 1-9：这一下扫出武装箱，奖励区的晶矿还在，金币、物品和角色都没变，等满时限后
@@ -13559,6 +13585,89 @@ def test_mobile_result_waits_for_real_progress_and_stops_stuck_settlement(monkey
     assert state.clicks == [(Page.MATCH_RESULT, (965, 990))] * 2
     assert world.war.result is False and world.war.weekly_reward_pending
     assert world.now[0] < 65
+
+
+@pytest.mark.parametrize("missed", ("下一页", "返回货币战争"))
+def test_mobile_result_does_not_advance_on_one_missing_button(monkeypatch, world, missed):
+    world.war.ui_profile = "touch_720"
+    title = ("对局未完成", 900, 255)
+    buttons = (("下一页", 965, 990), ("返回货币战争", 1495, 989))
+    full = page(Page.MATCH_RESULT, title, *buttons)
+    partial = page(Page.MATCH_RESULT, title, *(b for b in buttons if b[0] != missed))
+    home = page(Page.HOME)
+    captures = []
+
+    def flicker(state):
+        world.now[0] += 0.2
+        captures.append(state.frame)
+        if state.frame is not home:
+            missing_now = len(captures) == 2 or missed == "返回货币战争" and len(captures) % 2 == 0
+            state.frame = partial if missing_now else full
+
+    def advance(state, point):
+        if point == (965, 990):
+            state.frame = home
+
+    state = drive(monkeypatch, world, full, advance, flicker)
+    assert world.war._result_page(full) is home
+    assert state.clicks == [(Page.MATCH_RESULT, (965, 990))]
+
+
+@pytest.mark.parametrize("correct", (False, True))
+def test_touch_deployment_rechecks_who_landed_in_the_empty_target(monkeypatch, world, correct):
+    world.war.ui_profile = "touch_720"
+    source, target = slot("bench", 0, CER), slot("back", 0)
+    team = board(slot("front", 0, CORE), source, target, stage="1-1", used=1, capacity=2)
+    before = swap_screen(((("front", 0), CORE.name), (("bench", 0), CER.name)), capacity=(1, 2))
+    after = swap_screen(((("front", 0), CORE.name), (("back", 0), CER.name if correct else GUINAIFEN.name)),
+                        capacity=(2, 2))
+    state = drive(monkeypatch, world, before)
+    world.auto.drag_mouse.side_effect = lambda *args, **kwargs: setattr(state, "frame", after) or True
+    if correct:
+        assert world.war._move(before, team, source, target) is after
+        assert world.war.slot_cache[("back", 0)].name == CER.name
+    else:
+        with pytest.raises(task.CurrencyWarsReceiptTimeout):
+            world.war._move(before, team, source, target)
+        assert ("back", 0) not in world.war.slot_cache
+    world.auto.drag_mouse.assert_called_once()
+
+
+@pytest.mark.parametrize("scale", (0.83, 1.20))
+def test_landed_portrait_can_change_size_but_a_solid_colour_is_not_a_face(scale):
+    point = (900, 530)
+    original = portraits((point, 42))
+    mark = Frame(original, ()).slot_mark(point)
+    moved = CANVAS.copy()
+    tile = Image.fromarray(task.cv2.resize(mark, None, fx=scale, fy=scale))
+    moved.paste(tile, (point[0] - tile.width // 2 + 4, point[1] - tile.height // 2 - 8))
+    frame = Frame(moved, ())
+    assert frame.moved_portrait_matches(point, mark)
+    assert not frame.moved_portrait_matches(point, np.full_like(mark, (180, 30, 85)))
+
+
+@pytest.mark.parametrize("origin", ("move", "purchase"))
+def test_touch_read_board_checks_who_occupied_the_slot(monkeypatch, world, origin):
+    world.war.ui_profile = "touch_720"
+    target = slot("bench", 0, BAILU)
+    old = board_screen(portraits((target.point, 7)), (target,))
+    changed = board_screen(portraits((target.point, 85, 45)), (target,))
+    mark = old.slot_mark(target.point)
+    key = target.zone, target.index
+    entry = task.SlotIdentity(task.cv2.resize(mark, (12, 12)).astype(np.int16), BAILU.name, False, mark)
+    if origin == "move":
+        world.war.slot_cache[key] = entry
+        world.war.moved_identities[key] = old.stage, entry
+    else:
+        world.war.unit_outputs[BAILU.name] = False
+        world.war.purchased_card = task.PurchasedCard(old.stage, BAILU.name, frozenset({target.index}))
+    detail = employee("那刻夏")
+    routes = {(changed, target.point): detail, (detail, (12, 12)): changed}
+    state = drive(monkeypatch, world, changed, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    assert world.war._cached_identity(changed, target) is None
+    _, current = world.war._read_board(changed)
+    assert current.slots[0].unit.name == "那刻夏"
+    assert state.clicks == [(Page.BOARD, target.point), (Page.DETAIL, (12, 12))]
 
 
 @pytest.mark.parametrize("limit", (0, 1))

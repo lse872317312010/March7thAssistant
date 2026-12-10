@@ -1081,17 +1081,26 @@ class Frame:
         x, y = point
         return self.crop((x - 30, y - 31, x + 30, y + 30))
 
-    def slot_portrait_score(self, point: Point, previous: np.ndarray) -> float:
+    def slot_portrait_score(self, point: Point, previous: np.ndarray, *, scales=(1.0,)) -> float:
         x, y = point
         # 忽略卡边和星徽。拖放后角色卡可能抬起，允许肖像在目标格内偏移。
         face = previous[1:47, 6:54]
-        if face.std() < 12:
+        if face.std(axis=(0, 1)).max() < 12:
             return 0.0
         area = self.crop((x - 55, y - 67, x + 55, y + 48))
-        return float(cv2.matchTemplate(area, face, cv2.TM_CCOEFF_NORMED).max())
+        def score(scale):
+            template = face if scale == 1.0 else cv2.resize(face, None, fx=scale, fy=scale)
+            return float(cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED).max())
+
+        return max(score(scale) for scale in scales)
 
     def slot_portrait_matches(self, point: Point, previous: np.ndarray) -> bool:
         return self.slot_portrait_score(point, previous) >= 0.70
+
+    def moved_portrait_matches(self, point: Point, previous: np.ndarray) -> bool:
+        # 备战席和前后台的卡面大小不同，拖入或拖出后允许同一张肖像按比例缩放。
+        return (self.slot_portrait_matches(point, previous)
+                or self.slot_portrait_score(point, previous, scales=(0.83, 0.91, 1.10, 1.20)) >= 0.76)
 
     def deployed_copy(self, source: Slot, deployed: tuple[Slot, ...]) -> Slot | None:
         """同一肖像在前后台比备战席略大，卡片上抬时也会偏移。"""
