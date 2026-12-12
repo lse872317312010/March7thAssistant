@@ -191,7 +191,7 @@ def test_task_screen_ready_startup_checks_the_process_after_its_first_frame_fail
 
     monkeypatch.setattr(Screenshot, "get_window", window_disappears)
     monkeypatch.setattr(Screenshot, "take_screenshot", Mock(side_effect=screenshot))
-    auto = Mock(input_handler=game.auto.input_handler, window_title="星穹铁道")
+    auto = Mock(input_handler=game.auto.input_handler, window_title="星穹铁道", _screenshot_seq=0)
     auto.take_screenshot = MethodType(automation.Automation.take_screenshot, auto)
     auto._is_debug_enabled.return_value = False
     monkeypatch.setattr(game, "auto", auto)
@@ -591,14 +591,16 @@ def test_adb_start_keeps_waiting_after_a_transient_recovery_probe(startup, monke
 
     game, _, cfg = startup
     cfg.control_backend = "adb"
-    adb = Mock(capture_frame=Mock(side_effect=[("loading", (0, 0, 1280, 720), 1),
-                                              ("main", (0, 0, 1280, 720), 1)]))
+    loading_image = Image.new("RGB", (1280, 720), "gray")
+    main_image = Image.new("RGB", (1280, 720), "white")
+    adb = Mock(capture_frame=Mock(side_effect=[(loading_image, (0, 0, 1280, 720), 1),
+                                              (main_image, (0, 0, 1280, 720), 1)]))
     monkeypatch.setattr(game, "get_game_controller", Mock(return_value=adb))
     monkeypatch.setattr(adb_ready, "_load_template", lambda name: None)
     monkeypatch.setattr(adb_ready, "_match", lambda *args: None)
     startup_auto = SimpleNamespace()
     startup_screen = SimpleNamespace(check_screen=lambda *args, **kwargs: False, current_screen="main",
-                                     get_current_screen=lambda **kwargs: startup_auto.screenshot == "main")
+                                     get_current_screen=lambda **kwargs: startup_auto.screenshot is main_image)
     monkeypatch.setattr(adb_ready, "auto", startup_auto)
     monkeypatch.setattr(adb_ready, "screen", startup_screen)
     game.auto.find_element.side_effect = game.AdbError(code, "测试截图失败")
@@ -611,6 +613,7 @@ def test_adb_start_keeps_waiting_after_a_transient_recovery_probe(startup, monke
     else:
         game.start_game()
         assert adb.capture_frame.call_count == 2
+    game.auto.find_element.assert_called_once()
 
 
 @pytest.mark.parametrize("mode", ["master-off", "child-off", "already-running", "manual", "cloud"])

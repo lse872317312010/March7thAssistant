@@ -97,9 +97,15 @@ def test_strict_graph_stops_on_ordinary_exception(graph):
     auto.click_element.assert_called_once_with("first")
 
 
-def test_legacy_graph_keeps_best_effort_contract(graph):
+@pytest.mark.parametrize("receipts,expected", [
+    ([False, RuntimeError("failed"), True], False),
+    ([True, None, True], None),
+    ([None, False, True], False),
+    ([True, True, True], True),
+])
+def test_best_effort_graph_reports_result_after_all_operations(graph, receipts, expected):
     run, auto, _ = graph
-    auto.click_element.side_effect = [False, RuntimeError("failed"), True]
+    auto.click_element.side_effect = receipts
     assert run(["auto.click_element('first')", "auto.click_element('second')",
-                "auto.click_element('third')"]) is None
+                "auto.click_element('third')"]) is expected
     assert auto.click_element.call_count == 3

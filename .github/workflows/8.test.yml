@@ -8,6 +8,7 @@ on:
       - feature/android-desktop-parity
     paths:
       - "**/*.py"
+      - "Android/app/src/test/resources/ui-notice-cases.tsv"
       - "assets/locales/**"
       - "assets/docs/**"
       - "requirements.txt"
@@ -20,6 +21,7 @@ on:
       - main
     paths:
       - "**/*.py"
+      - "Android/app/src/test/resources/ui-notice-cases.tsv"
       - "assets/locales/**"
       - "assets/docs/**"
       - "requirements.txt"

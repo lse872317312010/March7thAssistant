@@ -212,6 +212,20 @@ def test_cloud_progress_goes_to_the_app_without_a_watchdog_log(entry):
     assert bridge.calls == [("cloudState", "queue", "预计等待时间，10～20分钟")]
 
 
+def test_startup_display_degraded_event_forwards_compact_json_to_app(entry):
+    bridge = Bridge()
+    session = entry._AppSession(Mock(closed=False), bridge)
+
+    session.record_event({
+        "event": "startup_display_degraded",
+        "details": {"template": "click_enter", "score": 0.676, "buffer_size": "960x540"},
+    })
+
+    assert len(bridge.calls) == 1
+    assert bridge.calls[0][0] == "startupDisplayDegraded"
+    assert json.loads(bridge.calls[0][1]) == {"template": "click_enter", "score": 0.676, "buffer_size": "960x540"}
+
+
 def test_game_exit_evidence_is_written_to_report_diagnostics_and_keeps_the_error_event(entry):
     bridge = Bridge()
     session = entry._AppSession(Mock(closed=False), bridge)
@@ -228,6 +242,52 @@ def test_game_exit_evidence_is_written_to_report_diagnostics_and_keeps_the_error
     assert any("native crash detail" in line for line in diagnostics)
     assert any("process_checks" in line and "not found" in line for line in diagnostics)
     assert ("gameEvent", "game_exited", -1) in bridge.calls
+    exit_details = [json.loads(call[1]) for call in bridge.calls if call[0] == "gameExitDetails"]
+    assert exit_details == [{"category": "crash"}]
+
+
+def test_game_exit_and_move_back_breaker_forward_structured_summary_to_app(entry):
+    bridge = Bridge()
+    session = entry._AppSession(Mock(closed=False), bridge)
+
+    session.record_event({
+        "event": "game_exited",
+        "pid": 14131,
+        "observation": {"exit_context": "pulled_to_primary_display", "pulled_to_primary_without_sdk": True},
+        "diagnostics": {
+            "status": "ok",
+            "assessment": {
+                "category": "system_force_stop",
+                "basis": "near_last_seen_exit_record",
+                "reason": 10,
+                "status": 0,
+                "caller_hint": "vivo_abe",
+            },
+        },
+    })
+    session.record_event({
+        "event": "move_back_failed",
+        "reason": "game_exited_after_move_back",
+        "final": True,
+        "pulled_to_primary": True,
+    })
+
+    summaries = [json.loads(call[1]) for call in bridge.calls if call[0] == "gameExitDetails"]
+    assert summaries == [
+        {
+            "category": "system_force_stop",
+            "basis": "near_last_seen_exit_record",
+            "caller_hint": "vivo_abe",
+            "reason": 10,
+            "status": 0,
+            "exit_context": "pulled_to_primary_display",
+            "pulled_to_primary": True,
+        },
+        {
+            "exit_context": "after_move_back",
+            "pulled_to_primary": True,
+        },
+    ]
 
 
 def record(level, message, **extra):
@@ -480,7 +540,8 @@ def test_mute_warning_allows_start_and_cleans_up_when_the_socket_survives(entry,
     ("stopped", "stopped", 0),
     ("cold", "success", 0),
 ])
-def test_app_startup_recovers_only_after_confirmed_task_loss(entry, device, monkeypatch, scenario, outcome, retry_requests):
+def test_app_startup_recovers_only_after_confirmed_task_loss(
+        entry, device, monkeypatch, monthly_startup_frames, scenario, outcome, retry_requests):
     from module.game import adb as adb_backend
     from module.game import adb_ready
 
@@ -505,7 +566,7 @@ def test_app_startup_recovers_only_after_confirmed_task_loss(entry, device, monk
 
     monkeypatch.setattr(adb_ready.screen, "get_current_screen", ready)
     controller = AdbGameController(SimpleNamespace(ui_profile="touch_720", adb_tap_ms=None), logger=log)
-    image = Image.new("RGB", (1280, 720))
+    image = Image.frombytes("RGB", (1280, 720), monthly_startup_frames["main"])
     monkeypatch.setattr(controller, "_capture_virtual", lambda pixels, fresh: (9, image))
     monkeypatch.setattr(module.game, "get_game_controller", lambda backend: controller)
 
@@ -1535,6 +1596,65 @@ def full_screen(color="white"):
     return Image.new("RGB", (1280, 720), color)
 
 
+def test_repeated_production_sequence_keeps_first_arrival_time_and_is_saved(entry, monkeypatch, tmp_path):
+    now = 100.0
+    monkeypatch.setattr(entry, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    bridge = Bridge()
+    handler = entry._TaskLog(bridge)
+    controller = SimpleNamespace(frame_sequence=1, capture_frame=Mock(side_effect=lambda: (full_screen(), (), 1)))
+    original = controller.capture_frame
+    restore = entry._remember_screens(handler, controller)
+    try:
+        controller.capture_frame()
+        assert handler.screen_time == 100000
+        now += 76.2
+        controller.capture_frame()
+        assert handler.screen_time == 100000
+        assert handler.screen_seq == 1
+        handler.capture_error_screen = Mock(return_value=False)
+        handler.keep_frame(int(now * 1000), "生产端停帧")
+    finally:
+        restore()
+    assert controller.capture_frame is original
+    assert any(call[:2] == ("log", "WARNING") and "76.2 秒" in call[2] and "seq=1" in call[2]
+               for call in bridge.calls)
+    saved = handler.save_frames(tmp_path)
+    assert saved[0]["frame_time"] == 100000
+    assert saved[0]["frame_seq"] == 1
+    assert json.loads((tmp_path / "frames.json").read_text(encoding="utf-8")) == saved
+
+
+def test_new_sequence_and_legacy_calls_refresh_cached_time(entry, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(entry, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    handler = entry._TaskLog(Bridge())
+    image = full_screen()
+    handler.remember_screen(image, seq=1)
+    now += 10
+    handler.remember_screen(image, seq=2)
+    assert handler.screen_time == 110000 and handler.screen_seq == 2
+    now += 10
+    handler.remember_screen(image)
+    assert handler.screen_time == 120000 and handler.screen_seq is None
+    now += 10
+    handler.remember_screen(image)
+    assert handler.screen_time == 130000
+
+
+@pytest.mark.parametrize("seq", [None, 0, -1, True, "1"])
+def test_invalid_sequence_preserves_legacy_cache_timestamp_behavior(entry, monkeypatch, tmp_path, seq):
+    now = 100.0
+    monkeypatch.setattr(entry, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    handler = entry._TaskLog(Bridge())
+    image = full_screen()
+    handler.remember_screen(image, seq=seq)
+    now += 10
+    handler.remember_screen(image, seq=seq)
+    assert handler.screen_time == 110000 and handler.screen_seq is None
+    handler.keep_frame(111000, "缓存截图")
+    assert "frame_seq" not in handler.save_frames(tmp_path)[0]
+
+
 @pytest.mark.parametrize("scenario", ["fresh", "timeout", "exception", "bad_frame", "late", "stopped",
                                      "stop_during_capture", "outer_error_stop", "nested_error"])
 def test_error_frame_refreshes_after_only_cropped_screens(entry, device, monkeypatch, tmp_path, scenario):
@@ -2172,3 +2292,37 @@ def test_runtime_frame_timeout_collects_evidence_once_on_exit(entry, device, mon
         call[:2] == ("log", "DEBUG") and "process_state" in call[2] and "do_freezer_trap" in call[2]
         for call in bridge.calls
     )
+
+
+def test_privacy_scrubs_email_and_skips_saving_sensitive_login_frames(entry, tmp_path):
+    from utils.privacy import is_sensitive_login_screen, scrub_text
+
+    assert scrub_text("account user.name@example.com phone 13800138000 UID:100937547") == (
+        "account ***@*** phone *********** UID:***"
+    )
+    login_lines = [
+        [[[300, 200], [600, 200], [600, 240], [300, 240]], ("账号密码登录", 0.99)],
+        [[[300, 260], [600, 260], [600, 290], [300, 290]], ("请输入短信验证码", 0.98)],
+    ]
+    assert is_sensitive_login_screen(login_lines) is True
+    assert is_sensitive_login_screen([[[[10, 10], [80, 10], [80, 30], [10, 30]], ("自动登录中", 0.99)]]) is False
+
+    handler = entry._TaskLog(Bridge())
+    handler.remember_screen(full_screen("white"))
+    handler.emit(record(logging.ERROR, "检测到游戏弹出登录或安全验证页面，需要手动处理"))
+    ocr = Mock()
+    ocr.recognize_multi_lines.return_value = login_lines
+
+    saved = handler.save_frames(tmp_path / "sensitive", ocr)
+    assert saved == []
+    assert handler.skipped_sensitive_frames == 1
+    assert not (tmp_path / "sensitive").exists()
+
+    # OCR 不可用但错误信息明确指向手动登录时同样 fail-closed 跳过落盘。
+    handler2 = entry._TaskLog(Bridge())
+    handler2.remember_screen(full_screen("white"))
+    handler2.emit(record(logging.ERROR, "游戏需要手动登录，请在设备上完成后重试"))
+    saved2 = handler2.save_frames(tmp_path / "fail_closed", ocr=None)
+    assert saved2 == []
+    assert handler2.skipped_sensitive_frames == 1
+    assert not (tmp_path / "fail_closed").exists()
