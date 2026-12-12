@@ -5,6 +5,7 @@ from functools import cached_property
 from module.automation import auto
 from module.logger import log
 from module.screen import screen
+from tasks.touch import currency_wars_ocr as recognition
 from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsReadTimeout, CurrencyWarsRecoverable, CurrencyWarsUnavailable
 from tasks.weekly.currency_wars_touch import observed_point, same_display_frames
 from tasks.weekly.currency_wars_ui import (
@@ -16,27 +17,32 @@ from utils.pause import pause_ctl
 
 class TouchFrame(Frame):
     encounter_centers = (594, 1326)
-    active_exit_settle_area = (470, 755, 930, 840)
-    temporary_leave_area = (990, 755, 1450, 840)
+    rechecked_exit = False
+    active_exit_settle_area = recognition.EXIT_SETTLE.area
+    temporary_leave_area = recognition.EXIT_LEAVE.area
     shop_layout = ShopLayout(
-        stage=(28, 30, 203, 140), refresh=(1690, 537, 1882, 625),
+        stage=recognition.SHOP_STAGE, refresh=recognition.SHOP_REFRESH,
         refresh_cost=(1789, 616, 1846, 666),
         left=219, pitch=336, top=-28, scale=1.25,
     )
     board_layout = BoardLayout(
-        shop=(1690, 945, 1885, 1025),
+        shop=recognition.SHOP_TOGGLE,
         gold=(1790, 874, 1869, 938), gold_digits=(1800, 880, 1863, 937),
         gold_single=(1803, 881, 1859, 936), coin=(1692, 869, 1806, 944),
         hp=(1362, 48, 1454, 94), xp=(45, 799, 220, 868),
         xp_gain=(35, 735, 230, 800), level=(61, 858, 207, 927),
         exp=(75, 920, 193, 967), xp_cost=(141, 977, 188, 1022),
-        front_label=(850, 284, 1100, 325),
+        front_label=recognition.FRONT.area,
         front_x=(730, 883, 1037, 1190), front_y=397, back_y=670, back_pitch=153,
         bench_y=899, bench_points=tuple((310 + 156 * i, 899) for i in range(9)),
         bench_box=(236, 925, 1640, 981), bench_role_x=47, bench_role_y=-13,
         bench_cost_offset=15, bench_star_offset=9,
     )
 
+    @property
+    def stage_area(self):
+        # 手机上的备战标题中心在 y≈31，整屏 OCR 的分框稍高就会落在桌面区域外。
+        return self.shop_layout.stage if self.shop_open else recognition.BOARD_STAGE
 
     @cached_property
     def easiest_encounter(self):
@@ -75,13 +81,28 @@ class TouchFrame(Frame):
         return self.enabled_button(button) if enabled_only else button
 
     @cached_property
+    def exit_overlay(self):
+        # 弹窗可能只识别到部分文字。不能把弹窗背后的棋盘、商店或结算当作当前层。
+        if (self.has("中断挑战并保存当前进度", "选择放弃挑战将放弃", area=(580, 270, 1670, 515), contains=True)
+                or self.has("暂时离开", area=(440, 675, 1490, 894))):
+            return True
+        if self.has("结算并重置进度", "确定结束进程", area=(740, 377, 1490, 465), contains=True):
+            return False
+        return bool(recognition.EXIT_TITLE.matches(self) or self.has("放弃并结算", area=(440, 675, 1490, 894)))
+
+    @cached_property
     def end_match_confirm_area(self):
-        if (self.has("提示", area=(670, 251, 810, 330))
-                and self.has("中断挑战并保存当前进度", area=(680, 335, 1590, 444), contains=True)
-                and self.find("放弃并结算", area=self.active_exit_settle_area)
-                and self.find("暂时离开", area=self.temporary_leave_area)):
+        if self.exit_overlay:
+            for marker in recognition.EXIT:
+                hits = marker.matches(self)
+                if len(hits) != 1 or hits[0].confidence < 0.70:
+                    return None
             return self.active_exit_settle_area
         return super().end_match_confirm_area
+
+    def enabled_button(self, label):
+        # 缺字的退局弹窗只允许关闭，不能放弃对局或暂时离开。
+        return None if self.rechecked_exit else super().enabled_button(label)
 
     def exit_dialog_close_point(self):
         if self.end_match_confirm_area == self.active_exit_settle_area:
@@ -89,13 +110,17 @@ class TouchFrame(Frame):
         return None
 
     @cached_property
+    def summary_layout(self):
+        # 三组独立区域至少命中两组，不用翻页按钮推断胜负。
+        return sum((
+            self.has("奖励信息", "对手信息", area=(130, 460, 660, 620)),
+            self.has("我的阵容", area=(705, 285, 1040, 435)),
+            self.has("积分", "晋升点", area=(95, 630, 360, 940)),
+        )) >= 2
+
+    @cached_property
     def result_title_area(self):
-        # 手机结算明细把胜负放在左上，单独出现的“下一页”也可能来自其他界面。
-        if (self.has("奖励信息", "对手信息", area=(130, 490, 660, 590))
-                and (self.has("我的阵容", area=(705, 310, 1040, 410))
-                     or self.has("积分", "晋升点", area=(95, 655, 360, 915)))):
-            return (185, 65, 635, 158)
-        return super().result_title_area
+        return recognition.SUMMARY_TITLE.area if self.summary_layout else super().result_title_area
 
     @cached_property
     def result_heading(self):
@@ -108,7 +133,7 @@ class TouchFrame(Frame):
     @cached_property
     def _compact_vitals_offset(self):
         # 只用两条上下相邻的属性读数定位，不依赖血量、能量的数值是否识别正确。
-        bars = sorted((label.point[1], label.point[0]) for label in self.texts((1430, 270, 1740, 435))
+        bars = sorted((label.point[1], label.point[0]) for label in self.texts((1430, 232, 1740, 528))
                       if re.fullmatch(r"\d{1,7}/\d{1,7}", label.text))
         if len(bars) == 2:
             (y1, x1), (y2, x2) = bars
@@ -119,10 +144,13 @@ class TouchFrame(Frame):
     @cached_property
     def _compact_offset(self):
         # 紧凑面板的上半部随角色而上下移动，底部的推荐和装备槽不动。
-        offsets = [label.point[1] - 178 for label in self.matching(
-            ("前台", "后台", "前后台"), (1380, 150, 1640, 251))]
-        offsets.extend(label.point[1] - 178 for label in self.matching(
-            ("输出", "辅助", "治疗", "守护"), (1720, 150, 1857, 251)) if label.confidence >= 0.70)
+        roles = self.matching(("前台", "后台", "前后台"), (1380, 116, 1640, 342))
+        functions = self.matching(("输出", "辅助", "治疗", "守护"), (1720, 116, 1857, 342))
+        # 原有紧凑区域之外必须有同排的职能或两条属性读数佐证，避免与普通详情混淆。
+        offsets = [l.point[1] - 178 for l in (*roles, *functions)
+                   if l.confidence >= 0.70 and (150 <= l.point[1] < 251
+                                                or self._compact_vitals_offset is not None
+                                                or roles and functions and self.compact_recommend)]
         if self._compact_vitals_offset is not None:
             offsets.append(self._compact_vitals_offset)
         if not offsets:
@@ -199,6 +227,8 @@ class TouchFrame(Frame):
     @cached_property
     def page(self):
         page = super().page
+        if self.exit_overlay and page not in (Page.DISCONNECTED, Page.END_MATCH_CONFIRM):
+            return Page.CONFLICT
         if self._compact_offset is None and page in (Page.DETAIL, Page.BOARD, Page.BENCH_FULL, Page.SHOP):
             return Page.CONFLICT
         # 面板淡入或 OCR 漏字时，背景的商店、出战仍可能可读。等下一帧核实再操作。
@@ -210,7 +240,7 @@ class TouchFrame(Frame):
         if self.page not in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):
             return None
         # 触屏左上角会退出对局。点选详情面板外的棋盘行标题。
-        for text, area in (("后台区域", (820, 538, 1100, 651)),
+        for text, area in (("后台区域", recognition.BACK.area),
                            ("前台区域", self.board_layout.front_label)):
             label = self.find(text, area=area, contains=True)
             if label and label.confidence >= 0.70:
@@ -248,6 +278,9 @@ class TouchCurrencyWars(CurrencyWars):
         super().__init__()
         self.wins = 0
         self.on_summary = on_summary
+
+    def _capture(self):
+        return recognition.recheck(super()._capture())
 
     def _on_match_result(self, frame):
         # 共享控制器只在本局首次确认胜负时触发；领奖或返回首页可能稍后被停止。
@@ -489,6 +522,7 @@ def recognize_start_page(image):
 
     if image.size == (1280, 720):
         frame = TouchFrame.from_ocr(image, ocr.recognize_multi_lines(np.asarray(image)) or ())
+        frame = recognition.recheck(frame)
         if frame.currency_wars_start_page():
             return frame.page.value
     return None
