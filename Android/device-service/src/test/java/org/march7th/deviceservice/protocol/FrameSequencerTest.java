@@ -15,6 +15,24 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class FrameSequencerTest {
+    @Test
+    public void inputFramesExpireOnDisplayChangeAndScreenRecreation() {
+        FrameSequencer frames = new FrameSequencer();
+        frames.setActive(true);
+        long original = publish(frames);
+        assertTrue(frames.acceptsInputFrom(original));
+        frames.invalidateInputBefore(original + 2);
+        assertFalse(frames.acceptsInputFrom(original));
+        assertFalse(frames.acceptsInputFrom(publish(frames)));
+        long valid = publish(frames);
+        assertTrue(frames.acceptsInputFrom(valid));
+        assertFalse(frames.acceptsInputFrom(valid + 1));
+        frames.setActive(false);
+        frames.setActive(true);
+        assertFalse(frames.acceptsInputFrom(valid));
+        assertTrue(frames.acceptsInputFrom(publish(frames)));
+    }
+
     private static long publish(FrameSequencer sequencer) {
         return sequencer.publish(0, 0, 0).seq;
     }

@@ -74,18 +74,26 @@ def world(monkeypatch):
                           refresh_hour=4)
     cfg.get_value = lambda key, default=None: getattr(cfg, key, default)
     fake_auto = Mock()
-    fake_auto.find_element.side_effect = lambda target, *args, **kwargs: tuple(
-        round(value * scale) for value, scale in zip(target[:2], (1920, 1080))
+    fake_auto.find_element.side_effect = lambda target, *args, **kwargs: (
+        tuple(round(value * scale) for value, scale in zip(target[:2], (1920, 1080)))
+        if isinstance(target, tuple) else None
     )
+    fake_auto.get_single_line_text.return_value = None
     monkeypatch.setattr(task, "cfg", cfg)
     monkeypatch.setattr(task, "auto", fake_auto)
     monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="pc_1080"))
     monkeypatch.setattr(task, "pause_ctl", Mock())
     monkeypatch.setattr(task, "Base", Mock())
     monkeypatch.setattr(task, "save_error_screenshot", Mock())
-    monkeypatch.setattr(task, "time", SimpleNamespace(
+    fake_clock = SimpleNamespace(
         monotonic=lambda: now[0], time=lambda: 1794405000, sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
-    ))
+    )
+    monkeypatch.setattr(task, "time", fake_clock)
+    from tasks.weekly import weekly_reward as weekly_reward_mod
+    monkeypatch.setattr(weekly_reward_mod, "auto", fake_auto)
+    monkeypatch.setattr(weekly_reward_mod, "time", fake_clock)
+    monkeypatch.setattr(weekly_reward_mod, "pause_ctl", task.pause_ctl)
+    monkeypatch.setattr(weekly_reward_mod, "save_error_screenshot", Mock())
     war = task.CurrencyWars()
     war.mode = "normal"
     return SimpleNamespace(war=war, auto=fake_auto, cfg=cfg, now=now)
@@ -2685,6 +2693,27 @@ def test_purchase_needs_both_gold_delta_and_slot_change(monkeypatch, world, conf
     assert state.clicks.count((Page.SHOP, (470, 192))) == 1
 
 
+@pytest.mark.parametrize("catalog_state", ("empty_before_tap", "forced_refresh"))
+def test_shop_buy_rechecks_catalog_before_dispatch(monkeypatch, world, catalog_state):
+    offer = policy.Offer("那刻夏", 1, (470, 192), 0)
+    team = board(slot("bench", 0), gold=7, lineup=policy.LINEUPS[policy.HIGH_ANAXA])
+    shop = page(Page.SHOP, stage=team.stage, gold=7, offers=(offer,))
+    changed = page(Page.SHOP, stage=team.stage, gold=7,
+                   offers=() if catalog_state == "empty_before_tap" else (offer,),
+                   shop_auto_refreshing=catalog_state == "forced_refresh")
+    changed.shop_slot_empty = changed.shop_changed = lambda *_: True
+    world.war.ui_profile = "touch_720"
+    state = drive(monkeypatch, world, changed)
+    monkeypatch.setattr(world.war, "_open_shop", lambda _: shop)
+    monkeypatch.setattr(world.war, "_settle_shop", lambda f: f)
+    monkeypatch.setattr(world.war, "_close_shop", lambda _: page(Page.BOARD, stage=team.stage, gold=7))
+
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._shop(shop, team, 0)
+    assert not state.clicks
+    assert world.war.purchased_card is None
+
+
 @pytest.mark.parametrize("credited_gold", (4, 8))
 def test_sold_slot_with_unclear_balance_is_checked_on_board_without_repurchase(monkeypatch, world, credited_gold):
     offer = policy.Offer("那刻夏", 1, (470, 192), 0)
@@ -3049,12 +3078,15 @@ def test_overflow_move_verifies_source_refilled_by_waiting_employee(monkeypatch,
     world.auto.drag_mouse.assert_called_once()
 
 
+@pytest.mark.parametrize("start_page,mobile_default", (
+    (Page.BOARD, False), (Page.BOARD, True), (Page.BENCH_FULL, True),
+))
 @pytest.mark.parametrize("same_portrait", (False, True))
-def test_regular_deployment_verifies_the_target_portrait_if_the_bench_slot_is_refilled(
-        monkeypatch, world, same_portrait):
+def test_deployment_verifies_the_target_portrait_if_the_bench_slot_is_refilled(
+        monkeypatch, world, same_portrait, start_page, mobile_default):
     source, destination = slot("bench", 0, CORE), slot("front", 0)
     a, b = source.point, destination.point
-    first = page(Page.BOARD, stage="1-1", capacity=(0, 3))
+    first = page(start_page, stage="1-1", capacity=(0, 3))
     after = page(Page.BOARD, stage="1-1", capacity=(1, 3))
     first.image = CANVAS.copy()
     draw = ImageDraw.Draw(first.image)
@@ -3067,6 +3099,12 @@ def test_regular_deployment_verifies_the_target_portrait_if_the_bench_slot_is_re
                           (b[0] - 20, b[1] - 43))
     monkeypatch.setattr(first, "slot_occupied", lambda point: point == a)
     monkeypatch.setattr(after, "slot_occupied", lambda point: point in (a, b))
+    if mobile_default:
+        world.war.ui_profile = "touch_720"
+        world.war.default_strategy = True
+        monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+        # 误上阵的另一张卡也可以与目标角色同星。
+        monkeypatch.setattr(world.war, "_card_stars", lambda *_: source.unit.stars)
     state = drive(monkeypatch, world, first)
     world.auto.drag_mouse.side_effect = lambda *args, **kwargs: setattr(state, "frame", after)
     team = board(source, destination, stage="1-1", used=0, capacity=3)
@@ -3228,17 +3266,22 @@ def test_auto_toggle_retries_only_while_the_game_still_shows_auto_off(monkeypatc
     assert not state.keys
 
 
-def test_auto_retry_limit_survives_the_next_battle_watch_window(monkeypatch, world):
+def test_stalled_battle_keeps_its_deadline_until_result(monkeypatch, world):
     off = battle(False)
     state = drive(monkeypatch, world, off)
     monkeypatch.setattr(task, "BATTLE_SECONDS", 15)
-
-    assert world.war._watch_battle(off) is off
-    assert world.war._watch_battle(off) is off
+    with pytest.raises(task.CurrencyWarsUnavailable, match="单场战斗超时"):
+        world.war._watch_battle(off)
+    expired = world.now[0]
+    with pytest.raises(task.CurrencyWarsUnavailable, match="单场战斗超时"):
+        world.war._watch_battle(off)
+    assert world.now[0] == expired
     assert state.clicks == [(Page.BATTLE, ui.AUTO_TOGGLE)] * task.MAX_AUTO_ATTEMPTS
 
     assert world.war._watch_battle(page(Page.NODE_RESULT)).page == Page.NODE_RESULT
-    assert world.war._watch_battle(off) is off
+    with pytest.raises(task.CurrencyWarsUnavailable, match="单场战斗超时"):
+        world.war._watch_battle(off)
+    assert world.now[0] >= expired + 15
     assert state.clicks == [(Page.BATTLE, ui.AUTO_TOGGLE)] * (2 * task.MAX_AUTO_ATTEMPTS)
 
 
@@ -3993,356 +4036,214 @@ def test_visible_fight_remains_usable_when_only_the_deployment_count_raises(monk
     assert state.clicks == [(Page.BOARD, (1817, 751))]
 
 
-@pytest.fixture
-def fuel_ticket_reward(monkeypatch, world):
-    monkeypatch.setattr(task, "TASK_SECONDS", 60)
-    monkeypatch.setattr(task.screen, "change_to", Mock())
-    lobby = home()
-    zero_score = page(Page.WEEKLY, ("0/18000", 273, 740), claim_available=lambda: False)
-    pending = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: True)
-    credited = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: False)
-    receipt = page(Page.REWARD_RECEIPT, ("点击空白处关闭", 960, 910))
-    partial = page(Page.REWARD_RECEIPT, ("点击空白处关闭", 960, 910))
-    message = ("背包内助燃券持有数量已达上限。", 956, 580)
-    limit = Frame(CANVAS, labels(message, ("清理", 774, 708), ("前往使用", 1188, 708), ("X", 1462, 378)))
-    missing_button = Frame(CANVAS, labels(message, ("前往使用", 1188, 708), ("X", 1462, 378)))
-    destroy_labels = labels(("提示", 959, 331), ("此次销毁将无物品返还，销毁物品如下：", 953, 418),
-                            ("已销毁的物品无法复原", 960, 686), ("取消", 770, 754), ("确认", 1187, 754))
-    confirmation = Frame(CANVAS, destroy_labels)
-    missing_confirmation = Frame(CANVAS, destroy_labels[:-1])
-    unknown = page(Page.UNKNOWN, ("确认清理", 960, 708))
-    result = page(Page.MATCH_RESULT, ("对局胜利", 960, 233), ("返回货币战争", 960, 899))
-    ready = page(Page.BOARD, stage="3-7")
-    scene = SimpleNamespace(flow="auto", fault=None, cleaned=False, confirm=False, confirmed=False,
-                            release=None, misses=0, following=[], needs_match=False, played=False)
+@pytest.mark.parametrize("population,front", [((1, 3), False), ((4, 3), True), ((0, 3), None)])
+def test_touch_fight_replans_if_the_latest_deployment_is_invalid(monkeypatch, world, population, front):
+    world.war.ui_profile = "touch_720"
+    fight = ("出战", 1817, 751)
+    ready = page(Page.BOARD, fight, stage="1-2", capacity=(3, 3))
+    ready.field_slots = lambda: (slot("front", 0, CORE),)
+    changed = page(Page.BOARD, fight, stage=ready.stage, capacity=population)
+    changed.field_slots = lambda: () if front is None else (slot("front", 0, occupied=front), slot("back", 0, CORE))
+    state = drive(monkeypatch, world, changed, lambda s, _: setattr(s, "frame", battle(True)))
+    assert world.war._advance_board(ready, ready.board_advance) is changed
+    assert state.clicks == []
+
+
+def test_unreadable_stage_on_the_same_board_is_not_a_fight_receipt(monkeypatch, world):
+    world.war.ui_profile = "touch_720"
+    fight = ("出战", 1817, 751)
+    ready = page(Page.BOARD, fight, stage="1-2", capacity=(3, 3))
+    ready.field_slots = lambda: (slot("front", 0, CORE),)
+    transient = page(Page.BOARD, fight, stage=None)
+    fighting = battle(True)
+    captures = iter([ready, transient, ready, ready])
+    state = drive(monkeypatch, world, ready, lambda s, _: setattr(s, "frame", fighting),
+                  lambda s: setattr(s, "frame", next(captures, s.frame)))
+    assert world.war._advance_board(ready, ready.board_advance) is fighting
+    assert state.clicks == [(Page.BOARD, fight[1:])]
+
+
+@pytest.mark.parametrize("receipt", ("lost", "delayed", "next_stage", "other_page"))
+def test_touch_fight_rechecks_the_stage_after_the_first_tap(monkeypatch, world, receipt):
+    world.war.ui_profile = "touch_720"
+    fight = ("出战", 1817, 751)
+    ready = page(Page.BOARD, fight, stage="1-2", capacity=(3, 3))
+    ready.field_slots = lambda: (slot("front", 0, CORE),)
+    unreadable = page(Page.BOARD, fight, stage=None, capacity=(3, 3))
+    outcome = page(Page.BOARD, fight, stage="1-3") if receipt == "next_stage" else battle(True)
+    observations = []
 
     def click(state, point):
-        if state.frame is lobby and point == (381, 961):
-            state.frame = zero_score if scene.needs_match and not scene.played else pending
-        elif state.frame is pending and point == (1640, 728):
-            if scene.cleaned:
-                state.frame = pending if scene.fault == "reclaim_stalls" else receipt
+        assert state.frame is ready
+        if len(state.clicks) == 1:
+            if receipt == "other_page":
+                observations.extend([unreadable, page(Page.DETAIL, stage=ready.stage), *([ready] * 15), outcome])
             else:
-                state.frame = partial if scene.flow == "after_receipt" else limit
-        elif state.frame is partial and point == (960, 910):
-            state.frame = limit
-        elif state.frame is limit and point == (774, 708):
-            assert not scene.cleaned
-            scene.cleaned = True
-            target = pending if scene.flow == "reclaim" else receipt
-            if scene.confirm:
-                state.frame = confirmation
-                return
-            if scene.fault in ("late_receipt", "transition"):
-                scene.release = (world.now[0] + (11 if scene.fault == "late_receipt" else 2), target)
-                state.frame = limit if scene.fault == "late_receipt" else unknown
-            elif scene.fault == "persistent_limit":
-                pass
-            elif scene.fault == "unknown_confirmation":
-                state.frame = unknown
-            else:
-                state.frame = target
-            if scene.fault == "missing_input_receipt":
-                raise OSError("清理已送达，但输入回执丢失")
-        elif state.frame is confirmation and point == (1187, 754):
-            assert not scene.confirmed
-            scene.confirmed = True
-            if scene.fault != "confirmation_stalls":
-                state.frame = pending if scene.flow == "reclaim" else receipt
-            if scene.fault == "missing_confirmation_receipt":
-                raise OSError("销毁确认已送达，但输入回执丢失")
-        elif state.frame is receipt and point == (960, 910):
-            state.frame = credited
-        elif state.frame is limit and point == (1462, 378):
-            state.frame = pending
-        elif state.frame is result and point == (960, 899):
-            state.frame = lobby
+                observations.extend([unreadable, ready if receipt == "lost" else outcome])
         else:
-            pytest.fail(f"非预期输入：{state.frame.page} {point}")
+            state.frame = outcome
 
-    state = drive(monkeypatch, world, lobby, click)
-    # 保留任务的真实观察重试、导航、输入与回执处理，只替换游戏提供的画面。
-    monkeypatch.setattr(world.war, "_observe", task.CurrencyWars._observe.__get__(world.war))
-
-    def capture():
-        if scene.release and world.now[0] >= scene.release[0]:
-            state.frame = scene.release[1]
-            scene.release = None
-        if state.frame is limit:
-            if scene.fault == "persistent_capture" or scene.fault == "capture_once" and not scene.misses:
-                scene.misses += 1
-                raise OSError("截图暂不可用")
-            if scene.fault == "ocr_once" and not scene.misses:
-                scene.misses += 1
-                raise task.CurrencyWarsReadTimeout("OCR 识别暂时失败")
-            if scene.fault == "button_once" and not scene.misses:
-                scene.misses += 1
-                return missing_button
-        if state.frame is confirmation and scene.fault == "confirmation_button_once" and not scene.misses:
-            scene.misses += 1
-            return missing_confirmation
-        return state.frame
-
-    monkeypatch.setattr(world.war, "_capture", capture)
-
-    def map_point(target, *args, **kwargs):
-        point = tuple(round(value * scale) for value, scale in zip(target[:2], (1920, 1080)))
-        if point == (774, 708):
-            if scene.fault == "mapping_once" and not scene.misses:
-                scene.misses += 1
-                return None
-            if scene.fault == "timeout_in_mapping":
-                world.now[0] = world.war.deadline
-            if scene.fault == "stop_in_mapping":
-                task.pause_ctl.checkpoint.side_effect = RunStopRequested("用户停止")
-        if point == (1187, 754):
-            if scene.fault == "confirmation_timeout_in_mapping":
-                world.now[0] = world.war.deadline
-            if scene.fault == "confirmation_stop_in_mapping":
-                task.pause_ctl.checkpoint.side_effect = RunStopRequested("用户停止")
-        return point
-
-    world.auto.find_element.side_effect = map_point
-    world.auto.press_key.side_effect = lambda key: (
-        state.keys.append((state.frame.page, key)), setattr(state, "frame", lobby))
-
-    def run(entry="weekly"):
-        if entry != "weekly":
-            def finish_battle(frame):
-                assert frame is ready
-                scene.played = True
-                state.frame = result
-                return result
-
-            monkeypatch.setattr(world.war, "_prepare", finish_battle)
-            if entry == "resume":
-                state.frame = ready
-            else:
-                scene.needs_match = entry == "full"
-
-                def launch(frame, _resume):
-                    assert frame is lobby
-                    state.frame = ready
-                    return ready
-
-                monkeypatch.setattr(world.war, "_launch", launch)
-        if entry == "full":
-            from tasks.daily import daily
-            monkeypatch.setattr(daily, "CurrencyWars", lambda: world.war)
-            monkeypatch.setattr(daily.plan, "select_steps", lambda order, cfg, actions, **kwargs: [
-                ("货币战争积分奖励", actions["weekly_currencywars"]),
-                ("后续任务", lambda: scene.following.append(True)),
-            ])
-            return daily.Daily.start()
-        return world.war.start(weekly=entry == "weekly", loop=entry == "loop", resume=entry == "resume")
-
-    scene.state, scene.run = state, run
-    return scene
+    state = drive(monkeypatch, world, ready, click,
+                  lambda s: setattr(s, "frame", observations.pop(0)) if observations else None)
+    assert world.war._advance_board(ready, ready.board_advance) is outcome
+    assert state.clicks == [(Page.BOARD, fight[1:])] * (2 if receipt == "lost" else 1)
 
 
 @pytest.mark.parametrize("entry", ("weekly", "single", "loop", "resume", "full"))
-@pytest.mark.parametrize("flow", ("auto", "reclaim", "after_receipt"))
-@pytest.mark.parametrize("confirmation", (False, True))
-def test_fuel_ticket_limit_cleans_and_finishes_reward(world, fuel_ticket_reward, entry, flow, confirmation):
-    scene = fuel_ticket_reward
-    scene.flow = flow
-    scene.confirm = confirmation
-    assert scene.run(entry)
-    assert scene.state.clicks.count((Page.REWARD_LIMIT, (774, 708))) == 1
-    assert scene.state.clicks.count((Page.WEEKLY, (1640, 728))) == (2 if flow == "reclaim" else 1)
-    assert not any(point in ((1462, 378), (1188, 708)) for _, point in scene.state.clicks)
-    assert scene.confirmed is confirmation
-    assert sum(point == (1187, 754) for _, point in scene.state.clicks) == int(confirmation)
-    assert not world.war.weekly_reward_pending
+@pytest.mark.parametrize("claimed", (True, False))
+def test_red_dot_claims_weekly_reward_and_records_full_score(monkeypatch, world, entry, claimed):
+    monkeypatch.setattr(task.screen, "change_to", Mock())
+    zero_lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("0/18000", 353, 1000))
+    full_lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
+    weekly_page = page(Page.WEEKLY, ("18000/18000", 273, 740))
+    result = page(Page.MATCH_RESULT, ("对局胜利", 960, 233), ("返回货币战争", 960, 899))
+    ready = page(Page.BOARD, stage="3-7")
+    following = []
+    played = False
+
+    def on_click(state, point):
+        if state.frame is result and point == (960, 899):
+            state.frame = full_lobby
+
+    initial = zero_lobby if entry == "full" else (ready if entry == "resume" else full_lobby)
+    state = drive(monkeypatch, world, initial, on_click)
+
+    def find_el(target, *args, **kwargs):
+        if target == task.RED_EXCLAMATION_MARK:
+            return ((380, 950), (397, 967)) if state.frame is full_lobby else None
+        if isinstance(target, tuple):
+            return tuple(round(value * scale) for value, scale in zip(target[:2], (1920, 1080)))
+        return None
+
+    def click_el(target, *args, **kwargs):
+        if target == "积分" and state.frame is full_lobby:
+            state.frame = weekly_page
+            return True
+        return False
+
+    world.auto.find_element.side_effect = find_el
+    world.auto.click_element.side_effect = click_el
+    world.auto.press_key.side_effect = lambda key: (
+        state.keys.append((state.frame.page, key)), setattr(state, "frame", full_lobby)
+    )
+
+    def fake_claim(*, on_receipt=None):
+        if claimed and on_receipt is not None:
+            on_receipt(weekly_page.image)
+        return claimed
+
+    claim_mock = Mock(side_effect=fake_claim)
+    monkeypatch.setattr(task, "claim_weekly_reward", claim_mock)
+
+    if entry != "weekly":
+        def finish_battle(frame):
+            nonlocal played
+            assert frame is ready
+            played = True
+            state.frame = result
+            return result
+
+        monkeypatch.setattr(world.war, "_prepare", finish_battle)
+        if entry != "resume":
+            monkeypatch.setattr(world.war, "_launch", lambda f, _r: setattr(state, "frame", ready) or ready)
+
+    if entry == "full":
+        from tasks.daily import daily
+        monkeypatch.setattr(daily, "CurrencyWars", lambda: world.war)
+        monkeypatch.setattr(daily.plan, "select_steps", lambda order, cfg, actions, **kwargs: [
+            ("货币战争积分奖励", actions["weekly_currencywars"]),
+            ("后续任务", lambda: following.append(True)),
+        ])
+        assert daily.Daily.start() is True
+        assert following == [True]
+    else:
+        assert world.war.start(weekly=entry == "weekly", loop=entry == "loop", resume=entry == "resume") is True
+
+    claim_mock.assert_called_once()
+    assert state.frame is full_lobby
+    assert state.keys == [(Page.WEEKLY, "esc")]
     world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
     assert sum(call.args[0] == "货币战争奖励已领取"
-               for call in task.Base.send_notification_with_screenshot.call_args_list) == 1
-    if entry == "full":
-        assert scene.following == [True]
-    if entry != "weekly":
-        assert world.war.result is True
+               for call in task.Base.send_notification_with_screenshot.call_args_list) == int(claimed)
 
 
-@pytest.mark.parametrize("fault", (
-    "capture_once", "ocr_once", "button_once", "mapping_once", "late_receipt", "transition", "missing_input_receipt",
-))
-def test_fuel_ticket_reward_recovers_local_faults(world, fuel_ticket_reward, fault):
-    scene = fuel_ticket_reward
-    scene.fault = fault
-    assert scene.run()
-    assert scene.state.clicks.count((Page.REWARD_LIMIT, (774, 708))) == 1
-    assert scene.state.clicks.count((Page.WEEKLY, (1640, 728))) == 1
-    assert not world.war.weekly_reward_pending
-    world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
-
-
-@pytest.mark.parametrize("fault", ("confirmation_button_once", "missing_confirmation_receipt", "confirmation_stalls"))
-def test_fuel_ticket_reward_confirmation_is_bounded(world, fuel_ticket_reward, fault):
-    scene = fuel_ticket_reward
-    scene.confirm = True
-    scene.fault = fault
-    assert scene.run() is (fault != "confirmation_stalls")
-    assert scene.state.clicks.count((Page.REWARD_LIMIT, (774, 708))) == 1
-    assert sum(point == (1187, 754) for _, point in scene.state.clicks) == 1
-    assert world.war.weekly_reward_pending is (fault == "confirmation_stalls")
-    assert world.cfg.save_timestamp.call_count == int(fault != "confirmation_stalls")
-
-
-@pytest.mark.parametrize("fault,exception", (
-    ("confirmation_timeout_in_mapping", task.CurrencyWarsBudgetExceeded),
-    ("confirmation_stop_in_mapping", RunStopRequested),
-))
-def test_fuel_ticket_reward_confirmation_honors_stop_and_budget(world, fuel_ticket_reward, fault, exception):
-    scene = fuel_ticket_reward
-    scene.confirm = True
-    scene.fault = fault
-    with pytest.raises(exception):
-        scene.run()
-    assert scene.cleaned and not scene.confirmed
-    assert len(scene.state.clicks) == 3
-    world.cfg.save_timestamp.assert_not_called()
-
-
-def test_unrelated_destruction_confirmation_is_not_accepted(monkeypatch, world):
-    confirmation = Frame(CANVAS, labels(
-        ("此次销毁将无物品返还，销毁物品如下：", 953, 418),
-        ("已销毁的物品无法复原", 960, 686), ("取消", 770, 754), ("确认", 1187, 754)))
-    state = drive(monkeypatch, world, confirmation)
-    world.war._check_weekly_reward(confirmation)
-    assert state.clicks == state.keys == []
-    world.cfg.save_timestamp.assert_not_called()
-
-
-@pytest.mark.parametrize("fault", ("persistent_limit", "unknown_confirmation", "reclaim_stalls"))
-def test_fuel_ticket_reward_failure_stays_pending_without_repeated_cleanup(world, fuel_ticket_reward, fault):
-    scene = fuel_ticket_reward
-    scene.fault = fault
-    if fault == "reclaim_stalls":
-        scene.flow = "reclaim"
-    assert not scene.run()
-    assert scene.state.clicks.count((Page.REWARD_LIMIT, (774, 708))) == 1
-    assert scene.state.clicks.count((Page.WEEKLY, (1640, 728))) == (2 if fault == "reclaim_stalls" else 1)
-    assert world.war.weekly_reward_pending
-    assert world.now[0] < 60
-    world.cfg.save_timestamp.assert_not_called()
-
-
-@pytest.mark.parametrize("fault,exception", (
-    ("persistent_capture", task.CurrencyWarsUnavailable),
-    ("timeout_in_mapping", task.CurrencyWarsBudgetExceeded),
-    ("stop_in_mapping", RunStopRequested),
-))
-def test_fuel_ticket_reward_stops_before_further_input(monkeypatch, world, fuel_ticket_reward, fault, exception):
-    scene = fuel_ticket_reward
-    scene.fault = fault
-    monkeypatch.setattr(task, "TASK_SECONDS", 30)
-    with pytest.raises(exception):
-        scene.run()
-    assert scene.state.clicks == [(Page.HOME, (381, 961)), (Page.WEEKLY, (1640, 728))]
-    world.cfg.save_timestamp.assert_not_called()
-
-
-def test_failed_reward_does_not_write_completed_timestamp(monkeypatch, world):
-    lobby = home()
-    weekly = page(Page.WEEKLY, ("18000/18000", 273, 740))
-    monkeypatch.setattr(weekly, "claim_available", lambda: True)
-    limit = page(Page.REWARD_LIMIT)
-    state = drive(monkeypatch, world, lobby, lambda state, p: setattr(
-        state, "frame", weekly if p == (381, 961) else limit))
-    with pytest.raises(task.CurrencyWarsError, match="助燃券已达上限"):
-        world.war.get_reward(lobby)
-    assert state.clicks.count((Page.WEEKLY, (1640, 728))) == 1
-    world.cfg.save_timestamp.assert_not_called()
-    assert not state.keys
-
-
-@pytest.mark.parametrize("layout", ("confirm", "right_confirm", "close", "close_without_ocr"))
-def test_full_weekly_score_with_unresolved_reward_limit_does_not_start_a_match(monkeypatch, world, layout):
-    lobby = home()
-    weekly = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: True)
-    message = ("背包内助燃券持有数量已达上限。", 956, 526 if layout == "right_confirm" else 580)
-    if layout in ("confirm", "right_confirm"):
-        close_point = (1188, 672) if layout == "right_confirm" else (960, 724)
-        x, y = close_point
-        image = CANVAS.copy()
-        ImageDraw.Draw(image).rectangle((x - 107, y - 26, x + 107, y + 27), fill="white")
-        limit = Frame(image, labels(("提示", 960, 412), message, ("确认", *close_point)))
-    else:
-        close_point = (1462, 378 if layout == "close" else 379)
-        close = (("X", *close_point),) if layout == "close" else ()
-        limit = Frame(CANVAS, labels(message, ("清理", 774, 708), ("前往使用", 1188, 708), *close))
-    assert limit.page == Page.REWARD_LIMIT
-    routes = {(lobby, (381, 961)): weekly}
-    if layout in ("confirm", "right_confirm"):
-        routes[weekly, (1640, 728)] = limit
-    else:
-        receipt = page(Page.REWARD_RECEIPT, ("点击空白处关闭", 960, 910))
-        routes[weekly, (1640, 728)] = receipt
-        routes[receipt, (960, 910)] = limit
-        routes[limit, (774, 708)] = limit
-    routes[limit, close_point] = weekly
-    state = drive(monkeypatch, world, lobby, lambda s, point: setattr(s, "frame", routes[s.frame, point]))
-    world.auto.press_key.side_effect = lambda key: setattr(state, "frame", lobby)
-
-    assert world.war.start(weekly=True) is False
-    assert world.war.weekly_score == (18000, 18000)
-    assert world.war.weekly_reward_pending
-    assert state.frame is lobby
-    assert state.clicks == [(f.page, point) for f, point in routes]
-    world.cfg.save_timestamp.assert_not_called()
-
-
-def test_full_home_score_prevents_start_when_the_reward_entry_cannot_be_read(monkeypatch, world):
-    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("18000/18000", 196, 961))
+def test_no_red_dot_skips_opening_weekly_page_and_records_full_home_score(monkeypatch, world):
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
     state = drive(monkeypatch, world, lobby)
+    claim_mock = Mock()
+    monkeypatch.setattr(task, "claim_weekly_reward", claim_mock)
 
-    assert world.war.start(weekly=True) is False
+    assert world.war.start(weekly=True) is True
     assert world.war.weekly_score == (18000, 18000)
-    assert world.war.weekly_reward_pending
+    claim_mock.assert_not_called()
     assert state.clicks == state.keys == []
-    world.cfg.save_timestamp.assert_not_called()
-
-
-@pytest.mark.parametrize("checkpoint", (Page.WEEKLY, Page.REWARD_RECEIPT))
-def test_weekly_start_uses_the_open_points_page_when_home_entry_is_unreadable(monkeypatch, world, checkpoint):
-    lobby = Frame(CANVAS, labels(("入画奇航", 150, 80), ("开始货币战争", 1600, 972), ("18000/18000", 196, 961)))
-    points = labels(("积分奖励", 145, 330), ("18000/18000", 273, 740))
-    pending = Frame(CANVAS, points)
-    credited = Frame(CANVAS, points)
-    monkeypatch.setattr(pending, "claim_available", lambda: True)
-    monkeypatch.setattr(credited, "claim_available", lambda: False)
-    receipt = Frame(CANVAS, points + labels(("点击空白处关闭", 960, 910)))
-    initial = pending if checkpoint == Page.WEEKLY else receipt
-    assert initial.page == checkpoint and lobby.page == Page.HOME
-    routes = {(pending, (1640, 728)): receipt, (receipt, (960, 910)): credited}
-    state = drive(monkeypatch, world, initial, lambda s, point: setattr(s, "frame", routes[s.frame, point]))
-
-    def press(key):
-        state.keys.append((state.frame.page, key))
-        state.frame = lobby
-
-    world.auto.press_key.side_effect = press
-
-    assert world.war.start(weekly=True)
-    expected = [(Page.WEEKLY, (1640, 728))] if checkpoint == Page.WEEKLY else []
-    assert state.clicks == [*expected, (Page.REWARD_RECEIPT, (960, 910))]
-    assert state.keys == [(Page.WEEKLY, "esc")]
-    assert not world.war.weekly_reward_pending
     world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
+
+
+def test_issue_1568_defeat_with_full_score_and_unclaimed_cap_still_completes_without_loop(monkeypatch, world):
+    """Issue #1568 回归：战败但积分已满 18000，即使领奖失败/仍有不可领档位也不锁死或阻断后续任务。"""
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
+    weekly_page = page(Page.WEEKLY, ("18000/18000", 273, 740))
+    result = page(Page.MATCH_RESULT, ("挑战失败", 960, 233), ("返回货币战争", 960, 899))
+    state = drive(monkeypatch, world, result, lambda s, p: setattr(s, "frame", lobby))
+
+    world.auto.find_element.side_effect = lambda target, *a, **k: (
+        ((380, 950), (397, 967)) if target == task.RED_EXCLAMATION_MARK
+        else (tuple(round(v * s) for v, s in zip(target[:2], (1920, 1080))) if isinstance(target, tuple) else None)
+    )
+    world.auto.click_element.side_effect = lambda target, *a, **k: (
+        setattr(state, "frame", weekly_page) or True if target == "积分" else False
+    )
+    world.auto.press_key.side_effect = lambda key: (
+        state.keys.append((state.frame.page, key)), setattr(state, "frame", lobby)
+    )
+    monkeypatch.setattr(task, "claim_weekly_reward", Mock(return_value=False))
+
+    assert world.war.start(weekly=True, resume=True) is True
+    assert world.war.result is False
+    assert world.war.weekly_score == (18000, 18000)
+    assert state.frame is lobby
+    assert state.keys == [(Page.WEEKLY, "esc")]
+    world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
+
+
+def test_weekly_start_uses_the_open_points_page_and_returns_home(monkeypatch, world):
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
+    weekly_page = page(Page.WEEKLY, ("18000/18000", 273, 740))
+    state = drive(monkeypatch, world, weekly_page)
+    world.auto.press_key.side_effect = lambda key: (
+        state.keys.append((state.frame.page, key)), setattr(state, "frame", lobby)
+    )
+    claim_mock = Mock(return_value=True)
+    monkeypatch.setattr(task, "claim_weekly_reward", claim_mock)
+
+    assert world.war.start(weekly=True) is True
+    claim_mock.assert_called_once()
+    assert state.keys == [(Page.WEEKLY, "esc")]
+    assert state.frame is lobby
+    world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
+
+
+def test_reward_fatal_and_stop_errors_propagate(monkeypatch, world):
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
+    weekly_page = page(Page.WEEKLY, ("18000/18000", 273, 740))
+    state = drive(monkeypatch, world, weekly_page)
+    for exc in (RunStopRequested("用户停止"), task.GameWindowLost("窗口已退出")):
+        monkeypatch.setattr(task, "claim_weekly_reward", Mock(side_effect=exc))
+        with pytest.raises(type(exc)):
+            world.war.start(weekly=True)
+    world.cfg.save_timestamp.assert_not_called()
+    assert state.frame is weekly_page
 
 
 def test_flow_from_menu_to_weekly_reward_with_game_auto(monkeypatch, world):
-    lobby = home()
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
+    weekly_page = page(Page.WEEKLY, ("18000/18000", 273, 740))
     ready = page(Page.BOARD, ("出战", 1818, 748), stage="1-1")
     off, on = battle(False), battle(True)
     intermediate = page(Page.NODE_RESULT, ("挑战结束", 960, 230), ("前往结算", 959, 895))
     result = page(Page.MATCH_RESULT, ("挑战成功", 959, 233), ("下一步", 960, 895))
     stats = page(Page.MATCH_RESULT, ("返回货币战争", 960, 895))
-    pending = page(Page.WEEKLY, ("15000/15000", 273, 740))
-    claimed = page(Page.WEEKLY, ("15000/15000", 273, 740))
-    receipt = page(Page.REWARD_RECEIPT, ("点击空白处关闭", 964, 851))
-    monkeypatch.setattr(pending, "claim_available", lambda: True)
-    monkeypatch.setattr(claimed, "claim_available", lambda: False)
     monkeypatch.setattr(world.war, "_gather", lambda f: f)
     monkeypatch.setattr(world.war, "_equip", lambda f, _: f)
     monkeypatch.setattr(world.war, "_read_board", lambda f: (
@@ -4350,10 +4251,10 @@ def test_flow_from_menu_to_weekly_reward_with_game_auto(monkeypatch, world):
     monkeypatch.setattr(ready, "number", lambda *a, **k: 4)
     routes = {
         (lobby, (1600, 972)): mode(("进入标准博弈", 1638, 960)),
-        (lobby, (381, 961)): pending, (ready, (1818, 748)): off, (off, ui.AUTO_TOGGLE): on,
+        (ready, (1818, 748)): off, (off, ui.AUTO_TOGGLE): on,
         (intermediate, (959, 895)): result, (result, (960, 895)): stats, (stats, (960, 895)): lobby,
-        (pending, (1640, 728)): receipt, (receipt, (964, 851)): claimed,
     }
+
     def click(state, point):
         if state.frame.page == Page.MODES:
             state.frame = rank()
@@ -4361,12 +4262,23 @@ def test_flow_from_menu_to_weekly_reward_with_game_auto(monkeypatch, world):
             state.frame = ready
         else:
             state.frame = routes[state.frame, point]
+
     def capture(state):
         if state.frame == on:
             state.frame = intermediate
+
     state = drive(monkeypatch, world, lobby, click, capture)
+    world.auto.find_element.side_effect = lambda target, *a, **k: (
+        ((380, 950), (397, 967)) if target == task.RED_EXCLAMATION_MARK
+        else (tuple(round(v * s) for v, s in zip(target[:2], (1920, 1080))) if isinstance(target, tuple) else None)
+    )
+    world.auto.click_element.side_effect = lambda target, *a, **k: (
+        setattr(state, "frame", weekly_page) or True if target == "积分" else False
+    )
     world.auto.press_key.side_effect = lambda key: (
-        state.keys.append((state.frame.page, key)), setattr(state, "frame", lobby))
+        state.keys.append((state.frame.page, key)), setattr(state, "frame", lobby)
+    )
+    monkeypatch.setattr(task, "claim_weekly_reward", Mock(return_value=True))
     assert world.war.start()
     assert world.war.result is True
     assert [p for p in state.clicks if p[0] == Page.BATTLE] == [(Page.BATTLE, ui.AUTO_TOGGLE)]
@@ -4396,69 +4308,14 @@ def test_full_run_uses_existing_currency_wars_weekly_timestamp(monkeypatch, worl
     due.assert_called_once_with(cfg.currencywars_timestamp, cfg.refresh_hour)
 
 
-@pytest.mark.parametrize("remaining_rewards", (False, True))
-def test_weekly_reward_keeps_receipt_when_score_and_tier_readback_fail(monkeypatch, world, remaining_rewards):
-    lobby = home()
-    pending = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: True)
-    receipt = page(Page.REWARD_RECEIPT, ("点击空白处关闭", 960, 910))
-    after = page(Page.WEEKLY)
-    for frame in (after, lobby):
-        monkeypatch.setattr(frame, "ratio", Mock(side_effect=OSError("积分 OCR 失败")))
-    monkeypatch.setattr(after, "claim_available", Mock(side_effect=OSError("已领奖档位识别失败")))
-    monkeypatch.setattr(after, "claim_button_visible", lambda: remaining_rewards, raising=False)
-    routes = {(lobby, (381, 961)): pending, (pending, (1640, 728)): receipt, (receipt, (960, 910)): after}
-    state = drive(monkeypatch, world, lobby, lambda s, point: setattr(s, "frame", routes[s.frame, point]))
-    world.auto.press_key.side_effect = lambda _: setattr(state, "frame", lobby)
-
-    assert world.war.start(weekly=True) is not remaining_rewards
-    assert state.clicks == [(f.page, point) for f, point in routes]
-    assert world.war.weekly_score == (18000, 18000)
-    assert world.war.weekly_reward_pending is remaining_rewards
-    task.Base.send_notification_with_screenshot.assert_called_once_with(
-        "货币战争奖励已领取", task.NotificationLevel.ALL, receipt.image,
-    )
-    assert world.cfg.save_timestamp.call_count == int(not remaining_rewards)
-    after.ratio.assert_not_called()
-    after.claim_available.assert_not_called()
-    lobby.ratio.assert_not_called()
-
-
-@pytest.mark.parametrize("still_available", (False, True))
-def test_weekly_reward_navigation_recovery_keeps_the_claim_interlock(monkeypatch, world, still_available):
-    lobby = home()
-    pending = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: True)
-    receipt = page(Page.REWARD_RECEIPT, ("点击空白处关闭", 960, 910))
-    after = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: still_available)
-    routes = {(lobby, (381, 961)): pending, (pending, (1640, 728)): receipt, (receipt, (960, 910)): after}
-    state = drive(monkeypatch, world, lobby, lambda s, point: setattr(s, "frame", routes[s.frame, point]))
-    world.auto.press_key.side_effect = lambda _: setattr(state, "frame", lobby)
-    go_back = world.war._go_back
-
-    def fail_first_return(frame, target):
-        monkeypatch.setattr(world.war, "_go_back", go_back)
-        raise task.CurrencyWarsReceiptTimeout("暂未返回")
-
-    monkeypatch.setattr(world.war, "_go_back", fail_first_return)
-    assert world.war.start(weekly=True) is not still_available
-    assert state.clicks == [(f.page, point) for f, point in routes]
-    task.Base.send_notification_with_screenshot.assert_called_once_with(
-        "货币战争奖励已领取", task.NotificationLevel.ALL, receipt.image,
-    )
-    assert world.cfg.save_timestamp.call_count == int(not still_available)
-
-
 def test_cross_week_reset_does_not_save_completion(monkeypatch, world):
-    old = home()
-    reset = page(Page.HOME, ("0/18000", 318, 1000))
-    weekly = page(Page.WEEKLY, ("18000/18000", 273, 740))
-    monkeypatch.setattr(weekly, "claim_available", lambda: False)
-    state = drive(monkeypatch, world, old, lambda s, _: setattr(s, "frame", weekly))
-    world.auto.press_key.side_effect = lambda _: setattr(state, "frame", reset)
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
+    drive(monkeypatch, world, lobby)
     from utils.date import Date
 
-    monkeypatch.setattr(Date, "is_next_mon_x_am", lambda *_: state.frame is reset)
-    with pytest.raises(task.CurrencyWarsError, match="跨周重置"):
-        world.war.get_reward(old)
+    monkeypatch.setattr(Date, "is_next_mon_x_am", lambda *_: True)
+    frame, score, claimed = world.war.get_reward(lobby)
+    assert frame is lobby and score == (18000, 18000) and claimed is False
     world.cfg.save_timestamp.assert_not_called()
 
 
@@ -4468,6 +4325,22 @@ def test_s2_opening_boss_and_partner_reveal_needs_both_anchors():
     assert full.page == Page.REVEAL
     assert full.reveal_button().point == (1400, 982)
     assert Frame(CANVAS, labels(signed[0], signed[2])).page == Page.UNKNOWN
+
+
+def test_touch_opening_preview_finds_next_step_after_screen_scaling():
+    image = Image.new("RGB", (1280, 720))
+    def word(text, x, y):
+        box = [(x-8, y-4), (x+8, y-4), (x+8, y+4), (x-8, y+4)]
+        return box, (text, 0.99)
+
+    words = [word("本场对局首领", 421, 78), word("本局奇遇", 848, 433),
+             word("下一步", 1007, 659)]
+    frame = Frame.from_ocr(image, words)
+    assert frame.page == Page.REVEAL
+    assert frame.reveal_kind == "开局预览"
+    assert frame.reveal_button().point == (1510, 988)
+    for missing in range(3):
+        assert Frame.from_ocr(image, words[:missing] + words[missing+1:]).page != Page.REVEAL
 
 
 def test_partner_detail_uses_carried_equipment_captions_in_the_shifted_layout():
@@ -4717,6 +4590,26 @@ def test_high_fast_mode_only_checks_equipment_at_possible_boss_stages(
     assert state.clicks == expected
     assert not state.keys
 
+
+
+@pytest.mark.parametrize("default_strategy,ocr_seconds", ((True, 4.0), (False, 6.5)))
+@pytest.mark.parametrize("worn", (False, True))
+def test_touch_equipment_receipt_allows_two_slow_board_reads(monkeypatch, world, default_strategy, ocr_seconds, worn):
+    world.war.ui_profile = "touch_720"
+    world.war.default_strategy = default_strategy
+    target = slot("back", 1, BAILU)
+    before, after = [page(Page.BOARD, stage="2-5", capacity=(4, 4)) for _ in range(2)]
+    monkeypatch.setattr(before, "card_equipment", lambda _: 0)
+    monkeypatch.setattr(after, "slot_occupied", lambda p: p == target.point)
+    monkeypatch.setattr(after, "slot_portrait_matches", lambda *_: True)
+    monkeypatch.setattr(after, "card_equipment", lambda _: int(worn))
+
+    def slow_ocr(_):
+        world.now[0] += ocr_seconds
+
+    state = drive(monkeypatch, world, after, after_capture=slow_ocr)
+    assert world.war._verify_equipment_on_board(after, before, target) == (after, worn)
+    assert not state.clicks
 
 
 @pytest.mark.parametrize(("same_employee", "worn"), ((True, False), (True, True), (False, False)))
@@ -6748,6 +6641,123 @@ def test_supply_retries_lost_input_only_after_confirming_the_unselected_card(mon
         assert selected == {250, 1670}
 
 
+@pytest.mark.parametrize("scenario", ["preselected", "replacement", "rejected", "all_blocked"])
+def test_touch_investment_submits_only_the_current_strategy_choice(monkeypatch, world, scenario):
+    from tasks.touch.currency_wars import TouchCurrencyWars, TouchFrame
+
+    world.war = TouchCurrencyWars()
+    world.war.default_strategy = True
+    confirm = (960, 984)
+
+    def screen(names, enabled):
+        image = Image.new("RGB", (1280, 720))
+        if enabled:
+            ImageDraw.Draw(image).rectangle((600, 645, 680, 670), fill="white")
+        words = [("请选择投资策略", 960, 120), ("确认", *confirm)]
+        for name, x in zip(names, ui.INVESTMENT_CENTERS):
+            words.extend([(name, x, 490), ("我方小队恢复能量", x, 542)])
+        frame = TouchFrame(image, labels(*words))
+        assert frame.investment_titles() == names
+        return frame
+
+    safe = ("正能量", "大裁员", "现金为王")
+    blocked = ("全员晋升", "大裁员", "现金为王")
+    initial = screen(blocked if scenario == "all_blocked" else safe, scenario != "replacement")
+    replacement = screen(("全员晋升", "大裁员", "正能量"), True)
+    settled = page(Page.BOARD, stage="2-1")
+    first, third = (460, 490), (1460, 490)
+    chosen = []
+
+    def click(state, point):
+        if point == confirm:
+            state.frame = settled
+        elif point == first and scenario == "rejected" and not chosen:
+            chosen.append(point)
+            return False
+        else:
+            chosen.append(point)
+            if scenario == "replacement":
+                state.frame = replacement
+
+    state = drive(monkeypatch, world, initial, click)
+    if scenario == "all_blocked":
+        with pytest.raises(task.CurrencyWarsPageBlocked):
+            world.war._choose(initial)
+        assert not state.clicks
+        return
+    assert world.war._choose(initial) is settled
+    expected = {"preselected": [first], "replacement": [first, third], "rejected": [first, first]}
+    assert [point for _, point in state.clicks] == expected[scenario] + [confirm]
+
+
+def test_touch_investment_retries_the_planned_column_when_title_taps_do_not_register(monkeypatch, world):
+    from tasks.touch.currency_wars import TouchCurrencyWars, TouchFrame
+
+    world.war = TouchCurrencyWars()
+    world.war.default_strategy = True
+    title_point = (1482, 477)
+    words = labels(("请选择投资策略", 960, 120), ("积攒收益", 460, 490), ("获得2金币。", 460, 540),
+                   ("大裁员", 960, 490), ("出售我方角色", 960, 540),
+                   ("正能量", *title_point), ("我方小队恢复能量", 1460, 540), ("确认", 960, 984))
+    image = Image.new("RGB", (1280, 720))
+    options = TouchFrame(image, words)
+    enabled = image.copy()
+    ImageDraw.Draw(enabled).rectangle((600, 645, 680, 670), fill="white")
+    selected = TouchFrame(enabled, words)
+    for frame in (options, selected):
+        frame.uncollected_investment_columns = frozenset({2})
+    target = options.investment_card_point(2)
+    board = page(Page.BOARD)
+
+    def click(state, point):
+        if point == (960, 984):
+            state.frame = board
+        elif point != title_point:
+            state.frame = selected
+
+    state = drive(monkeypatch, world, options, click)
+    assert world.war._choose(options) is board
+    assert [point for _, point in state.clicks] == [title_point] * 3 + [target, (960, 984)]
+
+
+@pytest.mark.parametrize("change", ("highlight_lost", "other_highlighted", "after_submit", "replacement_after_submit"))
+def test_touch_encounter_rechecks_the_highlight_until_confirmation_is_sent(monkeypatch, world, change):
+    from tasks.touch.currency_wars import TouchCurrencyWars, TouchFrame
+
+    world.war = TouchCurrencyWars()
+    image = Image.new("RGB", (1280, 720))
+    ImageDraw.Draw(image).rectangle((495, 640, 785, 680), fill="white")
+    words = labels(("遭遇其二", 594, 352), ("遭遇其一", 1326, 352), ("选择", 961, 990))
+
+    def encounter(highlight, captions=words):
+        frame = TouchFrame(image, captions)
+        frame.__dict__.update(page=Page.CHOICE, choice="遭遇节点", selected_encounter_x=highlight)
+        return frame
+
+    ready = encounter(1326)
+    changed = encounter(594 if change == "other_highlighted" else None)
+    replacement = encounter(1326, labels(("遭遇其三", 594, 352), ("遭遇其二", 1326, 352), ("选择", 961, 990)))
+    board = page(Page.BOARD, stage="1-3")
+    arriving = []
+
+    def click(state, point):
+        if point == (1326, 390):
+            state.frame = ready
+        elif point == (961, 990):
+            if state.frame is ready:
+                if change == "replacement_after_submit":
+                    arriving.extend([replacement] * 12 + [board])
+                else:
+                    arriving.extend([changed, changed, board] if change == "after_submit" else [board])
+
+    already_submitted = change in ("after_submit", "replacement_after_submit")
+    state = drive(monkeypatch, world, ready if already_submitted else changed, click,
+                  lambda s: setattr(s, "frame", arriving.pop(0)) if arriving else None)
+    assert world.war._play_step(ready) is board
+    expected = [(961, 990)] if already_submitted else [(1326, 390), (961, 990)]
+    assert [point for _, point in state.clicks] == expected
+
+
 def test_investment_confirmation_requires_an_enabled_button():
     text = labels(("请选择投资策略", 960, 160), ("确认", 979, 984))
     before = Frame(CANVAS, text)
@@ -8555,19 +8565,6 @@ def test_shop_also_recognizes_free_refresh_button():
     assert f.page == Page.SHOP
 
 
-def test_hidden_claim_button_requires_checkmarks_for_earned_tiers():
-    image = CANVAS.copy()
-    badge = Image.open("assets/images/screen/currency_wars/s2_points_claimed.png")
-    xs = (158, 330, 505, 679, 853, 1028, 1202, 1376, 1550, 1725)
-    tiers = tuple((str(i * 1600), x, 591) for i, x in enumerate(xs, start=1))
-    for x in xs:
-        image.paste(badge, (x - 24, 493))
-    words = labels(("积分奖励", 133, 344), ("16000/16000", 275, 744), *tiers)
-    assert Frame(image, words).claim_available() is False
-    image.paste((35, 30, 74), (829, 483, 884, 545))
-    assert Frame(image, words).claim_available() is None
-
-
 @pytest.fixture
 def high_lineup():
     return policy.LINEUPS[policy.HIGH_ANAXA]
@@ -8920,16 +8917,13 @@ def test_match_result_with_continue_button_returns_home_and_checks_rewards(monke
     buttons = (("返回货币战争", 960, 899), ("继续挑战", 1200, 899))
     finish = Frame(CANVAS, labels(title, *buttons))
     rating = Frame(CANVAS, labels(title, *buttons, ("下一页", 840, 955)))
-    lobby = home()
-    points = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: False)
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
     routes = {
         (rating, (840, 955)): finish,
         (finish, (960, 899)): lobby,
-        (lobby, (381, 961)): points,
     }
     state = drive(monkeypatch, world, rating if has_next_page else finish,
                   lambda s, p: setattr(s, "frame", routes[s.frame, p]))
-    world.auto.press_key.side_effect = lambda key: setattr(state, "frame", lobby)
 
     assert world.war.start(resume=True)
     assert world.war.result is True
@@ -8943,25 +8937,22 @@ def test_match_result_ignores_continue_when_return_button_is_unreadable(monkeypa
     continue_challenge = ("继续挑战", 1200, 899)
     unreadable = Frame(CANVAS, labels(title, continue_challenge))
     readable = Frame(CANVAS, labels(title, continue_challenge, ("返回货币战争", 960, 899)))
-    lobby = home()
-    points = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: False)
-    routes = {(readable, (960, 899)): lobby, (lobby, (381, 961)): points}
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
+    routes = {(readable, (960, 899)): lobby}
 
     def capture(state):
         if return_recovers and state.frame is unreadable and world.now[0] >= 0.6:
             state.frame = readable
 
     state = drive(monkeypatch, world, unreadable, lambda s, p: setattr(s, "frame", routes[s.frame, p]), capture)
-    world.auto.press_key.side_effect = lambda key: setattr(state, "frame", lobby)
     if return_recovers:
         assert world.war.start(resume=True)
         assert state.clicks == [(f.page, point) for f, point in routes]
         world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
     else:
-        with pytest.raises(task.CurrencyWarsUnavailable, match="已确认整局胜利，未识别结算操作，周奖励待核对"):
+        with pytest.raises(task.CurrencyWarsUnavailable, match="已确认整局胜利，未识别结算操作"):
             world.war.start(resume=True)
         assert state.frame is unreadable and not state.clicks and not state.keys
-        assert world.war.weekly_reward_pending
         world.cfg.save_timestamp.assert_not_called()
     assert world.war.result is True
 
@@ -8969,11 +8960,9 @@ def test_match_result_ignores_continue_when_return_button_is_unreadable(monkeypa
 def test_node_result_still_uses_continue_challenge(monkeypatch, world):
     node = Frame(CANVAS, labels(("挑战结束", 960, 233), ("继续挑战", 960, 899)))
     result = Frame(CANVAS, labels(("对局胜利", 960, 233), ("返回货币战争", 960, 899)))
-    lobby = home()
-    points = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: False)
-    routes = {(node, (960, 899)): result, (result, (960, 899)): lobby, (lobby, (381, 961)): points}
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
+    routes = {(node, (960, 899)): result, (result, (960, 899)): lobby}
     state = drive(monkeypatch, world, node, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
-    world.auto.press_key.side_effect = lambda key: setattr(state, "frame", lobby)
 
     assert node.page == Page.NODE_RESULT
     assert world.war.start(resume=True)
@@ -10236,25 +10225,28 @@ def test_successive_standard_runs_follow_updated_rank_with_full_weekly_score(mon
     assert weekly.call_count == len(outcomes) and not state.keys
 
 
-def test_weekly_uncertain_claim_returns_home_and_does_not_claim_twice(monkeypatch, world):
-    lobby = home()
+def test_repeated_weekly_reward_check_after_unclaimed_cap_never_deadlocks(monkeypatch, world):
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
     weekly = page(Page.WEEKLY, ("18000/18000", 273, 740))
-    monkeypatch.setattr(weekly, "claim_available", lambda: True)
-
-    def click(state, point):
-        if point == (381, 961):
-            state.frame = weekly
-
-    state = drive(monkeypatch, world, lobby, click)
+    state = drive(monkeypatch, world, lobby)
+    world.auto.find_element.side_effect = lambda target, *a, **k: (
+        ((380, 950), (397, 967)) if target == task.RED_EXCLAMATION_MARK
+        else (tuple(round(v * s) for v, s in zip(target[:2], (1920, 1080))) if isinstance(target, tuple) else None)
+    )
+    world.auto.click_element.side_effect = lambda target, *a, **k: (
+        setattr(state, "frame", weekly) or True if target == "积分" else False
+    )
     world.auto.press_key.side_effect = lambda key: (
         state.keys.append((state.frame.page, key)), setattr(state, "frame", lobby)
     )
+    claim_mock = Mock(return_value=False)
+    monkeypatch.setattr(task, "claim_weekly_reward", claim_mock)
+
     assert world.war._check_weekly_reward(lobby) == (lobby, (18000, 18000), False)
     assert world.war._check_weekly_reward(lobby) == (lobby, (18000, 18000), False)
-    assert world.war.weekly_reward_pending
-    assert state.clicks.count((Page.WEEKLY, (1640, 728))) == 1
+    assert claim_mock.call_count == 2
     assert state.keys == [(Page.WEEKLY, "esc")] * 2
-    world.cfg.save_timestamp.assert_not_called()
+    assert world.cfg.save_timestamp.call_count == 2
 
 
 def test_halo_refresh_timeout_uses_a_confirmed_backup_without_spending_again(monkeypatch, world):
@@ -10701,6 +10693,27 @@ def test_capture_retries_a_transient_screenshot_timeout_without_input(monkeypatc
     world.auto.press_key.assert_not_called()
 
 
+@pytest.mark.parametrize("source", ["capture", "input"])
+def test_uncertain_touch_release_ends_session_without_retry(monkeypatch, world, source):
+    error = task.AdbError("touch_release_uncertain", "Android 触点释放未确认")
+    if source == "capture":
+        operation = Mock(side_effect=error)
+        monkeypatch.setattr(world.war, "_capture", operation)
+        run = world.war._observe
+    else:
+        frame = page(Page.BOARD, stage="1-2")
+        drive(monkeypatch, world, frame)
+        operation = world.auto.click_element_with_pos
+        operation.side_effect = error
+        def run():
+            return world.war._click_to(frame, lambda _: (720, 360), lambda _: False, "未确认")
+
+    with pytest.raises(task.CurrencyWarsUnavailable, match="^Android 触点释放未确认$") as raised:
+        run()
+    assert raised.value.__cause__ is error
+    operation.assert_called_once()
+
+
 @pytest.mark.parametrize("current_match", ("playing", "entry_sent", None))
 def test_observation_preserves_the_first_result_only_for_the_current_match(monkeypatch, world, current_match):
     result = Frame(CANVAS, labels(("对局胜利", 960, 233)))
@@ -10773,70 +10786,34 @@ def test_unreadable_reward_transition_preserves_the_verified_match_result(monkey
     monkeypatch.setattr(world.war, "get_reward", Mock(side_effect=get_reward))
     assert world.war.start(resume=True) is won
     assert world.war.result is won
-    outcome = "胜利" if won else "战败"
     task.Base.send_notification_with_screenshot.assert_called_once_with(
-        f"货币战争已结算（{outcome}），周奖励待核对",
+        "货币战争已完成" if won else "货币战争未完成",
         task.NotificationLevel.ALL if won else task.NotificationLevel.ERROR, result.image,
     )
     world.war.get_reward.assert_called_once()
     world.cfg.save_timestamp.assert_not_called()
 
 
-def test_reward_timeout_records_pending_after_the_match_was_decided(monkeypatch, world):
+def test_reward_timeout_propagates_budget_error_after_the_match_was_decided(monkeypatch, world):
     result = page(Page.MATCH_RESULT, ("挑战成功", 960, 233), ("返回货币战争", 960, 899))
     lobby = home()
     drive(monkeypatch, world, result, lambda s, _: setattr(s, "frame", lobby))
-    logger = Mock()
-    monkeypatch.setattr(task, "log", logger)
     get_reward = Mock(side_effect=task.CurrencyWarsBudgetExceeded("总时限"))
     monkeypatch.setattr(world.war, "get_reward", get_reward)
 
     with pytest.raises(task.CurrencyWarsBudgetExceeded, match="总时限"):
         world.war.start(resume=True)
     assert world.war.result is True
-    logger.warning.assert_any_call("货币战争已确认整局胜利，本次领奖仍待核对：总时限")
     world.cfg.save_timestamp.assert_not_called()
 
 
-@pytest.mark.parametrize("fault", ("exception", "unreadable"))
-def test_weekly_read_recovers_on_the_open_points_page(monkeypatch, world, fault):
+def test_home_score_fallback_reads_single_line_ocr(monkeypatch, world):
     lobby = home()
-    weekly = page(Page.WEEKLY, ("18000/18000", 273, 740))
-    errors_remaining = 2
-    retry_at = None
+    drive(monkeypatch, world, lobby)
+    world.auto.get_single_line_text.return_value = "18000/18000"
 
-    def claim_available():
-        nonlocal errors_remaining, retry_at
-        if fault == "exception" and errors_remaining:
-            errors_remaining -= 1
-            raise OSError("暂时无法识别领奖状态")
-        if retry_at is None:
-            retry_at = world.now[0] + 7.1
-        return False if fault == "exception" or world.now[0] >= retry_at else None
-
-    monkeypatch.setattr(weekly, "claim_available", claim_available)
-    recover = Mock(wraps=world.war._recover_weekly_reward)
-    monkeypatch.setattr(world.war, "_recover_weekly_reward", recover)
-    state = drive(monkeypatch, world, lobby, lambda s, _: setattr(s, "frame", weekly))
-    world.auto.press_key.side_effect = lambda key: setattr(state, "frame", lobby)
-    assert world.war.start(weekly=True)
-    assert state.clicks == [(Page.HOME, (381, 961))]
-    assert recover.call_count == (1 if fault == "unreadable" else 0)
-    world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
-
-
-def test_weekly_claim_retries_coordinate_mapping_before_any_input(monkeypatch, world):
-    lobby = home()
-    pending = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: True)
-    credited = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: False)
-    state = drive(monkeypatch, world, pending, lambda s, _: setattr(s, "frame", credited))
-    world.auto.press_key.side_effect = lambda _: setattr(state, "frame", lobby)
-    world.auto.find_element.side_effect = (None, (1640, 728))
-
-    assert world.war.start(weekly=True)
-    assert state.clicks == [(Page.WEEKLY, (1640, 728))]
-    assert not world.war.reward_state.claim_sent
-    assert not world.war.weekly_reward_pending
+    assert world.war.start(weekly=True) is True
+    assert world.war.weekly_score == (18000, 18000)
     world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
 
 
@@ -10861,18 +10838,16 @@ def test_transition_wait_preserves_a_result_heading_shown_without_buttons(monkey
 
 def test_timestamp_write_failure_keeps_the_confirmed_weekly_score_and_match_result(monkeypatch, world):
     result = page(Page.MATCH_RESULT, ("挑战成功", 960, 233), ("返回货币战争", 960, 899))
-    lobby = home()
-    weekly = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: False)
-    routes = {(result, (960, 899)): lobby, (lobby, (381, 961)): weekly}
-    state = drive(monkeypatch, world, result, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
-    world.auto.press_key.side_effect = lambda key: setattr(state, "frame", lobby)
+    lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
+    routes = {(result, (960, 899)): lobby}
+    drive(monkeypatch, world, result, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
     world.cfg.save_timestamp.side_effect = OSError("暂时无法写入配置")
     logger = Mock()
     monkeypatch.setattr(task, "log", logger)
 
     assert world.war.start(resume=True)
     assert world.war.result is True
-    logger.warning.assert_called_once_with("货币战争周积分与奖励已核对，写入完成时间失败：暂时无法写入配置")
+    logger.warning.assert_any_call("货币战争周积分已达标，写入完成时间失败：暂时无法写入配置")
     world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
 
 
@@ -10905,6 +10880,55 @@ def employee(name, role="前台", stage="2-5"):
     detail = page(Page.DETAIL, (name, 1610, 228), (role, 1575, 279), stage=stage)
     detail.employee_output = lambda **_: False
     return detail
+
+
+@pytest.mark.parametrize("change", ("different_card", "before_open", "empty", "population", "stage",
+                                    "same_brighter", "partner"))
+def test_touch_board_scan_rechecks_the_card_when_closing_its_detail(monkeypatch, world, change):
+    world.war.ui_profile = "touch_720"
+    seat = slot("front", 0, occupied=True)
+    first = board_screen(portraits((seat.point, 11)), (seat,))
+    current_seat = slot("front", 0) if change == "empty" else seat
+    seed = 18 if change in ("different_card", "before_open", "partner") else 11
+    current = board_screen(portraits((seat.point, seed, 38 if change == "same_brighter" else 0)), (current_seat,),
+                           stage="2-6" if change == "stage" else first.stage)
+    if change == "population":
+        current.capacity = (1, 3)
+    detail = page(Page.PARTNER_DETAIL, stage=first.stage) if change == "partner" else employee("花火")
+    new_detail = employee("白露")
+    routes = {(first, seat.point): detail, (detail, (12, 12)): current,
+              (current, seat.point): new_detail, (new_detail, (12, 12)): current}
+    state = drive(monkeypatch, world, current if change == "before_open" else first,
+                  lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    frame, scanned = world.war._read_board(first)
+    assert frame is current
+    if change == "same_brighter":
+        assert scanned.slots[0].unit.name == "花火"
+        assert world.war._cached_identity(current, seat).name == "花火"
+    else:
+        assert scanned is None and ("front", 0) not in world.war.slot_cache
+        if change == "before_open":
+            assert not state.clicks
+        if change in ("different_card", "before_open", "partner"):
+            assert world.war._read_board(current)[1].slots[0].unit.name == "白露"
+            assert state.clicks.count((Page.BOARD, seat.point)) == (1 if change == "before_open" else 2)
+
+
+def test_touch_board_scan_rechecks_earlier_seats_after_reading_another_card(monkeypatch, world):
+    world.war.ui_profile = "touch_720"
+    left, right = slot("front", 0, occupied=True), slot("front", 1, occupied=True)
+    first = board_screen(portraits((left.point, 11), (right.point, 17)), (left, right))
+    current = board_screen(portraits((left.point, 18), (right.point, 17)), (left, right))
+    flower, healer, replacement = employee("花火"), employee("白露"), employee("知更鸟")
+    routes = {(first, left.point): flower, (flower, (12, 12)): first,
+              (first, right.point): healer, (healer, (12, 12)): current,
+              (current, left.point): replacement, (replacement, (12, 12)): current}
+    state = drive(monkeypatch, world, first, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    assert world.war._read_board(first) == (current, None)
+    assert ("front", 0) not in world.war.slot_cache
+    assert world.war.slot_cache["front", 1].name == "白露"
+    assert [s.unit.name for s in world.war._read_board(current)[1].slots] == ["知更鸟", "白露"]
+    assert state.clicks.count((Page.BOARD, right.point)) == 1
 
 
 def test_board_scan_keeps_an_unreadable_name_until_the_card_changes(monkeypatch, world):
@@ -11032,6 +11056,114 @@ def test_play_step_recovery_keeps_confirmed_names(monkeypatch, world):
     state = drive(monkeypatch, world, page(Page.BOARD, stage="1-6"))
     assert world.war._recover_play_step(before, task.CurrencyWarsActionUnready("光环点选后未转场")) is state.frame
     assert ("bench", 2) in world.war.slot_cache and world.war.deployment_moves == ()
+
+
+@pytest.mark.parametrize("outcome", ("delayed", "other_card", "still_unselected", "missing_button",
+                                     "changed_title", "unread_title"))
+def test_touch_halo_waits_for_chosen_effect_before_submitting(monkeypatch, world, outcome):
+    from tasks.touch.currency_wars import TouchCurrencyWars, TouchFrame
+
+    world.war = TouchCurrencyWars()
+    effect = ("前台专家", 420, 436)
+    cards = (effect, ("获得40%伤害增幅", 420, 537), ("仰卧起坐", 1480, 436))
+    prompt = ("尚未选择主角光环", 955, 890)
+    button = ("确认", 965, 957)
+
+    def halo(entries, *, enabled=False):
+        image = CANVAS.copy()
+        if enabled:
+            ImageDraw.Draw(image).rectangle((847, 936, 1083, 978), fill="white")
+        f = TouchFrame(image.resize((1280, 720)), labels(*cards, *entries))
+        f.__dict__["page"] = Page.HALO
+        return f
+
+    before = halo((prompt, button))
+    lagging = halo((prompt, button))
+    current = halo((prompt, button) if outcome == "still_unselected" else
+                   () if outcome == "missing_button" else (button,), enabled=True)
+    if outcome in ("changed_title", "unread_title"):
+        current.labels = tuple(label for label in current.labels if label.text != effect[0])
+        if outcome == "changed_title":
+            current.labels += labels(("闭关", *effect[1:]))
+    monkeypatch.setattr(current, "halo_effect_selected", lambda index: outcome == "other_card" and index == 1)
+    team = halo_selection(slot("front", 0, CORE))
+    world.war.halo_candidate = replace(team, selected_face=before.crop(ui.HALO_TARGET_FACE))
+    board_after = page(Page.BOARD)
+    def observe(state):
+        if state.frame is lagging and state.lagged:
+            state.frame = current
+        elif state.frame is lagging:
+            state.lagged = True
+
+    confirmations = []
+    def click(state, point):
+        if point == effect[1:]:
+            if state.frame is before:
+                state.frame, state.lagged = lagging, False
+        else:
+            confirmations.append((state.frame, point))
+            state.frame = board_after
+
+    drive(monkeypatch, world, before, click, observe)
+    if outcome == "delayed":
+        assert world.war._halo(before) is board_after
+        assert confirmations == [(current, button[1:])]
+    else:
+        with pytest.raises(task.CurrencyWarsRecoverable):
+            world.war._halo(before)
+        assert confirmations == []
+
+
+@pytest.mark.parametrize("outcome", ("matched", "different_name", "unreadable", "changed_face", "skipped"))
+def test_touch_halo_position_preview_verifies_employee_before_committing(monkeypatch, world, outcome):
+    from tasks.touch.currency_wars import TouchCurrencyWars
+
+    world.war = TouchCurrencyWars()
+    target = slot("front", 1, CORE)
+    selection = world.war.halo_candidate = halo_selection(target)
+    world.war.halo_identity_retries[selection.stage] = task.MAX_HALO_IDENTITY_RETRIES
+    empty = page(Page.HALO)
+    placed = page(Page.HALO, ("角色详情", 147, 954), ("尚未选择主角光环", 960, 890))
+    placed.image = CANVAS.copy()
+    x1, y1, x2, y2 = ui.HALO_TARGET_FACE
+    ImageDraw.Draw(placed.image).rectangle((x1, y1, (x1 + x2) // 2, y2), fill=(186, 93, 124))
+    name = CORE.name if outcome in ("matched", "changed_face") else BAILU.name
+    detail_labels = [] if outcome == "unreadable" else [(name, 862, 203)]
+    detail = page(Page.HALO_DETAIL, ("返回", 1863, 65), *detail_labels)
+    monkeypatch.setattr(detail, "read_local", lambda _: None)
+    returned = page(Page.HALO, ("尚未选择主角光环", 960, 890))
+    returned.image = CANVAS.copy() if outcome == "changed_face" else placed.image
+    board_after_skip = page(Page.BOARD)
+    skip = Label("跳过", (956, 950))
+    monkeypatch.setattr(returned, "halo_skip", lambda: skip if outcome == "skipped" else None)
+    routes = {(placed, (147, 954)): detail, (detail, (1863, 65)): returned, (returned, skip.point): board_after_skip}
+    state = drive(monkeypatch, world, empty, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    world.auto.drag_mouse.side_effect = lambda *a, **k: setattr(state, "frame", placed) or True
+
+    if outcome == "matched":
+        assert world.war._recover_halo_identity(empty, (0.2,) * 4, "无法辨认") is returned
+        assert world.war.halo_candidate.same_face(returned)
+    elif outcome == "skipped":
+        assert world.war._recover_halo_identity(empty, (0.2,) * 4, "无法辨认") is board_after_skip
+    else:
+        with pytest.raises(task.CurrencyWarsUnavailable, match="无法核实主角光环"):
+            world.war._recover_halo_identity(empty, (0.2,) * 4, "无法辨认")
+    if outcome != "matched":
+        assert world.war.halo_candidate.selected_face is None
+    world.auto.drag_mouse.assert_called_once()
+    assert state.clicks == [(Page.HALO, (147, 954)), (Page.HALO_DETAIL, (1863, 65))] + (
+        [(Page.HALO, skip.point)] if outcome == "skipped" else []
+    )
+
+
+@pytest.mark.parametrize("unit", (None, replace(CORE, name="前台第 2 格角色")))
+def test_touch_halo_never_preselects_an_unidentifiable_slot_after_board_rechecks(world, unit):
+    world.war.ui_profile = "touch_720"
+    selection = world.war.halo_candidate = halo_selection(slot("front", 1, unit, occupied=True))
+    world.war.halo_identity_retries[selection.stage] = task.MAX_HALO_IDENTITY_RETRIES
+    with pytest.raises(task.CurrencyWarsUnavailable, match="无法核实主角光环"):
+        world.war._recover_halo_identity(page(Page.HALO), (), "身份未确认")
+    world.auto.drag_mouse.assert_not_called()
 
 
 def test_halo_identity_recheck_only_forgets_front_names(monkeypatch, world):
@@ -11810,9 +11942,76 @@ def test_orb_blocked_by_a_full_bench_waits_for_a_free_slot_instead_of_another_sw
     assert world.war.blocked_orbs[stage] == []
 
 
-def test_orb_hit_that_drops_a_box_is_confirmed_without_waiting(monkeypatch, world):
+def test_touch_orb_receipt_tracks_the_swept_target_and_preserves_other_rewards(monkeypatch, world):
+    stage = "2-4"
+    stuck, other = (1603, 257), (1420, 374)
+    world.war.ui_profile = "touch_720"
+
+    def screen(*orbs):
+        frame = page(Page.BOARD, stage=stage, gold=76, capacity=(7, 7))
+        frame.reward_orbs = lambda: orbs
+        frame.inventory_items = lambda: ()
+        return frame
+
+    both = screen(stuck, other)
+    reordered = screen(other, stuck)
+    only_stuck = screen(stuck)
+    only_other = screen(other)
+    sweeps = []
+
+    def drag(f, locate, receipt, *_, **__):
+        sweeps.append(locate(reordered))
+        if len(sweeps) == 1:
+            # 另一颗消失、目标一帧漏检又出现，都不能算本次领取成功。
+            assert not receipt(only_stuck)
+            assert not receipt(only_other)
+            assert not receipt(both)
+            world.war.frame = reordered
+            raise task.CurrencyWarsReceiptTimeout("拖动后未确认收集节点奖励")
+        assert not receipt(only_stuck)
+        assert receipt(screen(stuck))
+        return only_stuck
+
+    monkeypatch.setattr(world.war, "_drag_to", drag)
+    assert world.war._gather(both) is only_stuck
+    assert world.war._gather(only_stuck) is only_stuck
+    assert sweeps == [((1517, 257), (1638, 257)), ((1334, 374), (1508, 374))]
+    assert world.war.unconfirmed_orbs[stage] == [stuck]
+    world.war._reset_match_state()
+    assert world.war.unconfirmed_orbs == {}
+
+
+def test_touch_orb_receipt_when_another_crystal_appears_during_the_sweep(monkeypatch, world):
+    world.war.ui_profile = "touch_720"
+    original, new = (1550, 285), (1360, 285)
+    stage = "2-4"
+
+    def board_with(*orbs):
+        frame = page(Page.BOARD, stage=stage, gold=76, capacity=(7, 7))
+        frame.reward_orbs = lambda: orbs
+        frame.inventory_items = lambda: ()
+        return frame
+
+    first, second, done = board_with(original), board_with(new), board_with()
+    state = drive(monkeypatch, world, first)
+    sweeps = []
+
+    def drag(start, end, **kwargs):
+        sweeps.append(start)
+        state.frame = second if len(sweeps) == 1 else done
+        return True
+
+    world.auto.drag_mouse.side_effect = drag
+    assert world.war._gather(first) is done
+    assert len(sweeps) == 2 and sweeps[0] != sweeps[1]
+    assert world.war.unconfirmed_orbs[stage] == []
+
+
+@pytest.mark.parametrize("profile", ("pc_1080", "touch_720"))
+def test_orb_hit_that_drops_a_box_is_confirmed_without_waiting(monkeypatch, world, profile):
     """复现 2026-11-21 第 11 局 1-9：这一下扫出武装箱，奖励区的晶矿还在，金币、物品和角色都没变，等满时限后
     本节点的晶矿记为暂缓。备战席新出现的「开启」也算收集回执，接着再扫，扫空后交回开箱。"""
+    world.war.ui_profile = profile
     stage, orb = "1-9", (1315, 286)
 
     def screen(orbs, *boxes):
@@ -12845,3 +13044,400 @@ def test_default_swap_history_preserves_new_deployments(monkeypatch, world, chan
                      "新角色" if change == "new_card" else "云璃")
     assert state.frame.cards[outgoing] == expected_name
     assert not state.clicks and not state.keys
+
+
+
+def test_touch_drag_does_not_park_pointer(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = page(Page.BOARD, stage="1-1")
+    drive(monkeypatch, world, frame)
+    world.auto.drag_mouse.return_value = True
+    assert world.war._drag(frame, (735, 910), (735, 405))
+    world.war._park_pointer("1-1")
+    world.auto.park_mouse.assert_not_called()
+    assert world.war.pointer_parked_stage == "1-1"
+
+
+def test_touch_game_action_never_uses_pc_key(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = Frame(Image.new("RGB", (1280, 720)), labels(("返回", 100, 100)))
+    frame.__dict__.update(page=Page.MODES)
+    drive(monkeypatch, world, frame)
+    assert world.war._send_game_action(frame, "back")
+    world.auto.click_element_with_pos.assert_called_once()
+    world.auto.press_key.assert_not_called()
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._send_game_action(frame, "interact")
+
+
+def test_touch_game_action_refuses_stale_frame(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = Frame(Image.new("RGB", (1280, 720)), labels(("返回", 100, 100)))
+    frame.__dict__.update(page=Page.MODES)
+    drive(monkeypatch, world, frame)
+    other = Frame(frame.image, frame.labels)
+    other.__dict__.update(page=Page.MODES)
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._send_game_action(other, "back")
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()
+
+
+def test_touch_menu_uses_real_control_location_for_stability(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = Frame(Image.new("RGB", (1280, 720)), labels(("返回", 100, 100)))
+    frame.__dict__.update(page=Page.MODES)
+    assert world.war._locate_game_action(frame, "back") == ((100, 100),)
+    frame.labels = (Label("返回", (100, 100), 0.60),)
+    assert world.war._locate_game_action(frame, "back") is None
+
+
+def test_touch_experience_purchase_preserves_zero_budget(monkeypatch, world):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    frame = page(Page.BOARD, stage="1-1")
+    drive(monkeypatch, world, frame)
+    finished = board(exp=(4, 4))
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        world.war._buy_exp(frame, finished, 4)
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("reward_page", (Page.HOME, Page.WEEKLY, Page.REWARD_LIMIT, Page.REWARD_RECEIPT))
+def test_unverified_reward_profile_stops_before_input_or_receipt(monkeypatch, world, profile, reward_page):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = page(reward_page)
+    drive(monkeypatch, world, frame)
+    with pytest.raises(task.CurrencyWarsActionUnready, match="触屏周奖励尚未验证"):
+        world.war.get_reward(frame)
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()
+    world.cfg.save_timestamp.assert_not_called()
+    world.auto.click_element.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("reward_page", (Page.HOME, Page.WEEKLY, Page.REWARD_LIMIT, Page.REWARD_RECEIPT))
+def test_unverified_reward_check_never_enters_desktop_recovery(monkeypatch, world, profile, reward_page):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = page(reward_page)
+    drive(monkeypatch, world, frame)
+    monkeypatch.setattr(frame, "ratio", Mock(return_value=(100, 100)))
+    monkeypatch.setattr(world.war, "get_reward", Mock(side_effect=task.CurrencyWarsActionUnready("blocked")))
+    monkeypatch.setattr(world.war, "_expect", Mock())
+    monkeypatch.setattr(world.war, "_homepage", Mock())
+    world.war.weekly_score = (100, 100)
+    assert world.war._check_weekly_reward(frame) == (frame, None, False)
+    assert world.war.weekly_score is None
+    assert world.war.weekly_reward_pending is True
+    world.war.get_reward.assert_not_called()
+    world.war._expect.assert_not_called()
+    world.war._homepage.assert_not_called()
+    frame.ratio.assert_not_called()
+    world.cfg.save_timestamp.assert_not_called()
+    world.auto.click_element_with_pos.assert_not_called()
+    world.auto.press_key.assert_not_called()
+
+
+@pytest.mark.parametrize("reward_page", (Page.WEEKLY, Page.REWARD_LIMIT, Page.REWARD_RECEIPT))
+@pytest.mark.parametrize("profile,controller", [("touch_720", "touch_720"), ("pc_1080", "touch_720"),
+                                                 ("unknown", "pc_1080")])
+def test_reward_entry_recovery_never_closes_mobile_popups_with_desktop_controls(
+        monkeypatch, world, profile, controller, reward_page):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    monkeypatch.setattr(world.war, "ui_profile", controller)
+    monkeypatch.setattr(world.war, "_click_to", Mock())
+    monkeypatch.setattr(world.war, "_go_back", Mock())
+    with pytest.raises(task.CurrencyWarsUnavailable, match="触屏周奖励尚未验证"):
+        world.war._enter_with_recovery(page(reward_page), resume=False)
+    assert world.war.weekly_reward_pending
+    world.war._click_to.assert_not_called()
+    world.war._go_back.assert_not_called()
+    world.cfg.save_timestamp.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+def test_unverified_reward_score_rejects_direct_entry(monkeypatch, world, profile):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = page(Page.WEEKLY)
+    monkeypatch.setattr(frame, "ratio", Mock(return_value=(100, 100)))
+    world.war.weekly_score = (100, 100)
+    assert world.war._read_weekly_score(frame) is None
+    assert world.war.weekly_score is None and world.war.weekly_reward_pending
+    frame.ratio.assert_not_called()
+    world.cfg.save_timestamp.assert_not_called()
+
+
+def test_desktop_reward_check_keeps_existing_success_path(monkeypatch, world):
+    frame = page(Page.HOME)
+    drive(monkeypatch, world, frame)
+    monkeypatch.setattr(world.war, "get_reward", Mock(return_value=(frame, (100, 100), True)))
+    assert world.war._check_weekly_reward(frame) == (frame, (100, 100), True)
+    assert world.war.weekly_reward_pending is False
+    world.war.get_reward.assert_called_once_with(frame)
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("bench_only", (False, True))
+def test_unverified_board_profile_never_reads_desktop_slots(monkeypatch, world, profile, bench_only):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = Mock()
+    frame.capacity = (1, 3)
+    frame.page = Page.BOARD
+    frame.slots.return_value = (slot("front", 0, CORE),)
+    frame.bench_slots.return_value = (slot("bench", 0, CORE),)
+    frame.field_count_matches.return_value = True
+    monkeypatch.setattr(world.war, "_expect", Mock())
+    with pytest.raises(task.CurrencyWarsActionUnready, match="触屏棋盘"):
+        world.war._board_layout(frame, bench_only=bench_only)
+    assert not frame.mock_calls
+    world.war._expect.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+def test_unverified_match_profile_never_records_desktop_receipt(monkeypatch, world, profile):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = Mock()
+    frame.page = Page.MATCH_RESULT
+    frame.has.side_effect = [True, False]
+    frame.match_grade = "S"
+    world.war.result = None
+    world.war.screenshot = None
+    world.war.a820_match_grade = None
+    monkeypatch.setattr(world.war, "_on_match_result", Mock())
+    world.war._record_match_result(frame)
+    world.war._record_a820_grade(frame)
+    assert world.war.result is None and world.war.screenshot is None
+    assert world.war.a820_match_grade is None
+    assert not frame.mock_calls
+    world.war._on_match_result.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ("touch_720", "unknown"))
+@pytest.mark.parametrize("result_page", (Page.NODE_RESULT, Page.MATCH_RESULT))
+@pytest.mark.parametrize("ending_saved_match", (False, True))
+def test_unverified_result_profile_refuses_desktop_navigation(monkeypatch, world, profile, result_page, ending_saved_match):
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name=profile))
+    frame = Mock()
+    frame.page = result_page
+    monkeypatch.setattr(world.war, "_click_to", Mock())
+    monkeypatch.setattr(world.war, "_wait", Mock())
+    with pytest.raises(task.CurrencyWarsActionUnready, match="触屏对局结算"):
+        world.war._result_page(frame, ending_saved_match=ending_saved_match)
+    assert not frame.mock_calls
+    world.war._click_to.assert_not_called()
+    world.war._wait.assert_not_called()
+    world.auto.click_element_with_pos.assert_not_called()
+
+
+@pytest.mark.parametrize(("outcome", "purchases"), (
+    ("level", 11), ("ambiguous_gold", 1), ("interrupted", 1), ("insufficient_budget", 0),
+))
+def test_touch_default_exp_rechecks_each_payment_until_level(monkeypatch, world, outcome, purchases):
+    from tasks.touch.currency_wars import TouchCurrencyWars, TouchFrame
+
+    monkeypatch.setattr(task, "get_ui_profile", lambda _: SimpleNamespace(name="touch_720"))
+    war = world.war = TouchCurrencyWars()
+    war.default_strategy = True
+    stage = "3-1"
+    image = Image.new("RGB", (1280, 720))
+    team = tuple(slot("front", i, CORE) for i in range(4)) + tuple(slot("back", i, CER) for i in range(4))
+    reserve, seat = slot("bench", 0, BAILU), slot("back", 4)
+    end = page(Page.GARDEN, stage=stage)
+    def screen(count):
+        leveled = count == 11
+        gold = 43 if outcome == "insufficient_budget" else 94
+        if outcome != "ambiguous_gold":
+            gold -= 4 * count
+        f = TouchFrame(image, labels(("购买经验", 132, 836)))
+        f.__dict__.update(page=Page.BOARD, stage=stage, level=9 if leveled else 8,
+                          experience=(2, 80) if leveled else (18 + 4 * count, 60),
+                          gold=gold, capacity=(8, 9 if leveled else 8), experience_cost=4)
+        monkeypatch.setattr(f, "deployed_copy", lambda *_: None)
+        return f
+    def read(f, **kwargs):
+        return f, board(*team, reserve, seat, stage=stage, used=8, capacity=f.capacity[1],
+                        level=f.level, gold=f.gold, exp=f.experience)
+    monkeypatch.setattr(war, "_read_default_board", read)
+    def move(f, b, source, target, **kwargs):
+        assert b.capacity == 9 and source == reserve and target == seat
+        return end
+    monkeypatch.setattr(war, "_move", move)
+    def tap(s, point):
+        assert point == (132, 836)
+        s.frame = end if outcome == "interrupted" else screen(len(s.clicks))
+    initial = screen(0)
+    state = drive(monkeypatch, world, initial, tap)
+    result = war._prepare_default_team(initial)
+    assert len(state.clicks) == purchases and not state.keys
+    if outcome in ("level", "interrupted"):
+        assert result is end
+    if outcome in ("interrupted", "ambiguous_gold"):
+        assert (stage, "经验") in war.deferred_operations
+
+
+def test_mobile_sale_closes_an_unrequested_detail_before_selecting_a_reserve(monkeypatch, world):
+    world.war.ui_profile = "touch_720"
+    wanted = slot("bench", 0, BAILU)
+    before = board_screen(portraits((wanted.point, 13)), (wanted,))
+    foreign = employee("那刻夏")
+    correct = employee("白露")
+    for panel in (foreign, correct):
+        panel.labels += (Label("出售", (1770, 917)),)
+    emptied = board_screen(CANVAS, (replace(wanted, unit=None, occupied=False),))
+    routes = {(foreign, (12, 12)): before, (before, wanted.point): correct, (correct, (1770, 917)): emptied}
+    state = drive(monkeypatch, world, foreign, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    assert world.war._sell_reserve(before, wanted) == (emptied, True)
+    assert state.clicks == [(Page.DETAIL, (12, 12)), (Page.BOARD, wanted.point), (Page.DETAIL, (1770, 917))]
+
+
+def test_mobile_board_invalidates_a_previously_empty_reserve_after_reading_details(monkeypatch, world):
+    world.war.ui_profile = "touch_720"
+    front, reserve = slot("front", 0, occupied=True), slot("bench", 0)
+    before = board_screen(portraits((front.point, 5)), (front, reserve))
+    after = board_screen(portraits((front.point, 5), (reserve.point, 8)),
+                         (front, replace(reserve, occupied=True)))
+    detail = employee("白露")
+    routes = {(before, front.point): detail, (detail, (12, 12)): after}
+    drive(monkeypatch, world, before, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    assert world.war._read_board(before) == (after, None)
+
+
+@pytest.mark.parametrize("reverse_ocr", (False, True))
+def test_mobile_result_waits_for_real_progress_and_stops_stuck_settlement(monkeypatch, world, reverse_ocr):
+    world.war.ui_profile = "touch_720"
+    title = ("对局未完成", 900, 255)
+    forward = ("下一页", 965, 990)
+    back = ("返回货币战争", 1495, 989)
+    before = page(Page.MATCH_RESULT, title, forward, back)
+    other = page(Page.MATCH_RESULT, title, back, forward) if reverse_ocr else before
+    state = drive(monkeypatch, world, other)
+    with pytest.raises(task.CurrencyWarsUnavailable, match="未确认翻页"):
+        world.war._play_with_restarts(before)
+    assert state.clicks == [(Page.MATCH_RESULT, (965, 990))] * 2
+    assert world.war.result is False and world.war.weekly_reward_pending
+    assert world.now[0] < 65
+
+
+@pytest.mark.parametrize("missed", ("下一页", "返回货币战争"))
+def test_mobile_result_does_not_advance_on_one_missing_button(monkeypatch, world, missed):
+    world.war.ui_profile = "touch_720"
+    title = ("对局未完成", 900, 255)
+    buttons = (("下一页", 965, 990), ("返回货币战争", 1495, 989))
+    full = page(Page.MATCH_RESULT, title, *buttons)
+    partial = page(Page.MATCH_RESULT, title, *(b for b in buttons if b[0] != missed))
+    home = page(Page.HOME)
+    captures = []
+
+    def flicker(state):
+        world.now[0] += 0.2
+        captures.append(state.frame)
+        if state.frame is not home:
+            missing_now = len(captures) == 2 or missed == "返回货币战争" and len(captures) % 2 == 0
+            state.frame = partial if missing_now else full
+
+    def advance(state, point):
+        if point == (965, 990):
+            state.frame = home
+
+    state = drive(monkeypatch, world, full, advance, flicker)
+    assert world.war._result_page(full) is home
+    assert state.clicks == [(Page.MATCH_RESULT, (965, 990))]
+
+
+@pytest.mark.parametrize("correct", (False, True))
+def test_touch_deployment_rechecks_who_landed_in_the_empty_target(monkeypatch, world, correct):
+    world.war.ui_profile = "touch_720"
+    source, target = slot("bench", 0, CER), slot("back", 0)
+    team = board(slot("front", 0, CORE), source, target, stage="1-1", used=1, capacity=2)
+    before = swap_screen(((("front", 0), CORE.name), (("bench", 0), CER.name)), capacity=(1, 2))
+    after = swap_screen(((("front", 0), CORE.name), (("back", 0), CER.name if correct else GUINAIFEN.name)),
+                        capacity=(2, 2))
+    state = drive(monkeypatch, world, before)
+    world.auto.drag_mouse.side_effect = lambda *args, **kwargs: setattr(state, "frame", after) or True
+    if correct:
+        assert world.war._move(before, team, source, target) is after
+        assert world.war.slot_cache[("back", 0)].name == CER.name
+    else:
+        with pytest.raises(task.CurrencyWarsReceiptTimeout):
+            world.war._move(before, team, source, target)
+        assert ("back", 0) not in world.war.slot_cache
+    world.auto.drag_mouse.assert_called_once()
+
+
+@pytest.mark.parametrize("scale", (0.83, 1.20))
+def test_landed_portrait_can_change_size_but_a_solid_colour_is_not_a_face(scale):
+    point = (900, 530)
+    original = portraits((point, 42))
+    mark = Frame(original, ()).slot_mark(point)
+    moved = CANVAS.copy()
+    tile = Image.fromarray(task.cv2.resize(mark, None, fx=scale, fy=scale))
+    moved.paste(tile, (point[0] - tile.width // 2 + 4, point[1] - tile.height // 2 - 8))
+    frame = Frame(moved, ())
+    assert frame.moved_portrait_matches(point, mark)
+    assert not frame.moved_portrait_matches(point, np.full_like(mark, (180, 30, 85)))
+
+
+@pytest.mark.parametrize("origin", ("move", "purchase"))
+def test_touch_read_board_checks_who_occupied_the_slot(monkeypatch, world, origin):
+    world.war.ui_profile = "touch_720"
+    target = slot("bench", 0, BAILU)
+    old = board_screen(portraits((target.point, 7)), (target,))
+    changed = board_screen(portraits((target.point, 85, 45)), (target,))
+    mark = old.slot_mark(target.point)
+    key = target.zone, target.index
+    entry = task.SlotIdentity(task.cv2.resize(mark, (12, 12)).astype(np.int16), BAILU.name, False, mark)
+    if origin == "move":
+        world.war.slot_cache[key] = entry
+        world.war.moved_identities[key] = old.stage, entry
+    else:
+        world.war.unit_outputs[BAILU.name] = False
+        world.war.purchased_card = task.PurchasedCard(old.stage, BAILU.name, frozenset({target.index}))
+    detail = employee("那刻夏")
+    routes = {(changed, target.point): detail, (detail, (12, 12)): changed}
+    state = drive(monkeypatch, world, changed, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+    assert world.war._cached_identity(changed, target) is None
+    _, current = world.war._read_board(changed)
+    assert current.slots[0].unit.name == "那刻夏"
+    assert state.clicks == [(Page.BOARD, target.point), (Page.DETAIL, (12, 12))]
+
+
+@pytest.mark.parametrize("limit", (0, 1))
+def test_one_click_resumes_only_the_initial_live_game_and_shares_one_budget(monkeypatch, world, limit):
+    from tasks.touch import currency_wars as mobile
+
+    war = mobile.TouchCurrencyWars()
+    world.war = war
+    world.cfg.currencywars_strategy = policy.DEFAULT_STRATEGY
+    world.cfg.currencywars_time_limit = limit
+    monkeypatch.setattr(task, "get_ui_profile", lambda cfg: SimpleNamespace(name="touch_720"))
+    monkeypatch.setattr(mobile, "TouchCurrencyWars", lambda on_summary=None: war)
+    image = Image.new("RGB", (1280, 720))
+    playing = mobile.TouchFrame(image, labels(("备战阶段", 517, 31), ("1-1", 515, 70), ("前台区域", 961, 302),
+                                              ("后台区域", 961, 580), ("出战", 1792, 722), ("商店", 1790, 985)))
+    lobby = mobile.TouchFrame(image, ())
+    lobby.__dict__["page"] = Page.HOME
+    launches = []
+    deadlines = []
+    monkeypatch.setattr(war, "_observe", lambda: playing if not deadlines else lobby)
+    monkeypatch.setattr(war, "_enter_with_recovery", lambda frame, *, resume: launches.append(resume) or playing)
+    monkeypatch.setattr(war, "_save_failure", Mock())
+    monkeypatch.setattr(war, "_notify", Mock())
+
+    def play(frame):
+        assert frame is playing
+        deadlines.append(war.deadline)
+        world.now[0] += 45
+        war._check_budget()
+        title = "对局胜利" if len(deadlines) < 3 else "对局未完成"
+        war._record_match_result(mobile.TouchFrame(image, labels((title, 900, 255), ("下一页", 962, 991))))
+        return lobby
+
+    monkeypatch.setattr(war, "_play_with_restarts", play)
+    if limit:
+        with pytest.raises(task.CurrencyWarsBudgetExceeded):
+            mobile.run_loop()
+        assert deadlines == [60, 60] and launches == [False] and war.wins == 1
+    else:
+        assert not mobile.run_loop()
+        assert deadlines == [None, None, None] and launches == [False, False] and war.wins == 2

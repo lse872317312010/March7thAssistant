@@ -312,7 +312,7 @@ private fun Timeline(state: TaskState) {
             }
         }
     }
-    val error = errorInfo(state.errorCode)
+    val error = errorInfo(state.errorCode, shizukuStopped = state.shizukuStopped, shizukuStopRisk = state.shizukuStopRisk)
     val failedSteps = state.steps.count { it.status == StepStatus.FAILED }
     val stepFailure = state.errorCode == "task_failed" && failedSteps > 0
     val (result, text) = when (state.phase) {
@@ -325,6 +325,7 @@ private fun Timeline(state: TaskState) {
         else -> StepState.PENDING to tr(R.string.timeline_result)
     }
     StepItem(5, text, result, last = true) {
+        if (state.phase != TaskPhase.SUCCEEDED) state.summary?.let { BodyText(it) }
         when (state.phase) {
             TaskPhase.SUCCEEDED -> state.summary?.let { BodyText(it) }
             TaskPhase.FAILED -> BodyText(

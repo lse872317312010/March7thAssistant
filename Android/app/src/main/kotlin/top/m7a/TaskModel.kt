@@ -1,7 +1,7 @@
 package top.m7a
 
-/** 与 Windows 的入口一一对应：日常、每日实训、清体力和兑换码。 */
-enum class TaskId { ROUTINE, DAILY, POWER, REDEEM }
+/** 可在安卓任务页启动的任务。 */
+enum class TaskId { ROUTINE, DAILY, POWER, REDEEM, CURRENCY_WARS }
 
 /**
  * typeName 对应共享配置的副本类型，声明顺序与 Windows 的副本清单相同。
@@ -29,6 +29,7 @@ enum class InstanceType(val typeName: String, val cost: Int, val maxBatch: Int) 
 
 /** 界面上显示的步骤，顺序与 tasks.touch.rewards.routine 相同。pythonName 是 Python 报来的步骤名。 */
 enum class StepId(val pythonName: String) {
+    CURRENCY_WARS("货币战争"),
     REDEMPTION("兑换码"),
     BUILD_TARGET("培养目标"),
     ECHO("历战余响"),
@@ -334,6 +335,10 @@ fun TaskConfig.encode(): String = Json.encode(
     )
 )
 
+/** 3.2 关卡更名，保证旧设置仍能在新副本清单中找到。 */
+private fun canonicalInstanceName(name: String): String =
+    if (name == "蛀星的旧靥") "蛀星的旧魇" else name
+
 /** 读不出或超出范围的项用默认值，整份读不出时返回默认设置。 */
 fun decodeTaskConfig(text: String?): TaskConfig {
     val root = text?.let { runCatching { Json.decode(it) }.getOrNull() } as? Map<*, *> ?: return TaskConfig()
@@ -348,11 +353,11 @@ fun decodeTaskConfig(text: String?): TaskConfig {
         val type = type(row.getOrNull(0))
         val name = row.getOrNull(1) as? String
         val count = (row.getOrNull(2) as? Long)?.takeIf { it in 1L..TaskConfig.MAX_PLAN_COUNT }
-        if (row.size == 3 && type != null && !name.isNullOrBlank() && count != null) PlanItem(type, name, count.toInt()) else null
+        if (row.size == 3 && type != null && !name.isNullOrBlank() && count != null) PlanItem(type, canonicalInstanceName(name), count.toInt()) else null
     }.take(TaskConfig.MAX_PLAN_ITEMS)
     val names = (root["instanceNames"] as? Map<*, *>).orEmpty().mapNotNull { (key, value) ->
         val type = type(key)
-        if (type != null && value is String && value.isNotBlank()) type to value else null
+        if (type != null && value is String && value.isNotBlank()) type to canonicalInstanceName(value) else null
     }.toMap()
     val counts = (root["challengeCounts"] as? Map<*, *>).orEmpty().mapNotNull { (key, value) ->
         val type = type(key)
@@ -361,7 +366,7 @@ fun decodeTaskConfig(text: String?): TaskConfig {
     val rules = rows("teamRules").mapNotNull { row ->
         val instance = row.getOrNull(0) as? String
         val team = (row.getOrNull(1) as? Long)?.takeIf { it in 1L..TaskConfig.MAX_TEAM }
-        if (row.size == 2 && !instance.isNullOrBlank() && team != null) TeamRule(instance, team.toInt()) else null
+        if (row.size == 2 && !instance.isNullOrBlank() && team != null) TeamRule(canonicalInstanceName(instance), team.toInt()) else null
     }.distinctBy { it.instance }
     val supports = rows("supports").mapNotNull { row ->
         val key = row.getOrNull(0) as? String

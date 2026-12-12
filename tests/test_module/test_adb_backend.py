@@ -1128,6 +1128,56 @@ def test_windows_adb_resolution_prefers_existing_tools(monkeypatch, tmp_path):
     assert transport.resolve_adb_path(cached) == cached
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Platform-Tools 查找顺序与托管目录")
+def test_macos_adb_resolution_prefers_existing_tools(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    homebrew = tmp_path / "homebrew" / "bin" / "adb"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("ANDROID_HOME", raising=False)
+    monkeypatch.delenv("ANDROID_SDK_ROOT", raising=False)
+    monkeypatch.setattr(transport, "_MACOS_HOMEBREW_CANDIDATES", (homebrew,))
+    monkeypatch.setattr(transport.shutil, "which", lambda _name: None)
+
+    assert transport.managed_adb_directory() == home / "Library" / "Application Support" / "March7thAssistant" / "PlatformTools"
+
+    cached = transport.managed_adb_directory() / "platform-tools-37.0.1-test" / "adb"
+    pending = transport.managed_adb_directory() / ".download-test" / "platform-tools" / "adb"
+    pending.parent.mkdir(parents=True)
+    pending.touch()
+    pending.chmod(0o755)
+    with pytest.raises(transport.AdbError) as error:
+        transport.resolve_adb_path()
+    assert error.value.code == "adb_not_found"
+
+    cached.parent.mkdir()
+    cached.touch()
+    # 未赋予可执行权限的托管文件不应被选中。
+    with pytest.raises(transport.AdbError) as error:
+        transport.resolve_adb_path()
+    assert error.value.code == "adb_not_found"
+
+    cached.chmod(0o755)
+    assert transport.resolve_adb_path() == cached
+    assert transport.resolve_adb_path(tmp_path / "missing" / "adb") == cached
+
+    sdk = home / "Library" / "Android" / "sdk" / "platform-tools" / "adb"
+    sdk.parent.mkdir(parents=True)
+    sdk.touch()
+    sdk.chmod(0o755)
+    assert transport.resolve_adb_path() == sdk
+
+    homebrew.parent.mkdir(parents=True)
+    homebrew.touch()
+    homebrew.chmod(0o755)
+    assert transport.resolve_adb_path() == homebrew
+
+    system_adb = tmp_path / "system" / "adb"
+    monkeypatch.setattr(transport.shutil, "which", lambda _name: str(system_adb))
+    assert transport.resolve_adb_path() == system_adb
+    assert transport.resolve_adb_path(cached) == cached
+
+
 def test_adb_uses_selected_executable_and_reports_server_restart(monkeypatch, tmp_path):
     executable = tmp_path / "custom-adb"
     executable.touch()
@@ -1194,6 +1244,63 @@ def test_review_emulator_releases_held_touch_after_backgrounding(adb, s1):
     assert inputs.mouse_move(100, 120) is False
     assert inputs.mouse_up()
     assert [request["action"] for request in s1.requests if request["cmd"] == "touch"] == ["down", "up"]
+
+
+@pytest.mark.parametrize("outcome", ["not_delivered", "temporary_error", "inject_failed", "reply_lost", "invalid_ack"])
+def test_unconfirmed_touch_release_blocks_further_input(adb, s1, monkeypatch, outcome):
+    controller, _ = adb
+    controller.start_game_process()
+    inputs = controller.get_input_handler()
+    assert inputs.mouse_down(38, 59)
+    reply = s1.reply
+
+    def release_reply(header):
+        if header.get("cmd") == "touch" and header.get("action") == "up":
+            if outcome == "temporary_error":
+                return {"error": {"code": "game_not_on_display", "message": "game moved"}}, b""
+            if outcome == "inject_failed":
+                return {"error": {"code": "inject_failed", "message": "release failed"}}, b""
+            if outcome in ("not_delivered", "invalid_ack"):
+                return dict(delivered=False if outcome == "not_delivered" else "true", input_ns=500), b""
+        return reply(header)
+
+    monkeypatch.setattr(s1, "reply", release_reply)
+    if outcome == "reply_lost":
+        s1.drop_command = "touch"
+    if outcome in ("inject_failed", "reply_lost"):
+        with pytest.raises(transport.AdbError):
+            inputs.mouse_up()
+    else:
+        assert inputs.mouse_up() is False
+
+    assert controller.get_runtime_status().error_code == "touch_release_uncertain"
+    assert inputs.mouse_up() is False
+    assert inputs.mouse_move(80, 110) is False
+    for operation in (lambda: inputs.mouse_click(38, 59),
+                      lambda: inputs.mouse_down(38, 59),
+                      lambda: inputs.mouse_drag(38, 59, 80, 110),
+                      lambda: controller.copy("test")):
+        with pytest.raises(transport.AdbError) as error:
+            operation()
+        assert error.value.code == "touch_release_uncertain"
+    assert [request["action"] for request in s1.requests if request["cmd"] == "touch"] == ["down", "up"]
+    assert not {"tap", "swipe", "clipboard"}.intersection(request["cmd"] for request in s1.requests)
+    controller.close()
+    assert controller.get_runtime_status().error_code is None
+
+
+def test_confirmed_touch_release_allows_next_gesture(adb, s1):
+    controller, _ = adb
+    controller.start_game_process()
+    inputs = controller.get_input_handler()
+    assert inputs.mouse_down(38, 59)
+    assert inputs.mouse_up()
+    assert inputs.mouse_up() is False
+    assert inputs.mouse_down(80, 110)
+    assert inputs.mouse_up()
+    assert [request["action"] for request in s1.requests if request["cmd"] == "touch"] == [
+        "down", "up", "down", "up",
+    ]
 
 
 def test_review_adb_close_waits_for_owned_instance_before_reopening(adb):
@@ -1384,6 +1491,11 @@ def test_send_input_wakes_asleep_device_and_discards_stale_coordinates(adb, s1):
     assert [r["cmd"] for r in s1.requests if r["cmd"] in ("wake", "tap")] == ["wake"]
     assert controller._min_seq >= old_seq + 1
     assert controller._interactive is True
+
+    assert controller.send_input("tap", x=100, y=200) is False
+    assert not any(r["cmd"] == "tap" for r in s1.requests)
+    s1.sequence = old_seq + 1
+    assert controller.capture_frame(fresh=True)
 
     # 竞态场景：send_input 期间刚熄屏返回 device_asleep，应唤醒并同样返回 False 不复用旧坐标
     s1.tap_asleep_once = True
@@ -1617,6 +1729,97 @@ def test_service_client_recv_timeout_reports_dual_clock_timing(monkeypatch):
         peer_sock.close()
 
 
+def _reply_late(sock, *, prefix_delay, rest_delay):
+    """读一个请求，按给定的延迟分两段写回：先 8 字节长度前缀，再头和负载。"""
+    import time
+
+    with sock.makefile("rb") as reader:
+        header_len, _ = struct.unpack(">II", reader.read(8))
+        request = json.loads(reader.read(header_len))
+    header = json.dumps({"id": request["id"], "ok": True}).encode()
+    payload = b"frame"
+    time.sleep(prefix_delay)
+    sock.sendall(struct.pack(">II", len(header), len(payload)))
+    time.sleep(rest_delay)
+    sock.sendall(header + payload)
+
+
+def _bare_service_client(sock, grace):
+    client = object.__new__(transport.ServiceClient)
+    client._id = 0
+    client._disconnect_reason = None
+    client._socket = sock
+    client.late_reply_grace = grace
+    return client
+
+
+@pytest.mark.parametrize("prefix_delay, rest_delay", [(0.5, 0.0), (0.0, 0.5)])
+def test_service_client_reads_a_late_reply_within_the_grace(monkeypatch, prefix_delay, rest_delay):
+    import socket
+
+    client_sock, service_sock = socket.socketpair()
+    warnings = []
+    monkeypatch.setattr(transport.log, "warning", warnings.append)
+    responder = Thread(target=_reply_late, args=(service_sock,),
+                       kwargs={"prefix_delay": prefix_delay, "rest_delay": rest_delay}, daemon=True)
+    try:
+        responder.start()
+        # 整个回包或回了一半之后，过了 0.2 秒的时限才到：同一个请求接着读完，不拆连接、不重发。
+        client = _bare_service_client(client_sock, grace=3.0)
+        header, payload = client.request("frame", timeout=0.2)
+        assert header["ok"] is True
+        assert payload == b"frame"
+        assert not client.closed
+        assert len(warnings) == 1
+        assert "frame 超过时限才回包" in warnings[0]
+        assert "timeout=0.2s+3.0s" in warnings[0]
+    finally:
+        responder.join(timeout=3)
+        client_sock.close()
+        service_sock.close()
+
+
+def test_service_client_gives_up_when_the_grace_runs_out():
+    import socket
+    import time
+
+    client_sock, service_sock = socket.socketpair()
+    try:
+        client = _bare_service_client(client_sock, grace=0.3)
+        started = time.monotonic()
+        with pytest.raises(transport.AdbError) as raised:
+            client.request("events", timeout=0.1)
+        elapsed = time.monotonic() - started
+        assert raised.value.code == "disconnected"
+        message = str(raised.value)
+        assert "events/receive" in message
+        assert "timeout=0.1s+0.3s" in message
+        assert client.closed
+        # 多等的时间有上限。
+        assert 0.3 <= elapsed < 2.5
+    finally:
+        client_sock.close()
+        service_sock.close()
+
+
+def test_service_client_does_not_wait_past_the_deadline_by_default(monkeypatch):
+    import socket
+
+    client_sock, service_sock = socket.socketpair()
+    try:
+        client = object.__new__(transport.ServiceClient)
+        client._id = 0
+        client._disconnect_reason = None
+        client._socket = client_sock
+        assert client.late_reply_grace == 0
+        with pytest.raises(transport.AdbError) as raised:
+            client.request("events", timeout=0.1)
+        assert "timeout=0.1s," in str(raised.value)
+    finally:
+        client_sock.close()
+        service_sock.close()
+
+
 def test_capture_virtual_discards_stale_frame_after_overdue_freeze(adb, s1, monkeypatch):
     controller, _ = adb
     controller.start_game_process()
@@ -1642,3 +1845,355 @@ def test_capture_virtual_discards_stale_frame_after_overdue_freeze(adb, s1, monk
     captured = controller.capture_frame()
     assert captured
     assert controller.frame_sequence == s1.sequence
+
+
+@pytest.mark.parametrize("transition", ("move_back", "wake"))
+def test_old_input_frame_is_rejected_across_display_transitions(adb, s1, transition):
+    controller, _ = adb
+    assert controller.start_game_process()
+    first = controller.capture_frame()[0].info["adb_frame_seq"]
+    assert controller.capture_frame(fresh=True) is False
+    if transition == "move_back":
+        s1.event("task_display_changed", to=0)
+        s1.event("task_display_changed", to=controller.display_id)
+        s1.event("move_back_succeeded", first_frame_seq=first + 2)
+    else:
+        s1.event("device_wake", interactive_after=True, frame_seq=first)
+    observed = Mock()
+    with observe_input_dispatch(observed, frame_sequence=first):
+        assert not controller.send_input("tap", x=300, y=400)
+        s1.sequence = first + 2
+        current = controller.capture_frame(fresh=True)[0]
+        assert not controller.send_input("tap", x=300, y=400)
+    observed.assert_not_called()
+    with observe_input_dispatch(observed, frame_sequence=current.info["adb_frame_seq"]):
+        assert controller.send_input("tap", x=300, y=400)
+    assert sum(req["cmd"] == "tap" for req in s1.requests) == 1
+    observed.assert_called_once()
+
+
+def test_device_can_reject_a_transition_between_poll_and_touch(adb, s1, monkeypatch):
+    controller, _ = adb
+    s1.features.append("input_frame_guard")
+    controller.start_game_process()
+    frame = controller.capture_frame()[0]
+    initial = frame.info["adb_frame_seq"]
+    reply = s1.reply
+    sent = []
+
+    def transition(header):
+        if header["cmd"] == "tap":
+            sent.append(header["source_frame_seq"])
+            if header["source_frame_seq"] == initial:
+                return {"error": {"code": "stale_input_frame"}}, b""
+        return reply(header)
+
+    monkeypatch.setattr(s1, "reply", transition)
+    dispatched = Mock()
+    with observe_input_dispatch(dispatched, frame_sequence=initial):
+        assert not controller.send_input("tap", x=25, y=25)
+        assert not controller.send_input("tap", x=25, y=25)
+    dispatched.assert_not_called()
+    s1.sequence += 1
+    fresh = controller.capture_frame(fresh=True)[0]
+    with observe_input_dispatch(Mock(), frame_sequence=fresh.info["adb_frame_seq"]):
+        assert controller.send_input("tap", x=25, y=25)
+    assert sent == [initial, initial + 1]
+
+
+@pytest.mark.parametrize("command,code", (("tap", "sdk_window_active"), ("swipe", "stale_input_frame"),
+                                          ("swipe", "game_not_on_display")))
+def test_device_preflight_rejection_preserves_the_input_attempt(adb, s1, monkeypatch, command, code):
+    controller, _ = adb
+    s1.features.append("input_frame_guard")
+    assert controller.start_game_process()
+    seq = controller.capture_frame()[0].info["adb_frame_seq"]
+    reply = s1.reply
+    received = []
+    params = {"x": 25, "y": 25} if command == "tap" else {"points": [[12, 25], [40, 25]], "duration_ms": 100}
+
+    def reject_old_frame(request):
+        if request["cmd"] == command:
+            received.append(request["source_frame_seq"])
+            if len(received) == 1:
+                return {"error": {"code": code}}, b""
+        return reply(request)
+
+    monkeypatch.setattr(s1, "reply", reject_old_frame)
+    reported = []
+    with observe_input_dispatch(reported.append, frame_sequence=seq):
+        assert not controller.send_input(command, **params)
+        assert not controller.send_input(command, **params)
+    assert reported == []
+    s1.sequence += 1
+    current = controller.capture_frame(fresh=True)[0]
+    with observe_input_dispatch(reported.append, frame_sequence=current.info["adb_frame_seq"]):
+        assert controller.send_input(command, **params)
+    assert len(reported) == 1
+    assert received == [seq, seq + 1]
+
+
+def test_sdk_popup_invalidates_coordinates_even_without_a_task_move(adb, s1):
+    controller, _ = adb
+    assert controller.start_game_process()
+    first = controller.capture_frame()[0].info["adb_frame_seq"]
+    s1.event("sdk_window_shown", display_id=0, frame_seq=first + 2)
+    s1.event("sdk_window_gone", frame_seq=first + 3)
+    with observe_input_dispatch(Mock(), frame_sequence=first):
+        assert not controller.send_input("tap", x=22, y=33)
+    s1.sequence = first + 3
+    assert not controller.capture_frame(fresh=True)
+    s1.sequence += 1
+    restored = controller.capture_frame(fresh=True)[0]
+    with observe_input_dispatch(Mock(), frame_sequence=restored.info["adb_frame_seq"]):
+        assert controller.send_input("tap", x=22, y=33)
+    assert sum(request["cmd"] == "tap" for request in s1.requests) == 1
+
+
+@pytest.mark.parametrize("with_new_pid", [True, False])
+def test_startup_old_pid_exit_does_not_fail_when_same_batch_reaches_target_display(adb, s1, with_new_pid):
+    """还原 Y2PM-BKRF（含新 PID）与 73DY-SHEB（无新 PID 但目标虚拟屏已有任务）。"""
+    controller, _ = adb
+    controller.prepare_display()
+    s1.events.clear()
+    s1.event("watchdog_started", pid=11389, task=None, interactive=True, keyguard_locked=False)
+    s1.event("game_exited", pid=11389)
+    if with_new_pid:
+        s1.event("game_started", pid=20028)
+    s1.event("task_display_changed", **{"from": None, "to": s1.display_id, "task_id": 687})
+
+    controller._startup = backend._GameStartup()
+    controller._watching = True
+    controller._poll_events(force=True)
+
+    assert controller._failure is None
+    assert controller._game_display_id == s1.display_id
+    assert controller._startup.saw_task is True
+    assert controller._startup.saw_target_task is True
+    if with_new_pid:
+        assert controller._game_pid == 20028
+
+
+def test_startup_initial_pid_exit_split_across_batches_recovers_on_next_poll_or_relaunches(adb, s1):
+    """初始预存旧进程退后与新进程/任务分属相邻两批事件时，不立即误杀，继续或按有界补启处理。"""
+    controller, _ = adb
+    controller.prepare_display()
+    s1.events.clear()
+    s1.event("watchdog_started", pid=5655, task=None, interactive=True, keyguard_locked=False)
+    s1.event("game_exited", pid=5655)
+
+    controller._startup = backend._GameStartup()
+    controller._watching = True
+    controller._poll_events(force=True)
+    assert controller._failure is None
+    assert controller._startup.pending_initial_exit is True
+
+    # 下一批事件到达新 PID 与目标屏任务：恢复继续。
+    s1.event("game_started", pid=9001)
+    s1.event("task_display_changed", **{"from": None, "to": s1.display_id, "task_id": 700})
+    controller._poll_events(force=True)
+    assert controller._failure is None
+    assert controller._startup.pending_initial_exit is False
+    assert controller._startup.saw_target_task is True
+    assert controller._game_pid == 9001
+
+
+def test_startup_fresh_pid_exit_without_task_or_replacement_fails_fast(adb, s1):
+    """冷启动新进程在建出任何任务前就真实退出且无替代进程时，必须立即失败。"""
+    controller, _ = adb
+    controller.prepare_display()
+    s1.events.clear()
+    s1.event("watchdog_started", pid=-1, task=None, interactive=True, keyguard_locked=False)
+    s1.event("game_started", pid=30001)
+    s1.event("game_exited", pid=30001)
+
+    controller._startup = backend._GameStartup()
+    controller._watching = True
+    with pytest.raises(transport.AdbError) as raised:
+        controller._poll_events(force=True)
+    assert raised.value.code == "game_exited"
+
+
+def test_runtime_game_pid_rebound_updates_pid_without_failing(adb, s1):
+    """看门狗确认跟错后台同名进程并平滑重绑时，运行期不中断任务。"""
+    controller, _ = adb
+    controller.start_game_process()
+    s1.event("game_pid_rebound", from_pid=21553, to_pid=25178, reason="window_session_active")
+    controller._last_event_poll = 0
+    controller._poll_events(force=True)
+    assert controller._failure is None
+    assert controller._game_pid == 25178
+
+
+def test_move_back_crash_breaker_reports_game_exited_with_primary_pull_message(adb, s1):
+    """回迁触发游戏跨屏重启后，熔断事件以 game_exited 与明确文案中止，不继续死循环。"""
+    controller, _ = adb
+    controller.start_game_process()
+    s1.event("move_back_failed", reason="game_exited_after_move_back", final=True, pulled_to_primary=True)
+    controller._last_event_poll = 0
+    with pytest.raises(transport.AdbError) as raised:
+        controller._poll_events(force=True)
+    assert raised.value.code == "game_exited"
+    assert "主屏" in str(raised.value)
+
+
+@pytest.mark.parametrize("relaunch_recovers", [True, False])
+def test_stale_hidden_off_display_task_relaunches_once_then_fails_clearly(monkeypatch, relaunch_recovers):
+    """复现 MWH0-Z1G9：错误屏幕不可见且无 top_activity 的空壳任务，补启一次；仍异常则明确报 game_stuck_off_display。"""
+    from module.game import adb_frame_health
+
+    now = [100.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(backend, "time", clock)
+    monkeypatch.setattr(adb_frame_health, "time", clock)
+
+    relaunch_calls = []
+    evidence_calls = []
+    state = {"display_id": 0, "visible": False, "top_activity": None, "black": True, "seq": 6}
+
+    class FakeHiddenSession:
+        def __init__(self):
+            self.client = SimpleNamespace(hello={
+                "version": "0.1.1",
+                "features": ["frame_after_ns", "startup_snapshot", "display_focus_recovery", "stale_hidden_task_recovery"],
+            })
+
+        def request(self, cmd, **params):
+            if cmd == "events":
+                device_ms = int(now[0] * 1000)
+                return {
+                    "events": [],
+                    "event_seq": 1,
+                    "startup": {
+                        "device_ms": device_ms,
+                        "display_id": 6,
+                        "frame": {"seq": state["seq"], "age_ms": 2000, "capturing": True, "black": state["black"]},
+                        "watchdog": {
+                            "target_display_id": 6,
+                            "pid": 11586,
+                            "interactive": True,
+                            "keyguard_locked": False,
+                            "sdk_window": None,
+                            "task_checked_ms": device_ms - 100,
+                            "task": {
+                                "stack_id": 39,
+                                "task_id": 39,
+                                "display_id": state["display_id"],
+                                "visible": state["visible"],
+                                "top_activity": state["top_activity"],
+                            },
+                        },
+                    },
+                }, b""
+            if cmd == "launch_if_missing":
+                relaunch_calls.append(params)
+                assert params.get("allow_stale_hidden_task") is True
+                if relaunch_recovers:
+                    state.update(display_id=6, visible=True, top_activity=f"{transport.GAME_PACKAGE}/.Main", black=False, seq=20)
+                return {"launched": True, "seq": 10}, b""
+            if cmd == "startup_evidence":
+                evidence_calls.append(params)
+                return {"game_layers": {}}, b""
+            raise AssertionError((cmd, params))
+
+    cfg = SimpleNamespace(control_backend="adb", ui_profile="touch_720", adb_tap_ms=50, adb_game_client="cn")
+    controller = backend.AdbGameController(cfg)
+    controller.attach_virtual_session(
+        transport.AdbEnvironment(None, transport.AdbDevice("test", "device", "MatePad"), 31, "12", "physical", (1600, 2560), True),
+        FakeHiddenSession(),
+    )
+    controller._display_id = 6
+    controller._game_display_id = 0
+    controller._watching = True
+    controller._startup = backend._GameStartup(saw_task=True)
+    health = adb_frame_health.VirtualFrameHealth()
+
+    deadline = now[0] + 120.0
+    if relaunch_recovers:
+        for _ in range(10):
+            health.check(controller, False, now[0], deadline, startup=True)
+            now[0] += 3.5
+        assert len(relaunch_calls) == 1
+        assert evidence_calls == []
+        assert health.stale_hidden_since is None
+    else:
+        with pytest.raises(transport.AdbError) as raised:
+            for _ in range(30):
+                health.check(controller, False, now[0], deadline, startup=True)
+                now[0] += 3.5
+        assert raised.value.code == "game_stuck_off_display"
+        assert len(relaunch_calls) == 1
+        assert len(evidence_calls) == 1
+
+
+def test_capture_error_frame_bypasses_business_failure_with_allow_stale():
+    from module.game import adb as backend, adb_transport as transport
+
+    frame_requests = []
+    live_pixels = Image.new("RGB", (1280, 720), (12, 34, 56)).tobytes()
+
+    class LiveSession:
+        client = SimpleNamespace(hello={"version": "0.1.1", "features": ["sdk_virtual_manual_timeout"]})
+
+        def request(self, cmd, **params):
+            frame_requests.append((cmd, params))
+            assert cmd == "frame"
+            assert params.get("allow_stale") is True
+            assert params.get("min_seq") == 0
+            assert "after_ns" not in params
+            return {
+                "seq": 5, "display_id": 6, "crop": params["crop"],
+                "encoding": "rgb", "stale": True,
+            }, live_pixels
+
+    cfg = SimpleNamespace(control_backend="adb", ui_profile="touch_720", adb_tap_ms=50, adb_game_client="cn")
+    controller = backend.AdbGameController(cfg)
+    controller.attach_virtual_session(
+        transport.AdbEnvironment(None, transport.AdbDevice("test", "device", "Redmi"), 35, "15", "physical", (1080, 2400), True),
+        LiveSession(),
+    )
+    controller._display_id = 6
+    controller._frame_seq = 5
+    controller._input_ns = 999999
+    controller._failure = transport.AdbError("manual_action_required", "游戏需要手动登录")
+
+    captured = controller.capture_error_frame(timeout=2.0)
+    assert captured and captured[0].size == (1280, 720)
+    assert captured[0].getpixel((10, 10)) == (12, 34, 56)
+    assert len(frame_requests) == 1
+
+    # 传输已断连时仍直接返回 False，不强行发包。
+    controller._failure = transport.AdbError("disconnected", "连接已断开")
+    assert controller.capture_error_frame(timeout=2.0) is False
+    assert len(frame_requests) == 1
+
+
+def test_start_game_process_passes_virtual_manual_timeout_when_supported():
+    from module.game import adb as backend, adb_transport as transport
+
+    sent = []
+
+    class FakeSession:
+        client = SimpleNamespace(hello={
+            "version": "0.1.1",
+            "features": ["display_focus_recovery", "sdk_virtual_manual_timeout"],
+        })
+
+        def request(self, cmd, **params):
+            sent.append((cmd, params))
+            if cmd == "create_display":
+                return {"display_id": 7}, b""
+            if cmd == "events":
+                return {"events": [], "event_seq": 1}, b""
+            return {"seq": 1, "launched": True}, b""
+
+    cfg = SimpleNamespace(control_backend="adb", ui_profile="touch_720", adb_tap_ms=50, adb_game_client="cn")
+    controller = backend.AdbGameController(cfg)
+    controller.attach_virtual_session(
+        transport.AdbEnvironment(None, transport.AdbDevice("test", "device", "OnePlus"), 35, "15", "physical", (1080, 2400), True),
+        FakeSession(),
+    )
+    assert controller.start_game_process(recover_startup=True) is True
+    watchdog_calls = [p for c, p in sent if c == "watchdog"]
+    assert len(watchdog_calls) == 1
+    assert watchdog_calls[0]["virtual_manual_timeout_ms"] == 60000

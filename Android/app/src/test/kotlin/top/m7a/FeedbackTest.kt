@@ -50,6 +50,27 @@ class FeedbackTest {
     }
 
     @Test
+    fun runRecordKeepsWhyTheRunFailedAndStillReadsOldRecords() {
+        val record = RunRecord(
+            "id", TaskId.ROUTINE, Privilege.SHIZUKU, GameClient.CN, 1_000, "2026.12.9", "v2026.12.9 · 测试机",
+            finishedAt = 2_000, result = "disconnected",
+            failure = "ADB 设备或设备端服务已断开，请重新连接后再运行 (launch/receive, EOFError)",
+            disconnect = "Shizuku 首次断连，exit=未知（DeadObjectException: null），stdout=EOF，stderr=EOF，授权状态=NOT_RUNNING",
+            cleanup = "android.os.DeadObjectException", shizukuStopped = true,
+        )
+        assertEquals(record, RunRecord.decode(record.encode()))
+        assertEquals(true, record.toMap()["shizuku_stopped"])
+        // 旧版本写的记录没有这几项，照样读得出来。
+        val old = """{"id":"id","task":"ROUTINE","privilege":"SHIZUKU","client":"cn","started_at":1000,"version":"2026.12.9",""" +
+            """"environment":"env","finished_at":2000,"result":"disconnected","summary":null,"steps":[]}"""
+        val decoded = checkNotNull(RunRecord.decode(old))
+        assertEquals("disconnected", decoded.result)
+        assertNull(decoded.failure)
+        assertNull(decoded.disconnect)
+        assertFalse(decoded.shizukuStopped)
+    }
+
+    @Test
     fun readsOnlyTheFramesThatPythonSaved() {
         val directory = folder.newFolder("frames")
         File(directory, "error-1.png").writeBytes(byteArrayOf(1))
@@ -261,5 +282,30 @@ class FeedbackTest {
         assertTrue(text.contains("OPPO/一加/真我禁止权限监控：尚未确认开启"))
         assertTrue(text.contains("persist.sys.permission.enable：true"))
         assertTrue(summaryFor(mapOf("oplus_permission_monitoring_confirmed" to true)).contains("OPPO/一加/真我禁止权限监控：已确认开启"))
+    }
+
+    @Test
+    fun feedbackSummaryIncludesPowerSaveAndDisplayScaleDiagnosisWhenPresent() {
+        val log = folder.newFile("display.log").apply { writeText("[12:00:00 INFO APP -] test\n") }
+        fun summaryFor(env: Map<String, Any?>): String {
+            val out = ByteArrayOutputStream()
+            writeFeedbackZip(out, FeedbackSources(null, log, emptyList(), emptyList(), env, "{}"), false, now = 0)
+            return unzip(out.toByteArray()).getValue("summary.txt").decodeToString()
+        }
+
+        val plain = summaryFor(mapOf("screen" to mapOf("power_save_mode" to false)))
+        assertFalse(plain.contains("系统省电模式"))
+        assertFalse(plain.contains("启动画面缩放/清晰度诊断"))
+
+        val rich = summaryFor(
+            mapOf(
+                "screen" to mapOf("power_save_mode" to true, "color_inversion" to true, "color_correction" to false),
+                "display_scale_diagnosis" to mapOf("template" to "click_enter", "score" to 0.676, "buffer_size" to "960x540"),
+            )
+        )
+        assertTrue(rich.contains("系统省电模式：已开启"))
+        assertTrue(rich.contains("无障碍色彩调整：色彩反转=true，色彩校正=false"))
+        assertTrue(rich.contains("启动画面缩放/清晰度诊断："))
+        assertTrue(rich.contains("960x540"))
     }
 }
