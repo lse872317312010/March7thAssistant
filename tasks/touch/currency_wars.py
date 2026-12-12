@@ -1,4 +1,5 @@
 """安卓 S2 循环入口。沿触屏指南进入，每局复用共享的识别和策略。"""
+import re
 from functools import cached_property
 
 from module.automation import auto
@@ -104,20 +105,48 @@ class TouchFrame(Frame):
             return f"对局明细/{heading}"
         return heading
 
-    compact_header = EmployeeHeader(
-        name=(1380, 102, 1740, 157), role=(1380, 150, 1640, 204),
-        function=(1720, 150, 1857, 204), preview_name=(1380, 102, 1740, 157),
-    )
+    @cached_property
+    def _compact_vitals_offset(self):
+        # 只用两条上下相邻的属性读数定位，不依赖血量、能量的数值是否识别正确。
+        bars = sorted((label.point[1], label.point[0]) for label in self.texts((1430, 270, 1740, 435))
+                      if re.fullmatch(r"\d{1,7}/\d{1,7}", label.text))
+        if len(bars) == 2:
+            (y1, x1), (y2, x2) = bars
+            if 30 <= y2 - y1 <= 62 and abs(x1 - x2) <= 60:
+                return y1 - 300
+        return None
+
+    @cached_property
+    def _compact_offset(self):
+        # 紧凑面板的上半部随角色而上下移动，底部的推荐和装备槽不动。
+        offsets = [label.point[1] - 178 for label in self.matching(
+            ("前台", "后台", "前后台"), (1380, 150, 1640, 251))]
+        offsets.extend(label.point[1] - 178 for label in self.matching(
+            ("输出", "辅助", "治疗", "守护"), (1720, 150, 1857, 251)) if label.confidence >= 0.70)
+        if self._compact_vitals_offset is not None:
+            offsets.append(self._compact_vitals_offset)
+        if not offsets:
+            return 0
+        if max(offsets) - min(offsets) > 18:
+            return None  # 转场期间不同高度的资料不能拼成同一个角色。
+        return offsets[0]
+
+    @cached_property
+    def compact_header(self):
+        dy = self._compact_offset or 0
+        name = (1380, 102 + dy, 1740, 157 + dy)
+        return EmployeeHeader(
+            name=name, role=(1380, 150 + dy, 1640, 204 + dy),
+            function=(1720, 150 + dy, 1857, 204 + dy), preview_name=name,
+        )
 
     @cached_property
     def compact_role(self):
         return self.find("前台", "后台", "前后台", area=self.compact_header.role)
 
-    @cached_property
+    @property
     def compact_vitals(self):
-        ratio = r"\d{1,7}/\d{1,7}"
-        return (self.value(ratio, (1430, 275, 1740, 321)) is not None
-                and self.value(ratio, (1430, 322, 1740, 367)) is not None)
+        return self._compact_vitals_offset is not None
 
     @cached_property
     def compact_recommend(self):
@@ -148,6 +177,8 @@ class TouchFrame(Frame):
         return super().employee_header
 
     def employee_panel_visible(self):
+        if self._compact_offset is None:
+            return False
         if self.employee_header is self.compact_header:
             return bool(self.compact_role and self.compact_vitals
                         or (self.compact_role or self.compact_vitals)
@@ -155,6 +186,8 @@ class TouchFrame(Frame):
         return super().employee_panel_visible()
 
     def employee_name(self, *, local=False):
+        if self._compact_offset is None:
+            return None
         header = self.employee_header
         if header is not self.compact_header and not (
             self.has("前台", "后台", "前后台", area=header.role)
@@ -166,6 +199,8 @@ class TouchFrame(Frame):
     @cached_property
     def page(self):
         page = super().page
+        if self._compact_offset is None and page in (Page.DETAIL, Page.BOARD, Page.BENCH_FULL, Page.SHOP):
+            return Page.CONFLICT
         # 面板淡入或 OCR 漏字时，背景的商店、出战仍可能可读。等下一帧核实再操作。
         if page in (Page.BOARD, Page.BENCH_FULL, Page.SHOP) and self.employee_header is self.compact_header:
             return Page.CONFLICT

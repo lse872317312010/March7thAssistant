@@ -399,6 +399,69 @@ def test_compact_employee_detail_reads_name_above_role_and_closes_on_board(monke
     assert clicks == [(970, 578)]
 
 
+def shifted_employee(*, offset=55, missing=(), extra=()):
+    # 1-9 光环预览的镜流详情。上方角色资料下移，推荐按钮和棋盘行标题不动。
+    fixed = (("备战阶段", 518, 31), ("1-9", 516, 69), ("返回主角选择", 1757, 56),
+             ("前台区域", 961, 303), ("后台区域", 961, 578), ("推荐", 1408, 950))
+    panel = (("试用", 1357, 95), ("镜流", 1422, 129), ("前后台", 1471, 178), ("输出", 1805, 177),
+             ("云上五骁", 1358, 234), ("连击", 1499, 235), ("16165/61651", 1579, 301), ("70/140", 1580, 345))
+    rows = (*fixed, *((text, x, y + offset) for text, x, y in panel), *extra)
+    return touch.TouchFrame(Image.new("RGB", (1280, 720)), tuple(
+        Label(text, (x, y)) for text, x, y in rows if text not in missing
+    ))
+
+
+@pytest.mark.parametrize("offset", [0, 26, 55, 63])
+@pytest.mark.parametrize("missing", [
+    (), ("前后台",), ("前后台", "输出"), ("16165/61651", "70/140"), ("推荐", "返回主角选择"),
+])
+def test_touch_employee_header_tracks_vertical_layout(offset, missing):
+    frame = shifted_employee(offset=offset, missing=missing)
+    assert frame.page == Page.DETAIL and frame.stage == "1-9"
+    assert frame.employee_name() == "镜流"
+    if "输出" not in missing:
+        assert frame.employee_output()
+    assert frame.detail_dismiss_point() == (961, 578)
+    if "推荐" not in missing:
+        assert frame.equipment_recommend.point == (1408, 950)
+    assert frame.equipped_centers == ((1575, 954), (1685, 954), (1794, 954))
+
+
+def test_shifted_detail_never_reads_a_trait_or_mixes_two_panels():
+    unnamed = shifted_employee(missing=("镜流",))
+    assert unnamed.page == Page.DETAIL and unnamed.employee_name() is None
+    # 淡入时旧面板与新面板同时可见，不能把旧姓名交给新角色或点击背后棋盘。
+    mixed = shifted_employee(extra=(("前后台", 1470, 178), ("遐蝶", 1424, 128),
+                                    ("选择主角", 1792, 722), ("商店", 1790, 985)))
+    assert mixed.page == Page.CONFLICT
+    assert mixed.employee_name() is None
+    assert mixed.detail_dismiss_point() is None
+    incomplete = shifted_employee(missing=("前后台", "16165/61651", "70/140"))
+    assert incomplete.page == Page.UNKNOWN and incomplete.detail_dismiss_point() is None
+
+
+def test_shifted_employee_detail_rejoins_halo_preview_after_resume(monkeypatch):
+    detail = shifted_employee()
+    assert detail.currency_wars_start_page()
+    war = touch.TouchCurrencyWars()
+    assert war._resume_on_launch(detail)
+    board = shifted_employee(missing=("推荐", "前后台", "镜流", "输出", "16165/61651", "70/140"),
+                             extra=(("选择主角", 1792, 722), ("商店", 1790, 985)))
+    assert board.page == Page.BOARD and board.halo_preview()
+    frames = iter([shifted_employee(), board])
+    monkeypatch.setattr(war, "_observe", lambda: next(frames))
+    clicks = []
+
+    def tap(frame, point, *, mark_sent, **kwargs):
+        mark_sent()
+        clicks.append(point)
+        return True
+
+    monkeypatch.setattr(war, "_tap", tap)
+    assert war._play_step(detail) is board
+    assert clicks == [(961, 578)]
+
+
 def test_partial_mobile_employee_panel_blocks_background_input_and_recovers(monkeypatch):
     image = Image.new("RGB", (1280, 720))
     board_labels = tuple(Label(text, point) for text, point in (
