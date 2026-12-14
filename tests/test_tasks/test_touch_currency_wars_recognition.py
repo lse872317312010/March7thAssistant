@@ -164,3 +164,119 @@ def test_stop_during_local_read_prevents_recovery(monkeypatch):
     with pytest.raises(RunStopRequested):
         recognition.recheck(initial)
     read.assert_called_once()
+
+
+def halo_detail(x=865, y=308, name="镜流", *, extra=(), close=False):
+    # 光环页单独打开详情后没有关卡号、备战行标题和“推荐”，卡片内部各行相对排列。
+    rows = (("试用", x - 100, y - 70), (name, x - 25, y - 52), ("前后台", x, y),
+            ("输出", x + 319, y), ("云上五晓", x + 13, y + 49), ("连击", x + 142, y + 49),
+            ("161165/611651", x + 85, y + 121), ("70/140", x + 85, y + 171),
+            ("战技天赋", x + 29, y + 359), ("角色详情", 960, 990))
+    return frame((*rows, *extra), close=close)
+
+
+@pytest.mark.parametrize("x,y", [(865, 308), (915, 188), (763, 248), (921, 352)])
+def test_touch_halo_detail_tracks_the_character_row(x, y):
+    detail = halo_detail(x, y, close=True)
+    assert detail.page == Page.HALO_DETAIL
+    assert detail.halo_detail_matches("镜流") is True
+    assert detail.halo_detail_matches("白露") is False
+    assert detail.detail_dismiss_point() is None
+    assert touch.TouchCurrencyWars()._overlay_close_point(detail, None) is not None
+
+
+def test_touch_halo_detail_never_uses_a_trait_or_an_ambiguous_identity():
+    for current in (halo_detail(name=""), halo_detail(extra=(("白露", 922, 251),))):
+        assert current.page == Page.HALO_DETAIL
+        assert current.halo_detail_matches("镜流") is None
+        assert current.halo_detail_matches("云上五晓") is None
+    assert halo_detail(extra=(("后台", 808, 228),)).page != Page.HALO_DETAIL
+    duplicate = halo_detail(x=865, y=246, extra=(("后台", 813, 213),))
+    assert duplicate.page == Page.CONFLICT and duplicate.halo_detail_matches("镜流") is None
+    assert halo_detail(extra=(("选择一个角色获得主角光环", 960, 85),)).page == Page.CONFLICT
+    assert halo_detail(extra=BOARD).page == Page.CONFLICT
+    assert frame((("角色详情", 960, 990), ("镜流", 870, 301))).page == Page.UNKNOWN
+
+
+@pytest.mark.parametrize("size", [23, 25, 28, 30, 31, 32, 37, 38, 40])
+def test_touch_halo_detail_only_uses_one_visible_close_icon(size):
+    war = touch.TouchCurrencyWars()
+    blank = halo_detail()
+    assert not blank.currency_wars_start_page()
+    assert war._overlay_close_point(blank, (1863, 65)) is None
+    detail = halo_detail()
+    multiple = halo_detail(close=True)
+    with Image.open("assets/images/share/plot/close_phone.png") as icon:
+        for candidate in (detail, multiple):
+            candidate.image.paste(icon.convert("RGB").resize((size, size)), (876, 83))
+    assert detail.currency_wars_start_page() and war._resume_on_launch(detail)
+    x, y = war._overlay_close_point(detail, (1863, 65))
+    assert abs(x - (876 + size / 2) * 1.5) < 2 and abs(y - (83 + size / 2) * 1.5) < 2
+    assert war._overlay_close_point(multiple, (1863, 65)) is None
+    assert not multiple.currency_wars_start_page()
+
+
+@pytest.mark.parametrize("outcome", ["matched", "different", "changed_face", "missing_close", "empty_again"])
+def test_mobile_halo_drag_detail_and_return_require_same_employee(monkeypatch, outcome):
+    from types import SimpleNamespace
+
+    from PIL import ImageDraw
+    from tasks.weekly import currency_wars as engine, currency_wars_strategy as strategy
+
+    war = touch.TouchCurrencyWars()
+    target = strategy.Slot("front", 2, (1037, 397), True, strategy.Unit("镜流", True, True, 1, equipment=0))
+    halo = (("选择一个角色获得主角光环", 960, 84), ("角色详情", 184, 988), ("确认", 962, 961))
+    empty = frame((*halo, ("尚未选择主角角色和光环", 960, 890)))
+    placed = frame((*halo, ("尚未选择主角光环", 960, 890)))
+    ImageDraw.Draw(placed.image).rectangle((620, 274, 641, 312), fill="black")
+    detail = halo_detail(name="白露" if outcome == "different" else "镜流", close=outcome != "missing_close")
+    returned = frame((*halo, ("尚未选择主角光环", 960, 890)))
+    ImageDraw.Draw(returned.image).rectangle((620, 274, 641, 312), fill="red" if outcome == "changed_face" else "black")
+    if outcome == "empty_again":
+        returned.labels = empty.labels
+    war.halo_candidate = engine.HaloSelection("1-9", ((target, empty.crop((0, 0, 50, 50))),))
+    war.halo_identity_retries["1-9"] = 1
+    current, now, seq = empty, 0.0, 0
+    actions = []
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def observe():
+        nonlocal seq
+        advance(1.8)
+        seq += 1
+        image = current.image.copy()
+        image.info.update(adb_frame_seq=seq, adb_input_floor=0)
+        war.frame = touch.TouchFrame(image, current.labels)
+        return war.frame
+
+    def drag(f, start, end, *, mark_sent, before_drag, **kwargs):
+        nonlocal current
+        mark_sent()
+        before_drag()
+        actions.append((start, end))
+        current = placed
+        return True
+
+    def tap(f, point, *, mark_sent, **kwargs):
+        nonlocal current
+        mark_sent()
+        actions.append((f.page, point))
+        current = detail if current is placed else returned
+        return True
+
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    monkeypatch.setattr(war, "_observe", observe)
+    monkeypatch.setattr(war, "_drag", drag)
+    monkeypatch.setattr(war, "_tap", tap)
+    if outcome == "matched":
+        result = war._recover_halo_identity(observe(), (0.1,) * 4, "肖像不清")
+        assert result.page == Page.HALO and war.halo_candidate.same_face(result)
+    else:
+        with pytest.raises(engine.CurrencyWarsUnavailable):
+            war._recover_halo_identity(observe(), (0.1,) * 4, "肖像不清")
+        assert war.halo_candidate.selected_face is None
+    assert actions[:2] == [((1013, 618), (960, 446)), (Page.HALO, (184, 988))]
+    assert actions[2:] == ([] if outcome == "missing_close" else [(Page.HALO_DETAIL, detail.halo_detail_close)])

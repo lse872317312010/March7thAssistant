@@ -5636,6 +5636,10 @@ class CurrencyWars:
         name = f"「{target.unit.name}」" if target.unit else ""
         log.warning(f"{stage} 前台第 {target.index + 1} 格{name}{reason}，前台相似度 {readings}")
         attempts = self.halo_identity_retries.get(stage, 0)
+        # 手机端已经回棋盘重读过一次，仍无任何相似肖像时，改用拖入后核实姓名和头像。
+        if (self.ui_profile == "touch_720" and attempts and scores and max(scores) < ui.HALO_PORTRAIT_MIN_SCORE
+                and target.unit and not target.unit.name.endswith("格角色") and frame.has("尚未选择主角角色和光环")):
+            return self._place_halo_by_position(frame, selection)
         if attempts >= MAX_HALO_IDENTITY_RETRIES or (target.unit is None and self.ui_profile != "touch_720"):
             return self._place_halo_by_position(frame, selection)
 
@@ -5697,7 +5701,7 @@ class CurrencyWars:
             if f.page != Page.HALO:
                 return f.page in HALO_EXIT_PAGES
             face = f.halo_target_face
-            changed = (attempted > 0 and face is not None
+            changed = (attempted > 0 and face is not None and (not touch or f.halo_target_present())
                        and cv2.absdiff(face, before).mean() > 20)
             settled = changed and previous is not None and cv2.absdiff(face, previous).mean() <= 12
             previous = face if changed else None
@@ -6131,11 +6135,7 @@ class CurrencyWars:
             if f.halo_target_present() else None,
             lambda f: f.page == Page.HALO_DETAIL, "未打开主角光环角色详情",
         )
-        actual = detail.find(name, area=ui.HALO_DETAIL_NAME)
-        actual = actual.text if actual else (
-            detail.value(ui.EMPLOYEE_NAME, ui.HALO_DETAIL_NAME) or detail.read_local(ui.HALO_DETAIL_NAME)
-        )
-        matches = actual == name if actual and re.fullmatch(ui.EMPLOYEE_NAME, actual) else None
+        matches = detail.halo_detail_matches(name)
         self._close_halo_detail(detail)
         previous_face = None
 

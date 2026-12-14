@@ -2255,6 +2255,13 @@ class Frame:
         face = self.crop(HALO_TARGET_FACE)
         return face if face.std(axis=(0, 1)).max() >= 15 else None
 
+    def halo_detail_matches(self, name: str) -> bool | None:
+        label = self.find(name, area=HALO_DETAIL_NAME)
+        actual = label.text if label else (
+            self.value(EMPLOYEE_NAME, HALO_DETAIL_NAME) or self.read_local(HALO_DETAIL_NAME)
+        )
+        return actual == name if actual and re.fullmatch(EMPLOYEE_NAME, actual) else None
+
     def halo_target_present(self) -> bool:
         return (self.halo_target_face is not None
                 or self.has("尚未选择主角光环", area=(740, 864, 1170, 918))

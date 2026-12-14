@@ -10,7 +10,7 @@ from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsR
 from tasks.weekly.currency_wars_touch import observed_point, same_display_frames
 from tasks.weekly.currency_wars_ui import (
     DETAIL_EQUIP, DETAIL_RECOMMEND, DETAIL_SELL, EMPLOYEE_NAME, HALO_CONFIRM, INVESTMENT_CONFIRM, SUPPLY_CONFIRM,
-    TEA_RETURN, BoardLayout, EmployeeHeader, Frame, Page, ShopLayout,
+    TEA_RETURN, BoardLayout, EmployeeHeader, Frame, Page, ShopLayout, template,
 )
 from utils.pause import pause_ctl
 
@@ -225,10 +225,97 @@ class TouchFrame(Frame):
         return super().employee_name(local=local)
 
     @cached_property
+    def halo_detail_role(self):
+        # 拖入主角后打开的独立卡片没有备战标题。由卡片底部文字和站位行定位，
+        # 职能或两条相邻属性读数提供第二组证据，不依赖某个角色的固定高度。
+        title = self.find("角色详情", area=(25, 800, 1895, 1060))
+        if observed_point(self, title) is None:
+            return None
+        role = self.find("前台", "后台", "前后台", area=(260, 88, 1690, 462))
+        if observed_point(self, role) is None:
+            return None
+        x, y = role.point
+        function = self.find("输出", "辅助", "治疗", "守护", area=(x + 52, y - 26, x + 500, y + 27))
+        if observed_point(self, function):
+            return role
+        bars = sorted((l.point[1], l.point[0]) for l in self.texts((x - 150, y + 55, x + 450, y + 310))
+                      if re.fullmatch(r"\d{1,7}/\d{1,7}", l.text))
+        if len(bars) == 2 and 24 <= bars[1][0] - bars[0][0] <= 80 and abs(bars[0][1] - bars[1][1]) <= 75:
+            return role
+        return None
+
+    @cached_property
+    def halo_detail_name(self):
+        if self.halo_detail_role is None:
+            return None
+        x, y = self.halo_detail_role.point
+        names = [label for label in self.texts((x - 170, y - 92, x + 290, y - 17))
+                 if label.text not in ("试用", "角色详情") and re.fullmatch(EMPLOYEE_NAME, label.text)]
+        if len(names) == 1 and observed_point(self, names[0]):
+            return names[0].text
+        return None
+
+    def halo_detail_matches(self, name):
+        return self.halo_detail_name == name if self.halo_detail_name else None
+
+    @cached_property
+    def halo_detail_close(self):
+        # 独立卡片的叉号可能在卡片右上角而非屏幕最右侧。只使用实际匹配且唯一的图标。
+        import cv2
+        import numpy as np
+
+        if self.image.size != (1280, 720):
+            return None
+        # 直接匹配手机原始像素，避免 1.5 倍放大后细线偏移。最终再换算到控制器设计坐标。
+        left = 706
+        source = cv2.cvtColor(np.asarray(self.image.crop((left, 0, 1280, 254))), cv2.COLOR_RGB2GRAY)
+        icon = cv2.cvtColor(template("share/plot/close_phone.png"), cv2.COLOR_RGB2GRAY)
+        point, best = None, 0.0
+        for size in range(23, 41):
+            target = cv2.resize(icon, (size, size), interpolation=cv2.INTER_AREA)
+            scores = cv2.matchTemplate(source, target, cv2.TM_CCOEFF_NORMED)
+            _, peak, _, (x, y) = cv2.minMaxLoc(scores)
+            if peak < 0.93:
+                continue
+            candidate = (round((left + x + size / 2) * 1.5), round((y + size / 2) * 1.5))
+            if point and max(abs(a - b) for a, b in zip(point, candidate)) > 6:
+                return None
+            scores[max(0, y - 4):y + 5, max(0, x - 4):x + 5] = 0
+            if scores.max() >= 0.93:
+                return None
+            if peak > best:
+                point, best = candidate, peak
+        return point
+
+    @cached_property
+    def action_context(self):
+        if self.page == Page.HALO_DETAIL and self.halo_detail_role:
+            # 关闭前的新帧也必须属于同一张角色卡。
+            return self.page, self.stage, self.halo_detail_name
+        return super().action_context
+
+    def halo_target_present(self):
+        if self.has("尚未选择主角角色和光环"):
+            return False
+        return super().halo_target_present()
+
+    @cached_property
     def page(self):
         page = super().page
         if self.exit_overlay and page not in (Page.DISCONNECTED, Page.END_MATCH_CONFIRM):
             return Page.CONFLICT
+        if page == Page.HALO_DETAIL and self.image.size == (1280, 720) and not self.halo_detail_role:
+            # 桌面矩形恰好命中也不能绕过手机端的唯一性检查。
+            return Page.CONFLICT
+        if self.halo_detail_role and page in (Page.UNKNOWN, Page.HALO_DETAIL, Page.HALO, Page.DETAIL, Page.BOARD, Page.SHOP):
+            if page not in (Page.UNKNOWN, Page.HALO_DETAIL) or self.has(
+                    "备战阶段", "返回主角选择", "选择一个角色获得主角光环", "返回备战界面"):
+                return Page.CONFLICT
+            return Page.HALO_DETAIL
+        if page == Page.UNKNOWN and self.has("角色详情"):
+            anchors = self.matching(("角色详情", "前台", "后台", "前后台", "输出", "辅助", "治疗", "守护"),
+                                    (0, 0, 1920, 1080))
+            log.debug(f"主角光环详情待复核，标志位置 {[(l.text, l.point) for l in anchors]}")
         if self._compact_offset is None and page in (Page.DETAIL, Page.BOARD, Page.BENCH_FULL, Page.SHOP):
             return Page.CONFLICT
         # 面板淡入或 OCR 漏字时，背景的商店、出战仍可能可读。等下一帧核实再操作。
@@ -256,6 +343,8 @@ class TouchFrame(Frame):
             return self.season
         if page == Page.END_MATCH_CONFIRM:
             return CurrencyWars._native_exit_prompt(self)
+        if page == Page.HALO_DETAIL:
+            return bool(self.halo_detail_name and self.halo_detail_close)
         if page == Page.MATCH_RESULT:
             return (self.result_title_area != Frame.result_title_area
                     or self.has("返回货币战争", area=(500, 735, 1900, 1055)))
@@ -321,6 +410,11 @@ class TouchCurrencyWars(CurrencyWars):
             label = frame.find(*names, area=area)
             if label and label.confidence >= 0.70:
                 return label.point
+        if frame.page == Page.HALO_DETAIL and isinstance(frame, TouchFrame):
+            if frame.halo_detail_close is None:
+                role = frame.halo_detail_role
+                log.debug(f"主角光环详情未定位唯一关闭图标，站位行 {role.point if role else None}，等待新帧")
+            return frame.halo_detail_close
         return frame.match("share/plot/close_phone.png", (1500, 0, 1920, 340), 0.94, scale=1.25)
 
     @staticmethod
