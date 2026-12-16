@@ -14,6 +14,7 @@ import requests
 
 from module.config import cfg
 from module.config.platform import get_control_backend, get_ui_profile
+from module.connection_values import is_touch_device
 from module.game.adb import AdbGameController
 from module.game.adb_transport import (
     RESOLUTION, Adb, AdbError, check_adb_environment, find_managed_adb, get_adb_game_client, list_adb_devices,
@@ -121,7 +122,7 @@ def display_connection(config=None):
     try:
         profile = get_ui_profile(config).name
     except ValueError as exc:
-        profile = "touch_720" if backend == "adb" else "pc_1080"
+        profile = "touch_720" if is_touch_device(backend) else "pc_1080"
         error = error or str(exc)
     return SimpleNamespace(control_backend=backend, ui_profile=profile, error=error)
 
@@ -134,11 +135,11 @@ def backend_changes(backend, config=None):
     """切换设备后端要写入的配置。
 
     本地和云游戏沿用旧开关 `cloud_game_enable`，`control_backend` 留空，
-    没用过 ADB 的配置文件因此保持原样。ADB 需要显式后端和触屏形态。
+    没用过触屏设备的配置文件因此保持原样。ADB 和 PlayCover 需要显式后端和触屏形态。
     """
     config = cfg if config is None else config
-    if backend == "adb":
-        return {"control_backend": "adb", "ui_profile": "touch_720"}
+    if is_touch_device(backend):
+        return {"control_backend": backend, "ui_profile": "touch_720"}
     changes = {}
     cloud = backend == "cloud"
     if config.get_value("control_backend") is not None:
@@ -148,7 +149,7 @@ def backend_changes(backend, config=None):
         changes["cloud_game_enable"] = cloud
     profile = config.get_value("ui_profile")
     if profile not in (None, "pc_1080", "touch_720") or (
-            current_backend(config) == "adb" and profile == "touch_720"):
+            is_touch_device(current_backend(config)) and profile == "touch_720"):
         changes["ui_profile"] = "pc_1080"
     return changes
 
@@ -288,10 +289,16 @@ def _install_guide(client):
     return tr("在设备上安装{game}，并先手动登录一次账号。").format(game=tr(client.title))
 
 
-def error_guide(code, state=None):
+def error_guide(code, state=None, *, manual_action=None):
     """错误码对应的下一步做法。未收录的错误码返回通用提示。"""
     if code == "game_not_installed":
         return _install_guide(configured_game_client())
+    if code == "manual_action_required":
+        if manual_action == "exit_dialog":
+            return tr("请在游戏退出确认框中选择取消，然后重新运行任务。")
+        if manual_action == "login":
+            return tr("请在手机或模拟器上完成登录或安全验证，然后重新运行任务。")
+        return tr("请打开游戏，检查并处理屏幕上的提示，然后重新运行任务。")
     if code == "device_not_ready" and state == "unauthorized":
         return tr("手机上会弹出“允许 USB 调试吗？”，勾选“一律允许”后点“确定”。没有弹窗时重新插拔数据线，"
                   "或在开发者选项里点“撤销 USB 调试授权”后再连接。")
@@ -345,8 +352,6 @@ def error_guide(code, state=None):
         "display_scale_abnormal": tr("检测到游戏已进入标题画面，但画面存在缩放或模糊导致无法识别按钮。"
                                      "请先彻底退出游戏后台，关闭系统省电模式、护眼模式、智能分辨率，以及手机自带游戏助手/游戏空间的"
                                      "分辨率调节、超分、低功耗画质选项（或将游戏移出游戏空间），再重新运行任务。"),
-        "manual_action_required": tr("在手机屏幕或模拟器窗口里完成登录，然后重新运行任务。"
-                                     "登录界面这时留在手机屏幕上是正常现象。"),
         "disconnected": tr("设备连接断开了。检查数据线，或确认模拟器还在运行，重新连接后再运行任务。"),
         "game_exited": tr("游戏进程被关闭了，可能是系统清理了后台。请把游戏加入自启动和省电白名单，"
                           "不要在最近任务里一键清理，然后重新运行任务。"),

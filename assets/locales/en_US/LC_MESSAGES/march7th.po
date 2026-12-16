@@ -1114,6 +1114,22 @@ msgstr "Config file change detected, reloaded automatically"
 msgid "配置加载失败"
 msgstr "Config Load Failed"
 
+#: app/main_window.py:603
+msgid "无法加载长夜主题，已保留当前主题。"
+msgstr "Could not load the Long Night theme. Your current theme is unchanged."
+
+#: app/main_window.py:1420 app/main_window.py:1422
+msgid "已切换界面语言"
+msgstr "Interface language changed"
+
+#: app/main_window.py:1570
+msgid "未能读取新配置，继续使用当前设置。请检查配置文件。"
+msgstr "Could not load the new settings. Your current settings are still in use. Check the configuration file."
+
+#: app/main_window.py:1573
+msgid "无法加载长夜主题，已改为跟随系统。"
+msgstr "Could not load the Long Night theme. Using the system theme instead."
+
 #: app/main_window.py:917
 msgid "启动成功(＾∀＾●)"
 msgstr "Process started (＾∀＾●)"
@@ -2009,8 +2025,8 @@ msgid "当前是最新版本(＾∀＾●)"
 msgstr "Current version is latest(＾∀＾●)"
 
 #: app/tools/check_update.py:285
-msgid "检测更新失败(╥╯﹏╰╥)"
-msgstr "Check update failed (╥╯﹏╰╥)"
+msgid "检查更新失败，请稍后重试。"
+msgstr "Update check failed. Please try again later."
 
 #: app/tools/check_update.py:301
 msgid "正在检测更新"
@@ -4926,6 +4942,18 @@ msgstr ""
 "Do not close this window. The new version will launch automatically after "
 "the update"
 
+#: module/update/helper_app.py:557
+msgid "Mirror酱 暂不可用，已改用 GitHub 下载"
+msgstr "MirrorChyan is unavailable. Downloading from GitHub instead."
+
+#: module/update/downloader.py:50
+msgid "下载中断，正在自动重试…"
+msgstr "Download interrupted. Retrying automatically…"
+
+#: module/update/downloader.py:51
+msgid "正在改用备用方式下载更新包…"
+msgstr "Trying another way to download the update…"
+
 #: module/update/update_engine.py:263
 msgid "正在下载更新包..."
 msgstr "Downloading update package..."
@@ -4972,7 +5000,15 @@ msgstr "Expected SHA-256"
 msgid "实际 SHA-256"
 msgstr "Actual SHA-256"
 
-#: module/update/update_engine.py:368
+#: module/update/update_engine.py:400
+msgid "正在扫描更新文件..."
+msgstr "Scanning update files..."
+
+#: module/update/update_engine.py:658
+msgid "正在比对文件内容..."
+msgstr "Comparing file contents..."
+
+#: module/update/update_engine.py:641
 msgid "正在检测文件占用..."
 msgstr "Checking for file locks..."
 
@@ -6174,7 +6210,11 @@ msgstr "In-Game Log"
 msgid "下次：{time}"
 msgstr "Next: {time}"
 
-#: module/update/version_check.py:331
+#: module/update/version_check.py:381 module/update/version_check.py:487
+msgid "更新接口未返回有效版本信息"
+msgstr "The update service did not return valid version information."
+
+#: module/update/version_check.py:380 module/update/version_check.py:487
 msgid "更新接口未返回有效版本信息，请稍后重试"
 msgstr ""
 "The update service did not return valid version information. Please try "
@@ -6739,9 +6779,11 @@ msgstr "Touch mode does not support {method}. Use a touch action instead."
 msgid "触屏素材文件不存在：{path}"
 msgstr "Touch template file is missing: {path}"
 
-#: module/config/platform.py:56
-msgid "无效的 control_backend：{value}，可选值为 local、cloud、adb"
-msgstr "Invalid control_backend value {value}. Choose local, cloud, or adb."
+#: module/config/platform.py:96
+msgid "无效的 control_backend：{value}，可选值为 local、cloud、adb、playcover"
+msgstr ""
+"Invalid control_backend value {value}. Choose local, cloud, adb, or "
+"playcover."
 
 #: module/config/platform.py:66
 msgid "无效的 ui_profile：{value}，可选值为 pc_1080、touch_720"
@@ -7288,6 +7330,46 @@ msgstr "1280×720, display {display}"
 #: app/card/adb_setting_cards.py:600
 msgid "停在登录界面，等待手动登录"
 msgstr "Stuck at the sign-in screen, waiting for you to sign in"
+
+#: app/run_interface.py:60
+msgid "游戏登录时网络异常，正在自动重试，请稍候。"
+msgstr "Network error during game sign-in. Retrying automatically. Please wait."
+
+#: app/card/adb_setting_cards.py:654
+msgid "本次任务无法显示实时设备状态"
+msgstr "Live device status is unavailable for this run"
+
+#: app/card/adb_setting_cards.py:655
+msgid "不影响任务运行，可在运行页查看进度。"
+msgstr "This does not affect the task. Check progress on the Run page."
+
+#: app/card/adb_setting_cards.py:704
+msgid "游戏退出确认未能自动取消"
+msgstr "Could not dismiss the game exit confirmation"
+
+#: app/card/adb_setting_cards.py:706
+msgid "需要登录或安全验证"
+msgstr "Sign-in or security verification required"
+
+#: app/card/adb_setting_cards.py:708
+msgid "游戏窗口需要手动处理"
+msgstr "The game needs your attention"
+
+#: app/tools/adb_service.py:298
+msgid "请在游戏退出确认框中选择取消，然后重新运行任务。"
+msgstr "Select Cancel in the game’s exit dialog, then run the task again."
+
+#: app/tools/adb_service.py:300
+msgid "请在手机或模拟器上完成登录或安全验证，然后重新运行任务。"
+msgstr "Sign in or complete security verification on the phone or emulator, then run the task again."
+
+#: app/tools/adb_service.py:301
+msgid "请打开游戏，检查并处理屏幕上的提示，然后重新运行任务。"
+msgstr "Open the game and follow the on-screen prompts, then run the task again."
+
+#: app/card/adb_setting_cards.py:713
+msgid "游戏未能移回目标屏幕，正在重试"
+msgstr "Could not move the game back to the target display. Retrying…"
 
 #: app/card/adb_setting_cards.py:604
 msgid "在模拟器的其他窗口，正在移回"
@@ -8364,6 +8446,14 @@ msgstr "Choose a previous installation to copy its settings, accounts, workflows
 #: app/data_settings.py:69 app/data_settings.py:85
 msgid "导出排查包"
 msgstr "Export diagnostic bundle"
+
+#: app/data_settings.py:93
+msgid "已取消导出排查包"
+msgstr "Diagnostic bundle export canceled"
+
+#: app/data_settings.py:95
+msgid "排查包已保存，部分截图未能导出"
+msgstr "Diagnostic bundle saved without some screenshots"
 
 #: app/data_settings.py:70
 msgid "导出脱敏设置、最近运行和最近失败的日志、失败记录与截图，以及崩溃、配置和桌面分身日志。分享前请检查截图。"
@@ -14565,6 +14655,20 @@ msgstr "Hiding UIDs in the screenshots…"
 msgid "这次运行没有保存游戏画面"
 msgstr "No game screens were saved for this run"
 
+#: app/run/report.py:449
+msgid "截图不可用"
+msgstr "Screenshots unavailable"
+
+#: app/run/report.py:453
+msgid "这份报告未附带截图。"
+msgstr "No screenshots are attached to this report."
+
+#: app/run/report.py:465
+msgid "部分截图不可用，只能附带预览中的画面。"
+msgstr ""
+"Some screenshots are unavailable. Only the images shown here can be "
+"attached."
+
 #: app/run/report.py:404
 msgid "出错时的游戏画面（{count} 张）"
 msgstr "Game screens at the error ({count})"
@@ -14670,10 +14774,9 @@ msgstr ""
 "You can close this window. The report keeps sending and the code will pop up"
 " when it's done."
 
-#: app/run/report.py:648
-msgid "上次没发完，这次会接着发同样的内容。"
-msgstr ""
-"The last attempt didn't finish; this will resume with the same content."
+#: app/run/report.py:706
+msgid "上次上报未完成。点击「{action}」继续发送同一份报告。"
+msgstr "The last upload didn't finish. Click “{action}” to resume sending the same report."
 
 #: app/run/report.py:691
 msgid "正在上报（{done}/{total}）"
@@ -14698,3 +14801,446 @@ msgstr "Try other keywords, or Report a problem directly."
 #: app/run/report.py:58
 msgid "正在整理或上传另一份报告，等它完成后再试。"
 msgstr "Another report is being prepared or sent. Try again when it finishes."
+
+#: module/game/playcover_transport.py:119 module/game/playcover.py:175
+msgid "与 PlayCover 中游戏的连接已断开，游戏可能已退出或闪退"
+msgstr ""
+"Lost the connection to the game in PlayCover. The game may have quit or "
+"crashed."
+
+#: module/game/playcover_transport.py:125
+msgid "MaaTools 没有在时限内应答，游戏可能正在加载或卡顿"
+msgstr ""
+"MaaTools did not respond in time. The game may be loading or lagging."
+
+#: module/game/playcover_transport.py:49
+msgid "PlayCover 运行方式仅支持 Apple Silicon 芯片的 Mac"
+msgstr "The PlayCover run mode only works on Macs with Apple silicon."
+
+#: module/game/playcover_transport.py:80
+msgid "启动 PlayCover 中的游戏失败：{error}"
+msgstr "Couldn't launch the game in PlayCover: {error}"
+
+#: module/game/playcover_transport.py:82
+msgid "未找到 PlayCover 中的星穹铁道（{bundle}），请先在 PlayCover 中安装并运行一次游戏"
+msgstr ""
+"Couldn't find Honkai: Star Rail ({bundle}) in PlayCover. Install it in "
+"PlayCover and run it once first."
+
+#: module/game/playcover_transport.py:148
+msgid "MaaTools 端口 {port} 未开启"
+msgstr "MaaTools port {port} is not open."
+
+#: module/game/playcover_transport.py:161
+msgid "端口 {port} 上的服务不是 MaaTools，请确认 PlayCover 中设置的 MaaTools 端口没有被其他程序占用"
+msgstr ""
+"The service on port {port} isn't MaaTools. Make sure the MaaTools port set "
+"in PlayCover isn't used by another program."
+
+#: module/game/playcover_transport.py:221
+msgid "MaaTools 返回了无效的数据，请确认使用的是带 MaaTools 的 PlayCover 版本"
+msgstr ""
+"MaaTools returned invalid data. Make sure you're using a PlayCover build "
+"with MaaTools."
+
+#: module/automation/automation.py:311
+msgid "PlayCover 截图超时，未取得可用的游戏画面"
+msgstr "PlayCover capture timed out while waiting for a usable game frame."
+
+#: module/automation/playcover_input.py:11
+msgid "PlayCover 后端不支持文本输入，请在游戏窗口中手动输入"
+msgstr ""
+"The PlayCover backend can't type text. Enter it manually in the game window."
+
+#: module/game/__init__.py:31
+msgid "PlayCover 模式不支持「{task}」，请使用本地或云游戏后端"
+msgstr ""
+"PlayCover mode does not support {task}. Switch to the local or cloud game "
+"backend."
+
+#: module/game/playcover.py:70
+msgid "PlayCover 中没有安装星穹铁道，请先在 PlayCover 中安装并运行一次游戏"
+msgstr ""
+"Honkai: Star Rail isn't installed in PlayCover. Install it in PlayCover and "
+"run it once first."
+
+#: module/game/playcover.py:71
+msgid "PlayCover 中同时安装了国服和国际服的星穹铁道，无法判断要运行哪一个。请先只打开要运行的那一个，再启动小助手"
+msgstr ""
+"Both the mainland China and Global versions of Honkai: Star Rail are "
+"installed in PlayCover, so the assistant can't tell which one to run. Open "
+"only the one you want first, then start the assistant."
+
+#: module/game/playcover.py:82
+msgid ""
+"MaaTools 端口 {port} 上运行的是 {running}，不是星穹铁道（{bundle}）。请先关闭该应用，或在 PlayCover "
+"中为它设置其他 MaaTools 端口"
+msgstr ""
+"MaaTools port {port} belongs to {running}, not Honkai: Star Rail ({bundle})."
+" Close that app, or give it a different MaaTools port in PlayCover."
+
+#: module/game/playcover.py:87
+msgid ""
+"PlayCover 中的游戏分辨率为 {width}×{height}，需要 16:9。请在 PlayCover 的游戏设置中选择 1280×720 "
+"后重启游戏"
+msgstr ""
+"The game resolution in PlayCover is {width}×{height}, but 16:9 is required. "
+"Choose 1280×720 in the game's PlayCover settings, then restart the game."
+
+#: module/game/playcover.py:102
+msgid "PlayCover 中没有为星穹铁道开启 MaaTools。请在 PlayCover 中打开游戏设置，开启 MaaTools 后重新启动游戏"
+msgstr ""
+"MaaTools is not enabled for Honkai: Star Rail in PlayCover. Open the game's "
+"settings in PlayCover, turn on MaaTools, and restart the game."
+
+#: module/game/playcover.py:109
+msgid "PlayCover 后端需要设置 ui_profile: touch_720"
+msgstr "The PlayCover backend requires ui_profile: touch_720."
+
+#: module/game/playcover.py:144
+msgid "星穹铁道启动后又退出了。请先在 PlayCover 中手动启动一次游戏，确认可以正常进入"
+msgstr ""
+"Honkai: Star Rail quit right after launching. Start the game once from "
+"PlayCover yourself and make sure it gets in normally."
+
+#: module/game/playcover.py:152
+msgid ""
+"游戏已经运行，但连不上 MaaTools 端口 {port}。请确认安装的是带 MaaTools 的 PlayCover 版本，并在游戏设置中开启了 "
+"MaaTools"
+msgstr ""
+"The game is running, but MaaTools port {port} can't be reached. Make sure "
+"you installed a PlayCover build with MaaTools and turned on MaaTools in the "
+"game's settings."
+
+#: module/game/playcover.py:156
+msgid "等待 PlayCover 中的星穹铁道启动超时"
+msgstr "Timed out waiting for Honkai: Star Rail to start in PlayCover."
+
+#: module/game/playcover.py:168
+msgid "PlayCover 会话尚未启动，请先启动游戏"
+msgstr "The PlayCover session hasn't started. Start the game first."
+
+#: module/game/playcover.py:192
+msgid ""
+"星穹铁道的窗口被最小化或隐藏了，PlayCover "
+"在这种状态下不会更新画面，也收不到点击。请还原游戏窗口后重试；运行时窗口可以被其他窗口挡住或放在其他屏幕上，但不要最小化"
+msgstr ""
+"The Honkai: Star Rail window is minimized or hidden. PlayCover stops "
+"updating the picture and ignores taps in this state. Restore the game window"
+" and try again. While running, the window can be covered by other windows or"
+" placed on another display, but don't minimize it."
+
+#: module/game/playcover.py:345
+msgid "PlayCover 后端不支持该操作：{command}"
+msgstr "The PlayCover backend doesn't support this operation: {command}"
+
+#: module/game/playcover.py:406
+msgid "已连续多次点按标题界面仍无响应，请检查游戏是否有弹窗挡住画面，并确认 PlayCover 中该游戏的键位映射已关闭"
+msgstr ""
+"The title screen didn't respond after several taps. Check whether a popup is"
+" covering the game, and make sure keymapping is turned off for this game in "
+"PlayCover."
+
+#: module/game/playcover.py:408
+msgid ""
+"检测到游戏已进入标题画面，但画面存在缩放或模糊，导致无法识别「点击进入」。请在 PlayCover 的游戏设置中把分辨率设为 1280×720 "
+"后重启游戏"
+msgstr ""
+"The game reached the title screen, but the picture is scaled or blurry, so "
+"\"Click to Enter\" can't be recognized. Set the resolution to 1280×720 in "
+"the game's PlayCover settings, then restart the game."
+
+#: module/game/playcover.py:411
+msgid "PlayCover 中的星穹铁道启动超时，请在游戏窗口中检查是否需要登录或更新游戏"
+msgstr ""
+"Honkai: Star Rail in PlayCover took too long to start. Check the game window"
+" to see whether you need to log in or update the game."
+
+#: module/game/playcover.py:499
+msgid "PlayCover 后端暂不支持复制文本"
+msgstr "The PlayCover backend can't copy text yet."
+
+#: module/overview/history.py:147
+msgid "运行超时，请查看日志或调整超时时间。"
+msgstr "The run timed out. Check the log or adjust the time limit."
+
+#: module/overview/history.py:151
+#, python-brace-format
+msgid "已完成 {done} 项，{failed} 项失败。"
+msgstr "Completed {done} steps. Failed steps: {failed}."
+
+#: module/overview/snapshot.py:71
+msgid "本次任务已跳过"
+msgstr "Task skipped"
+
+#: module/overview/plan.py:19
+msgid "每日实训奖励"
+msgstr "Daily Training rewards"
+
+#: app/card/playcover_setting_cards.py:10
+msgid "逐项检查这台 Mac 能不能通过 PlayCover 运行，不会启动游戏"
+msgstr ""
+"Checks step by step whether this Mac can run the game through PlayCover. The"
+" game will not be launched"
+
+#: app/content/backend.py:27
+msgid "PlayCover"
+msgstr "PlayCover"
+
+#: app/content/backend.py:38
+msgid "在 Mac 上运行 iOS 版游戏。"
+msgstr "Run the iOS version of the game on your Mac."
+
+#: app/content/settings/run_mode.py:175
+msgid "环境检查会连接游戏，请等任务结束后再检查"
+msgstr ""
+"The environment check connects to the game. Please wait until the task "
+"finishes"
+
+#: app/main_window.py:1721
+msgid "PlayCover 不需要单独启动游戏"
+msgstr "No need to launch the game separately with PlayCover"
+
+#: app/main_window.py:1722
+msgid "运行任务时会自动在后台启动游戏，也可以直接在 PlayCover 中打开"
+msgstr ""
+"The game is launched in the background automatically when a task runs. You "
+"can also open it directly in PlayCover"
+
+#: app/pages/run_mode.py:168
+msgid "这台电脑不能使用「{name}」运行方式，请重新选择。"
+msgstr ""
+"\"{name}\" is not available on this computer. Please choose another run "
+"mode."
+
+#: app/setup/dialog.py:237
+msgid "PlayCover、云游戏或安卓设备"
+msgstr "PlayCover, cloud gaming or Android device"
+
+#: app/setup/steps.py:31
+msgid "在 Mac 上运行 iOS 版游戏，不占用鼠标，游戏窗口可以被遮挡"
+msgstr ""
+"Runs the iOS version on your Mac without taking over the mouse. The game "
+"window may be covered by other windows"
+
+#: app/setup/steps.py:32
+msgid "实验性功能，只支持清体力、每日实训、领取奖励和历战余响"
+msgstr ""
+"Experimental. Supports Spend Power, Daily Training, reward collection and "
+"Echo of War only"
+
+#: app/setup/steps.py:33
+msgid "需要支持 MaaTools 的 PlayCover 版本，任务期间游戏窗口不能最小化"
+msgstr ""
+"Requires a PlayCover build with MaaTools. Do not minimize the game window "
+"while tasks run"
+
+#: app/setup/steps.py:441
+msgid "安装支持 MaaTools 的 PlayCover 版本（hguandl/PlayCover），在其中安装星穹铁道 iOS 版并手动登录一次"
+msgstr ""
+"Install a PlayCover build with MaaTools (hguandl/PlayCover), install the iOS"
+" version of Star Rail in it and log in manually once"
+
+#: app/setup/steps.py:442
+msgid "在 PlayCover 中右键游戏 › 设置，开启 MaaTools，分辨率选 1280×720，关闭键位映射"
+msgstr ""
+"In PlayCover, right-click the game › Settings, enable MaaTools, set the "
+"resolution to 1280×720 and turn off keymapping"
+
+#: app/setup/steps.py:443
+msgid "运行任务时会自动在后台启动游戏；国服和国际服都装了时，请先打开要运行的那一个"
+msgstr ""
+"The game is launched in the background when a task runs. If both the China "
+"and Global clients are installed, open the one you want to use first"
+
+#: app/setup/steps.py:472
+msgid "准备 PlayCover"
+msgstr "Prepare PlayCover"
+
+#: app/setup/steps.py:482
+msgid "小助手通过 PlayCover 的 MaaTools 接口截图和点击，不需要选择游戏路径。"
+msgstr ""
+"The assistant takes screenshots and taps through PlayCover's MaaTools "
+"interface. No game path is needed."
+
+#: app/tools/playcover_service.py:22
+msgid "芯片"
+msgstr "Chip"
+
+#: app/tools/playcover_service.py:25
+msgid "MaaTools"
+msgstr "MaaTools"
+
+#: app/tools/playcover_service.py:33
+msgid "仅支持 Apple Silicon"
+msgstr "Apple Silicon only"
+
+#: app/tools/playcover_service.py:35
+msgid "没有找到 PlayCover"
+msgstr "PlayCover not found"
+
+#: app/tools/playcover_service.py:38
+msgid "PlayCover 中没有安装星穹铁道"
+msgstr "Star Rail is not installed in PlayCover"
+
+#: app/tools/playcover_service.py:45
+msgid "没有读到 PlayCover 中的游戏设置，将按默认端口 1717 连接"
+msgstr ""
+"Could not read the game settings in PlayCover. The default port 1717 will be"
+" used"
+
+#: app/tools/playcover_service.py:45
+msgid "请在 PlayCover 中打开这个游戏的设置，确认已开启 MaaTools"
+msgstr ""
+"Open this game's settings in PlayCover and make sure MaaTools is enabled"
+
+#: app/tools/playcover_service.py:48
+msgid "没有开启"
+msgstr "Disabled"
+
+#: app/tools/playcover_service.py:48
+msgid ""
+"请在 PlayCover 中右键游戏 › 设置，开启 MaaTools 后完全退出并重新打开游戏。设置里没有 MaaTools 时，说明当前 "
+"PlayCover 不是支持 MaaTools 的版本"
+msgstr ""
+"In PlayCover, right-click the game › Settings, enable MaaTools, then fully "
+"quit and reopen the game. If there is no MaaTools option, this PlayCover "
+"build does not support MaaTools"
+
+#: app/tools/playcover_service.py:51
+msgid "已开启，端口 {port}"
+msgstr "Enabled, port {port}"
+
+#: app/tools/playcover_service.py:71
+msgid "这台电脑不是 Apple Silicon 芯片的 Mac"
+msgstr "This computer is not an Apple Silicon Mac"
+
+#: app/tools/playcover_service.py:72
+msgid "PlayCover 运行方式仅支持 Apple Silicon 芯片的 Mac，请改用云·星穹铁道或安卓设备"
+msgstr ""
+"PlayCover mode only works on Apple Silicon Macs. Please use Cloud StarRail "
+"or Android instead"
+
+#: app/tools/playcover_service.py:74
+msgid "Apple Silicon"
+msgstr "Apple Silicon"
+
+#: app/tools/playcover_service.py:78
+msgid "请安装支持 MaaTools 的 PlayCover 版本（hguandl/PlayCover），并在其中安装星穹铁道 iOS 版"
+msgstr ""
+"Install a PlayCover build with MaaTools (hguandl/PlayCover) and install the "
+"iOS version of Star Rail in it"
+
+#: app/tools/playcover_service.py:80
+msgid "已安装"
+msgstr "Installed"
+
+#: app/tools/playcover_service.py:89
+msgid "国服和国际服都已安装"
+msgstr "Both the China and Global clients are installed"
+
+#: app/tools/playcover_service.py:89
+msgid "运行任务前，请先打开要运行的那一个"
+msgstr "Before running tasks, open the one you want to use"
+
+#: app/tools/playcover_service.py:92
+msgid "{client}：{detail}"
+msgstr "{client}: {detail}"
+
+#: app/tools/playcover_service.py:95
+msgid "游戏没有运行，打开要运行的那一个游戏后可以检查连接"
+msgstr ""
+"The game is not running. Open the one you want to use to check the "
+"connection"
+
+#: app/tools/playcover_service.py:98
+msgid "{client}（{bundle}），正在运行"
+msgstr "{client} ({bundle}), running"
+
+#: app/tools/playcover_service.py:98
+msgid "{client}（{bundle}）"
+msgstr "{client} ({bundle})"
+
+#: app/tools/playcover_service.py:106
+msgid "游戏没有运行。运行任务时会自动在后台启动游戏"
+msgstr ""
+"The game is not running. It will be launched in the background when a task "
+"runs"
+
+#: app/tools/playcover_service.py:107
+msgid "想现在检查连接，可以先在 PlayCover 中打开游戏，再重新检查"
+msgstr ""
+"To check the connection now, open the game in PlayCover and check again"
+
+#: app/tools/playcover_service.py:114
+msgid "开启 MaaTools 或修改端口后，需要完全退出游戏再重新打开"
+msgstr ""
+"After enabling MaaTools or changing the port, fully quit the game and open "
+"it again"
+
+#: app/tools/playcover_service.py:117
+msgid "已连接，画面 {width}×{height}，MaaTools 协议 v{version}"
+msgstr "Connected, screen {width}×{height}, MaaTools protocol v{version}"
+
+#: app/tools/playcover_service.py:120
+msgid "游戏窗口已最小化。运行任务前请还原窗口；窗口可以被遮挡或放在其他屏幕，但不能最小化"
+msgstr ""
+"The game window is minimized. Restore it before running tasks. The window "
+"may be covered or on another screen, but must not be minimized"
+
+#: app/tools/playcover_service.py:122
+msgid "截图会缩放到 1280×720，建议在 PlayCover 的游戏设置中把分辨率设为 1280×720"
+msgstr ""
+"Screenshots will be scaled to 1280×720. Setting the resolution to 1280×720 "
+"in PlayCover's game settings is recommended"
+
+#: app/pages/run_mode.py:16
+msgid "仅 Apple Silicon"
+msgstr "Apple Silicon only"
+
+#: app/pages/run_mode.py:18
+msgid "通过 PlayCover 在 Mac 上运行 iOS 版游戏，支持清体力、每日实训、领奖和历战余响。"
+msgstr ""
+"Runs the iOS version on your Mac through PlayCover. Supports Spend Power, "
+"Daily Training, rewards, and Echo of War."
+
+#: app/tools/playcover_service.py:90
+msgid "国服和国际服正在同时运行"
+msgstr "Both the China and Global clients are running at the same time"
+
+#: app/tools/playcover_service.py:90
+msgid "请先关闭不需要的那一个，只保留要运行的游戏"
+msgstr "Close the one you don't need and keep only the game you want to run"
+
+#: app/tools/playcover_service.py:91
+msgid "两个游戏正在同时运行，只保留一个后可以检查连接"
+msgstr "Both games are running. Keep only one open to check the connection"
+
+#: module/accounts/reasons.py:5
+msgid "本周期已完成"
+msgstr "Already completed in this cycle"
+
+#: module/docs/catalog.py:31
+msgid "PlayCover（macOS）"
+msgstr "PlayCover (macOS)"
+
+#: app/main_window.py:518
+msgid "这是运行在桌面分身中的小助手。分身内固定使用本地客户端与前台模式，也不执行任务完成后的关机等操作"
+msgstr ""
+"This assistant is running inside Desktop Twin. It always uses the local "
+"client in foreground mode here and skips after-task actions such as "
+"shutdown."
+
+#: app/content/account_model.py:355
+msgid "账号设置已保存，但读取最新账号配置失败，请稍后重试"
+msgstr ""
+"Account changes were saved, but reloading the latest account settings "
+"failed. Please try again."
+
+#: app/main_window.py:1303
+msgid "账号配置同步失败"
+msgstr "Account configuration sync failed"
+
+#: app/content/account_model.py:372
+msgid "读取最新账号配置失败，已暂停账号相关编辑和任务启动，请稍后重试"
+msgstr "Failed to read the latest account configuration. Account-related edits and task launches are paused. Please try again later."

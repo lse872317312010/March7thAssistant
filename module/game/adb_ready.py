@@ -1,4 +1,5 @@
 """共用的 Android 冷启动检查，复用触屏 720p 素材。"""
+from contextlib import suppress
 from pathlib import Path
 import re
 import threading
@@ -369,7 +370,7 @@ class _TitleRenderWatch:
         self.absent_probes = 0
         self.last_detected = False
 
-    def observe(self, image, templates, now, controller, deadline):
+    def observe(self, image, templates, now, controller, deadline, describe_error=None):
         if now < self.next_probe:
             return False
         self.next_probe = now + _TITLE_DEGRADED_PROBE_INTERVAL
@@ -408,7 +409,7 @@ class _TitleRenderWatch:
         if self.should_fail(now):
             if not self._evidence_collected:
                 self.log_evidence(controller, deadline)
-            raise self.error()
+            raise self.error() if describe_error is None else describe_error(self.error())
         return True
 
     def should_fail(self, now):
@@ -531,7 +532,8 @@ def _detect_login_network_prompt(image):
 class _LoginErrorPromptWatch:
     """对已确认的登录网络异常单按钮弹窗做有界点确认恢复，共用原启动预算。"""
 
-    def __init__(self):
+    def __init__(self, on_login_retry=None):
+        self.on_login_retry = on_login_retry
         self.taps = 0
         self.next_probe = 0.0
         self.retry_at = 0.0
@@ -577,6 +579,10 @@ class _LoginErrorPromptWatch:
                     f"检测到游戏登录网络异常提示（{self.last_detail}），已点按确认尝试恢复"
                     f"（{self.taps}/{_LOGIN_PROMPT_MAX_TAPS}）"
                 )
+            # 等待派发返回后再通知界面。提示失败不能中止恢复，RunStopRequested 仍会传出。
+            if self.taps == 1 and (dispatched or clicked) and self.on_login_retry is not None:
+                with suppress(Exception):
+                    self.on_login_retry()
         return True
 
 
@@ -949,8 +955,16 @@ def wait_for_game(
     freeze_tracker=None,
     total_budget=None,
     recognize_task_page=None,
+    describe_error=None,
+    on_login_retry=None,
 ):
-    """点按标题进入，处理列车补给弹窗，等待游戏可操作。"""
+    """点按标题进入，处理列车补给弹窗，等待游戏可操作。
+
+    describe_error 供其他触屏设备后端把安卓专有的排查说明换成本平台的，错误代码不变。
+    """
+    if describe_error is None:
+        def describe_error(error):
+            return error
     effective_budget = float(total_budget) if total_budget is not None else max(float(timeout), 0.0)
     deadline = time.monotonic() + timeout
     cloud = None
@@ -968,7 +982,7 @@ def wait_for_game(
     monthly_card = _MonthlyCard()
     enter_watch = _EnterTapWatch()
     render_watch = _TitleRenderWatch()
-    login_prompt_watch = _LoginErrorPromptWatch()
+    login_prompt_watch = _LoginErrorPromptWatch(on_login_retry)
     clone_picker_watch = _AppClonePickerWatch()
     resource_watch = _ResourceUpdateWatch()
     next_enter = 0.0
@@ -1036,7 +1050,7 @@ def wait_for_game(
                                 enter_watch.record_tap(now, controller)
                                 if enter_watch.should_fail(now):
                                     enter_watch.log_evidence(controller, deadline)
-                                    raise enter_watch.error()
+                                    raise describe_error(enter_watch.error())
                     elif cloud and cloud.handle(image, inputs):
                         render_watch.reset()
                         clone_picker_watch.reset()
@@ -1063,7 +1077,8 @@ def wait_for_game(
                                 if resource_watch.observe(image, now):
                                     render_watch.reset()
                                     clone_picker_watch.reset()
-                                elif not render_watch.observe(image, templates, now, controller, deadline):
+                                elif not render_watch.observe(image, templates, now, controller, deadline,
+                                                              describe_error=describe_error):
                                     clone_picker_watch.observe(image, now)
                             elif enter_watch.taps > 0:
                                 render_watch.reset()
@@ -1114,9 +1129,9 @@ def wait_for_game(
     if monthly_card.seen:
         raise AdbError("game_start_timeout", tr("等待列车补给弹窗关闭并返回主界面超时，请在游戏中检查领取状态"))
     if enter_watch.timed_out_unresponsive():
-        raise enter_watch.error()
+        raise describe_error(enter_watch.error())
     if render_watch.timed_out_degraded():
-        raise render_watch.error()
+        raise describe_error(render_watch.error())
     if resource_watch.timed_out_updating():
         raise AdbError("game_updating", tr("游戏正在下载或校验更新资源，未能在时限内进入主界面，请待游戏更新完成后重试"))
     if freeze_tracker is not None and freeze_tracker.is_severe_background_freeze(effective_budget):
@@ -1130,4 +1145,4 @@ def wait_for_game(
         )
     if cloud:
         raise cloud.timeout_error()
-    raise AdbError("game_start_timeout", tr("ADB 启动超时，请在安卓设备上检查是否需要登录或更新游戏"))
+    raise describe_error(AdbError("game_start_timeout", tr("ADB 启动超时，请在安卓设备上检查是否需要登录或更新游戏")))

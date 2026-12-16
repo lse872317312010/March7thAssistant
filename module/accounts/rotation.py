@@ -5,6 +5,7 @@ import subprocess
 import threading
 import time
 
+from module.overview.history import result_status
 from utils import runs
 from utils.cli_entry import worker_command
 from utils.pause import (
@@ -225,6 +226,8 @@ def _run_child(
             return "failed", "child_crashed" if process.returncode else "child_record_missing"
         if process.returncode == 0 and result["exit_code"] == 0:
             return "success", None
+        # 汇总和推送保留原有判定，账号角标与子记录共用同一套运行结果。
+        row["child_status"] = result_status(result)
         partial = any(s.get("status") == "success" for s in (result.get("steps") or []))
         return "partial" if partial else "failed", result.get("reason") or "child_failed"
     finally:
@@ -237,6 +240,30 @@ def _run_child(
             pump.join(timeout=2)
         if process and process.stdout and (not pump or not pump.is_alive()):
             process.stdout.close()
+
+
+def _rotation_executables(config, rotation, store=None):
+    """收集本轮参与账号及共享配置允许的客户端路径，供分身收尾关闭最后一个客户端。"""
+    from .layers import own_game_path
+
+    paths = set()
+    shared = config.shared_value("game_path") if hasattr(config, "shared_value") else getattr(config, "game_path", "")
+    if shared:
+        paths.add(shared)
+    try:
+        store = store or AccountStore()
+        rows = {a["uid"]: a for a in store.index()["accounts"]}
+        uids = {item.get("uid") for item in (rotation.get("accounts") or ())}
+        for uid in uids:
+            row = rows.get(uid)
+            if row is None:
+                continue
+            own = own_game_path(row, store.read(uid, "state.yaml"))
+            if own:
+                paths.add(own)
+    except Exception:
+        pass
+    return paths
 
 
 def finalize(session, config, rotation):
@@ -258,8 +285,22 @@ def finalize(session, config, rotation):
         if action != "None":
             from tasks import game
 
-            if game.get_game_controller().shutdown(action, on_stopped=game._finish_game_run) is False:
-                raise RuntimeError("整轮完成后操作失败")
+            controller = game.get_game_controller()
+            allowed = _rotation_executables(config, rotation)
+            previous = getattr(controller, "_allowed_executables", None)
+            if allowed:
+                controller._allowed_executables = allowed
+            try:
+                if controller.shutdown(action, on_stopped=game._finish_game_run) is False:
+                    raise RuntimeError("整轮完成后操作失败")
+            finally:
+                if previous is None:
+                    try:
+                        delattr(controller, "_allowed_executables")
+                    except AttributeError:
+                        pass
+                else:
+                    controller._allowed_executables = previous
 
 
 def rotate(session, config, args, *, store=None, run_child=_run_child, finish=finalize):
@@ -310,11 +351,30 @@ def rotate(session, config, args, *, store=None, run_child=_run_child, finish=fi
                 status, reason = "failed", "child_error"
                 print(f"本账号运行失败（{type(error).__name__}），继续下一个账号", flush=True)
             stopped = status == "stopped"
+            if status in ("timeout", "skipped"):
+                runs.record_stop_reason(row["run_id"], status)
+            if status in ("skipped", "stopped"):
+                child = runs.load_run(row["run_id"])
+                if child and result_status(child) == "aborted":
+                    row["child_status"] = "aborted"
             row.update(status=status, reason=reason, ended_at=runs._now_iso())
         session.update_record(rotation=rotation)
     if stopped or _command(session.record["control_file"]) == COMMAND_STOP:
         _atomic_write_json(session.record["control_file"] + ".state", {"state": "stopping"})
         return runs.EXIT_STOPPED
+    # A rotation of completed single-step retries never did any game work.
+    # Do not apply the parent's after-finish action or report the whole run as a failure.
+    if task == "routine" and getattr(args, "retry_step", None) and all(
+            row["status"] == "failed" and row["reason"] == "retry_already_completed" for row in rows):
+        for row in rows:
+            row["status"] = "skipped"
+            # 整轮均已完成时，账号按跳过展示，避免子记录的 blocked 覆盖它。
+            row.pop("child_status", None)
+        session.update_record(rotation=rotation)
+        message = "未执行：所有参与轮流的账号本周期均已完成该项"
+        session.note(status=runs.STATUS_BLOCKED, reason="retry_already_completed", error=message)
+        print(message, flush=True)
+        return runs.EXIT_FAILED
     try:
         finish(session, config, rotation)
     except Exception as error:

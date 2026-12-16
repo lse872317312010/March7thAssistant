@@ -431,6 +431,9 @@ class _AppSession:
             display = event.get("to")
         else:
             display = event.get("display_id")
+        # 仅区分界面事件。设备尚有移回次数时，不能提前显示最终失败。
+        if name == "move_back_failed" and event.get("final") is False:
+            name = "move_back_retrying"
         self.bridge.gameEvent(name, display if display is not None else -1)
 
     def is_game_running(self):
@@ -560,6 +563,8 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
                 log.warning(f"未能保持系统唤醒：{error}")
         else:
             log.warning("设备端服务不支持保持系统唤醒")
+        if not keep_awake_enabled:
+            bridge.gameEvent("keep_awake_unavailable", -1)
         # 关闭时也发一次，让设备端修复旧版本留下的静音记录。静音失败不影响任务，但传输已断连时立即中止。
         try:
             result = session.set_game_mute(get_adb_game_client(cfg).package, mute_game)
@@ -571,6 +576,8 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
             if error.code in {"disconnected", "invalid_response"}:
                 raise
             log.warning(f"未能设置游戏静音：{error}")
+            if mute_game:
+                bridge.gameEvent("mute_unavailable", -1)
         started = time.monotonic()
         startup_budget = min(cfg.start_game_timeout * 60, 600)
         startup_deadline = started + startup_budget
@@ -593,6 +600,7 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
                 freeze_tracker=freeze_tracker,
                 total_budget=startup_budget,
                 recognize_task_page=recognize_task_page,
+                on_login_retry=lambda: bridge.gameEvent("login_network_retrying", -1),
             )
             controller.finish_game_startup()
         finally:
@@ -706,7 +714,13 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
             return "stopped"
         if bridge.isCancelled():
             return "stopped"
-        return getattr(error, "code", "runtime_error")
+        code = getattr(error, "code", "runtime_error")
+        if code == "manual_action_required":
+            # 看门狗只知道窗口超时。识别到具体原因时另行通知界面，保留原错误码和诊断日志。
+            action = getattr(error, "manual_action", None)
+            if action in ("login", "exit_dialog"):
+                bridge.gameEvent("manual_" + action, -1)
+        return code
     finally:
         handler.capture_error_screen = None
         if configured:

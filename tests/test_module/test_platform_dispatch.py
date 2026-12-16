@@ -65,23 +65,25 @@ def test_desktop_twin_keeps_local_backend(monkeypatch):
     assert not config.cloud_game_enable
 
 
-def test_desktop_twin_keeps_battle_detection_for_user(monkeypatch):
+def test_desktop_twin_overrides_only_backend_and_input_mode(monkeypatch):
     config = object.__new__(Config)
     config.config = {
         "auto_battle_detect_enable": True,
         "auto_set_resolution_enable": True,
         "auto_lower_graphics_enable": True,
         "auto_set_game_path_enable": True,
+        "update_via_launcher": True,
         "local_control_mode": "background",
     }
     monkeypatch.setenv("MARCH7TH_DESKTOP_TWIN", "1")
 
-    # 战斗中的检测只按 V 和战斗界面按钮操作，不改动共用设置，沿用用户配置。
+    # 画质、分辨率、自动战斗、游戏路径和启动器更新在分身内均沿用用户配置。
     assert game_option_enabled(config, "auto_battle_detect_enable") is True
-    # 会改动共用游戏设置或系统状态的开关仍然在分身里关闭。
-    assert config.get_value("auto_set_resolution_enable") is False
-    assert config.get_value("auto_lower_graphics_enable") is False
-    assert config.get_value("auto_set_game_path_enable") is False
+    assert config.get_value("auto_set_resolution_enable") is True
+    assert config.get_value("auto_lower_graphics_enable") is True
+    assert config.get_value("auto_set_game_path_enable") is True
+    assert config.get_value("update_via_launcher") is True
+    # 仅本地操作模式与运行方式由分身固定覆盖。
     assert config.get_value("local_control_mode") == "foreground"
 
 
@@ -436,3 +438,17 @@ def test_touch_image_matching_uses_native_template_without_pc_fallback(monkeypat
     auto.find_image_element(str(legacy_path), 0.9, (0.5, 1.5))
     read_image.assert_called_once_with(str(touch_path))
     assert match.call_args.args[-1] is None
+
+
+def test_malformed_backend_value_keeps_invalid_config_fallback():
+    """后端误写成列表时，设置页仍按无效配置回退，而不是在判断触屏设备时抛出 TypeError。"""
+    from module.connection_values import configured_profile, is_touch_device
+    from module.content_visibility import Visibility
+
+    config = SimpleNamespace(control_backend=["adb"], ui_profile=None, cloud_game_enable=False,
+                             get_value=lambda key, default=None: None)
+
+    assert not is_touch_device(["adb"]) and configured_profile(config) == "pc_1080"
+    with pytest.raises(ValueError):
+        get_control_backend(config)
+    assert Visibility.read(config, platform="darwin").invalid

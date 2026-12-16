@@ -11,11 +11,10 @@ from module.accounts.switching import renew as renew_login
 from utils.registry.gameaccount import gamereg_uid
 from .login_switch import game_login_switch
 from .starrailcontroller import GameResolutionMismatch, StarRailController
-from .adb_check import wait_for_game as wait_for_adb_game
+from .adb_check import login_network_notice, wait_for_game as wait_for_adb_game
 
 from utils.date import Date
 from utils.console import pause_on_success
-from utils.desktop_twin import in_desktop_twin
 from tasks.power.power import Power
 from module.game import cloud_game, get_game_controller
 from module.game.adb_transport import AdbError
@@ -31,7 +30,9 @@ from module.automation.background_input import WINDOW_WAIT_SECONDS, GameWindowLo
 from module.automation.input_base import observe_input_dispatch
 from module.automation.windows_input import WindowsInputApi
 from module.config import cfg
-from module.config.platform import ProfileAssetNotFoundError, TouchProfileInputError, get_control_backend, get_ui_profile
+from module.config.platform import (
+    ProfileAssetNotFoundError, TouchProfileInputError, get_control_backend, get_ui_profile, is_touch_device,
+)
 from module.notification import notif
 from module.notification.notification import NotificationLevel
 from tasks.base.base import Base
@@ -45,6 +46,19 @@ from utils.temporary_graphics import begin_temporary_graphics, restore_temporary
 from utils.wait import wait_until
 from utils.windows_power import task_power_request
 from utils.windows_session import process_session_id
+
+_DEFAULT_PROCESS_SESSION_ID = process_session_id
+
+
+def _session_id(pid=None):
+    from utils import windows_session
+
+    fn = (
+        windows_session.process_session_id
+        if windows_session.process_session_id is not _DEFAULT_PROCESS_SESSION_ID
+        else process_session_id
+    )
+    return fn() if pid is None else fn(pid)
 
 
 class GameClientOutdatedError(RuntimeError):
@@ -77,7 +91,7 @@ def start(headless=None, *, optimize_graphics=True, screen_ready=None, preserve_
 
 def switch_to_game():
     log.hr("切换到游戏窗口", 0)
-    if get_control_backend(cfg) == "adb":
+    if is_touch_device(get_control_backend(cfg)):
         get_game_controller().switch_to_game()
     else:
         starrail = StarRailController(cfg=cfg, logger=log)
@@ -162,7 +176,7 @@ def ensure_game_ready():
             log.error("云游戏会话未就绪，workflow 未执行")
             return False
         return True
-    if backend == "adb":
+    if is_touch_device(backend):
         start_game()
         return True
     if not controller.is_game_running():
@@ -213,7 +227,7 @@ def start_game(headless=None, *, optimize_graphics=True, screen_ready=None, pres
     """启动或接管游戏。可选的任务就绪回调补充只读画面识别。"""
     backend = get_control_backend(cfg)
     timeout = getattr(cfg, "start_game_timeout", 10) * 60
-    if backend == "adb":
+    if is_touch_device(backend):
         controller = get_game_controller(backend)
 
         def recover():
@@ -235,7 +249,9 @@ def start_game(headless=None, *, optimize_graphics=True, screen_ready=None, pres
                 log.debug(f"ADB 启动恢复：{error}")
 
         controller.start_game_process()
-        wait_for_adb_game(controller, timeout, recover=recover)
+        # PlayCover 复用安卓的标题页、月卡和登录弹窗识别，只替换针对安卓设备的排查说明。
+        options = {"describe_error": controller.describe_startup_error} if backend == "playcover" else {}
+        wait_for_adb_game(controller, timeout, recover=recover, **options)
         return
     if backend == "local" and get_ui_profile(cfg).name == "touch_720":
         _start_local_touch_game()
@@ -435,12 +451,48 @@ def start_game(headless=None, *, optimize_graphics=True, screen_ready=None, pres
             time.sleep(0.5)
             auto.press_key("esc")
 
-    def get_process_path(name):
-        # 通过进程名获取运行路径
+    def get_process_path(name, controller=None):
+        # 优先按当前会话游戏窗口 PID 获取路径，否则仅扫描当前桌面会话，避免跨会话读取错误客户端。
+        if sys.platform == "win32" and controller is not None:
+            try:
+                hwnd = controller.get_window_handle()
+                if type(hwnd) is int and hwnd > 0:
+                    import win32process
+
+                    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                    if pid:
+                        return psutil.Process(pid).exe()
+            except Exception:
+                pass
+        from module.game.local import LocalGameController
+
+        expected_names = LocalGameController._expected_process_names(name)
+        if not expected_names:
+            return None
+        current_session = None
+        if sys.platform == "win32":
+            try:
+                current_session = _session_id()
+            except Exception:
+                return None
+            if current_session is None:
+                return None
         for proc in psutil.process_iter(attrs=['pid', 'name']):
-            if name in proc.info['name']:
-                process = psutil.Process(proc.info['pid'])
+            proc_name = (proc.info['name'] or '').strip().lower()
+            if proc_name not in expected_names:
+                continue
+            pid = proc.info['pid']
+            if sys.platform == "win32":
+                try:
+                    if _session_id(pid) != current_session:
+                        continue
+                except Exception:
+                    continue
+            try:
+                process = psutil.Process(pid)
                 return process.exe()
+            except Exception:
+                continue
         return None
 
     def update_game_path(program_path):
@@ -471,17 +523,19 @@ def start_game(headless=None, *, optimize_graphics=True, screen_ready=None, pres
             _wait_for_local_window(starrail, remaining_startup_time())
             switched = True
         if not switched:
+            from utils.desktop_twin import in_desktop_twin
+
+            if in_desktop_twin():
+                from utils.desktop_twin import check_game_config
+
+                check_game_config(cfg, _session_id(), game_path=starrail.game_path)
             try:
                 if auto_set_resolution:
                     starrail.change_resolution(*resolution)
                     starrail.change_auto_hdr("disable")
 
                 if game_option_enabled(cfg, "auto_battle_detect_enable"):
-                    if in_desktop_twin():
-                        # 分身与主桌面共用游戏设置，启动前不改写；战斗中检测到未开启会自动补开。
-                        log.debug("桌面分身内跳过启动前改写自动战斗和二倍速")
-                    else:
-                        starrail.change_auto_battle(True)
+                    starrail.change_auto_battle(True)
 
                 if optimize_graphics and game_option_enabled(cfg, "auto_lower_graphics_enable"):
                     begin_temporary_graphics(starrail.game_path, log)
@@ -534,7 +588,7 @@ def start_game(headless=None, *, optimize_graphics=True, screen_ready=None, pres
             auto.press_mouse()
         else:
             if cfg.auto_set_game_path_enable:
-                update_game_path(get_process_path(cfg.game_process_name))
+                update_game_path(get_process_path(cfg.game_process_name, starrail))
             time.sleep(1)
 
     cloud_disconnected = False
@@ -635,6 +689,8 @@ def start_game(headless=None, *, optimize_graphics=True, screen_ready=None, pres
                 raise probe_error
         if backend == "local":
             if (not ready or confirmed_screen in ("start_game", "click_enter")) and recover_login_network_error(confirmed_screen):
+                if login_network_inputs:
+                    report_login_retry()
                 return False
             if not ready or confirmed_screen in ("start_game", "click_enter"):
                 check_local_client_version()
@@ -668,7 +724,8 @@ def start_game(headless=None, *, optimize_graphics=True, screen_ready=None, pres
             ready_timeout = timeout if backend == "cloud" else remaining_startup_time()
             readiness_error = None
             recovery_attempted = False
-            ready = wait_until(task_screen_ready, ready_timeout)
+            with login_network_notice() as report_login_retry:
+                ready = wait_until(task_screen_ready, ready_timeout)
             pause_ctl.checkpoint()
             if not ready:
                 if login_network_recovery:
@@ -724,6 +781,11 @@ def start_game(headless=None, *, optimize_graphics=True, screen_ready=None, pres
                         raise GameStartupUnavailable(f"游戏窗口持续不可用，已保留游戏现场：{e}") from e
                     time.sleep(1)
                     continue
+            if backend == "local":
+                from utils.desktop_twin import DesktopTwinError
+
+                if isinstance(e, DesktopTwinError):
+                    raise
             if backend == "local" and starrail is not None and starrail.launch_method == "epic":
                 from module.game.epic import EpicLaunchError
                 if isinstance(e, EpicLaunchError):
@@ -734,7 +796,7 @@ def start_game(headless=None, *, optimize_graphics=True, screen_ready=None, pres
                     raise GameStartupUnavailable(f"{e}，已保留游戏现场") from e
                 if cfg.auto_set_game_path_enable:
                     try:
-                        update_game_path(get_process_path(cfg.game_process_name))
+                        update_game_path(get_process_path(cfg.game_process_name, starrail))
                     except (psutil.Error, OSError) as path_error:
                         log.warning(f"暂未读取到当前游戏路径，沿用已配置的路径。{path_error}")
                     starrail.game_path = os.path.normpath(cfg.game_path)
@@ -782,7 +844,7 @@ def play_finish_audio():
 
 
 def stop(detect_loop=False, *, success=True):
-    """执行完成后操作；success 控制非循环运行的退出码和成功等待提示。"""
+    """执行完成后操作。普通步骤失败时交回主流程，等连接清理完成后再记录结果并退出。"""
     pause_ctl.check_stop()
     renew_login(cfg)
     log.hr("停止运行", 0)
@@ -808,14 +870,15 @@ def stop(detect_loop=False, *, success=True):
             if get_game_controller().shutdown(action, on_stopped=_finish_game_run) is False:
                 raise RuntimeError(f"任务完成后的操作失败：{action}")
         else:
-            # 无完成后操作时也要在 CLI 等待回车前结束 ADB 会话；云·星穹铁道同时关闭 App。
-            if get_control_backend(cfg) == "adb":
-                get_game_controller("adb").finish_run()
+            # 无完成后操作时也要在 CLI 等待回车前结束 ADB / PlayCover 会话；云·星穹铁道同时关闭 App。
+            if is_touch_device(get_control_backend(cfg)):
+                get_game_controller().finish_run()
             _finish_game_run()
         log.hr("完成", 2)
         if success and not child and action not in ["Shutdown", "Sleep", "Hibernate", "Restart", "Logoff", "TurnOffDisplay", "RunScript"]:
             pause_on_success()
-        sys.exit(0 if success else 1)
+        if success:
+            sys.exit(0)
 
 
 def after_finish_is_loop(*, preserve_game=False):
@@ -890,7 +953,8 @@ def _start_launcher_and_get_automation(game):
             log.error("未找到米哈游启动器路径")
             return None, None
     launcher = LauncherController(path=path, process_name=cfg.launcher_process_name, window_name=cfg.launcher_title_name, logger=log)
-    launcher.start_game_process(f"--game={game}")
+    if not launcher.start_game_process(f"--game={game}"):
+        return None, None
     time.sleep(10)
     if launcher.switch_to_game():
         time.sleep(5)

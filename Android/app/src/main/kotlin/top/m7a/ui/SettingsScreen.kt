@@ -1,5 +1,6 @@
 package top.m7a.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -33,16 +34,50 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import top.m7a.CatalogItem
 import top.m7a.GameClient
-import top.m7a.PermissionState
 import top.m7a.R
 import top.m7a.TaskState
 import top.m7a.withGameClient
+
+/** 普通设置只知道修改是否被接受，不能把异步写入当成已落盘。 */
+internal class SettingsSaveNotice(@param:StringRes val message: Int) {
+    var failure by mutableStateOf<Long?>(null)
+        private set
+    private var attempt = 0L
+
+    fun report(accepted: Boolean) {
+        failure = if (accepted) null else ++attempt
+    }
+
+    fun dismiss(shown: Long) {
+        if (failure == shown) failure = null
+    }
+}
+
+/** 主题还可以在首页解锁。浮动提示不会随设置卡片滚出屏幕。 */
+@Composable
+internal fun SaveFailureNotice(state: SettingsSaveNotice) {
+    val shown = state.failure ?: return
+    LaunchedEffect(state, shown) {
+        delay(5_000)
+        state.dismiss(shown)
+    }
+    Notice(NoticeEvent.FAILED.level, tr(state.message),
+        Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite })
+}
+
+@Composable
+internal fun ConfigFallbackNotice(modifier: Modifier = Modifier) {
+    Notice(NoticeEvent.DEGRADED.level, tr(R.string.settings_load_fallback), modifier)
+}
 
 @Composable
 private fun ThemePicker(appearance: Appearance) {
@@ -102,6 +137,7 @@ internal fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         ScreenTitle(tr(R.string.settings_title), Modifier.fillMaxWidth().evernightBackground())
+        if (state.configFallback) ConfigFallbackNotice()
 
         SectionLabel(tr(R.string.settings_game))
         PanelCard(padding = PaddingValues(0.dp)) {
@@ -109,7 +145,7 @@ internal fun SettingsScreen(
             SettingRow(
                 tr(R.string.game_client),
                 icon = M7Icons.Game,
-                iconTone = if (client in state.installedClients) Tone.ACTIVE else Tone.WARNING,
+                iconTone = if (client in state.installedClients) NoticeEvent.COMPLETED.level.tone else NoticeLevel.WARNING.tone,
                 summary = tr(
                     R.string.game_client_summary, tr(client.label),
                     tr(if (client in state.installedClients) R.string.client_installed else R.string.client_not_installed),
@@ -150,7 +186,6 @@ internal fun SettingsScreen(
 
         SectionLabel(tr(R.string.settings_run))
         PanelCard(padding = PaddingValues(0.dp)) {
-            val ready = state.permission == PermissionState.READY
             val permission = tr(
                 R.string.settings_permission_summary,
                 tr(state.privilege.title), tr(permissionLabel(state.privilege, state.permission)),
@@ -159,7 +194,7 @@ internal fun SettingsScreen(
             SettingRow(
                 tr(R.string.home_permission),
                 icon = M7Icons.Shield,
-                iconTone = if (ready) Tone.SUCCESS else Tone.WARNING,
+                iconTone = state.permissionLevel.tone,
                 summary = if (hint == null) permission else "$permission\n${tr(hint)}",
                 onClick = { navigator.open(SubPage.GUIDE) },
             )

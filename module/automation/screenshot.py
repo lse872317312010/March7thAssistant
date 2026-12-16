@@ -4,7 +4,7 @@ from PIL import Image
 from .background_input import GameWindowLost
 from .windows_input import WindowsInputApi
 from module.config import cfg
-from module.config.platform import get_control_backend, get_ui_profile
+from module.config.platform import get_control_backend, get_ui_profile, is_touch_device
 
 
 class Screenshot:
@@ -133,8 +133,8 @@ class Screenshot:
         backend = get_control_backend(cfg)
         if backend != "local":
             from module.game import get_game_controller
-            options = {"capture_deadline": capture_deadline} if backend == "adb" else {}
-            if backend == "adb" and fresh:
+            options = {"capture_deadline": capture_deadline} if is_touch_device(backend) else {}
+            if is_touch_device(backend) and fresh:
                 options["fresh"] = True
             return get_game_controller(backend).capture_frame(crop=crop, prefer_frame=prefer_frame_screenshot, **options)
 

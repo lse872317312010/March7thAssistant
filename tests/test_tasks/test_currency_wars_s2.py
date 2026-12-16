@@ -4459,13 +4459,17 @@ def test_equipment_keeps_the_same_recipe_when_ocr_misses_it_or_reorders_the_row(
     assert [point for page_kind, point in state.clicks if page_kind == Page.EQUIPMENT] == [equip[1:], (12, 12)]
 
 
-@pytest.mark.parametrize("same_recipe", (True, False))
-def test_team_equipment_compares_recipe_pixels_and_only_recovers_before_input(monkeypatch, world, same_recipe):
+@pytest.mark.parametrize(("label", "same_recipe", "should_click"), (
+    ("合成", True, True),
+    ("合成", False, False),
+    ("穿戴", False, True),  # 推荐图标的高亮动画不影响穿戴。
+))
+def test_team_equipment_checks_recipe_pixels_only_for_crafting(monkeypatch, world, label, same_recipe, should_click):
     from tasks.weekly.currency_wars_equipment import Equipment
 
     target = slot("back", 0, CER)
     stage = "1-9"
-    action = ("合成", 1170, 720)
+    action = (label, 1170, 720)
     text = (("刻律德菈", 1546, 232), action)
     board_before = page(Page.BOARD, stage=stage)
     before = page(Page.EQUIPMENT, *text, stage=stage)
@@ -4482,8 +4486,8 @@ def test_team_equipment_compares_recipe_pixels_and_only_recovers_before_input(mo
     monkeypatch.setattr(world.war, "_open_equipment", lambda *_: before)
     monkeypatch.setattr(world.war, "_return_from_equipment", lambda f: after if f in (fresh, worn) else f)
     state = drive(monkeypatch, world, fresh, lambda s, _: setattr(s, "frame", worn))
-    assert world.war._equip_once(board_before, target, preferred=recipe) == (after, same_recipe)
-    assert state.clicks == ([(Page.EQUIPMENT, action[1:])] if same_recipe else [])
+    assert world.war._equip_once(board_before, target, preferred=recipe) == (after, should_click)
+    assert state.clicks == ([(Page.EQUIPMENT, action[1:])] if should_click else [])
 
 
 def test_high_equipment_summary_counts_rescans_and_confirmed_updates(monkeypatch, world, high_lineup):

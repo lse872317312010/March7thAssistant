@@ -1048,6 +1048,22 @@ msgstr ""
 msgid "配置加载失败"
 msgstr ""
 
+#: app/main_window.py:603
+msgid "无法加载长夜主题，已保留当前主题。"
+msgstr ""
+
+#: app/main_window.py:1420 app/main_window.py:1422
+msgid "已切换界面语言"
+msgstr ""
+
+#: app/main_window.py:1570
+msgid "未能读取新配置，继续使用当前设置。请检查配置文件。"
+msgstr ""
+
+#: app/main_window.py:1573
+msgid "无法加载长夜主题，已改为跟随系统。"
+msgstr ""
+
 #: app/main_window.py:735
 msgid "配置已更新"
 msgstr ""
@@ -3585,7 +3601,7 @@ msgid "当前是最新版本(＾∀＾●)"
 msgstr ""
 
 #: app/tools/check_update.py:285
-msgid "检测更新失败(╥╯﹏╰╥)"
+msgid "检查更新失败，请稍后重试。"
 msgstr ""
 
 #: app/tools/check_update.py:301
@@ -4350,6 +4366,18 @@ msgstr ""
 msgid "检测更新失败"
 msgstr ""
 
+#: module/update/helper_app.py:557
+msgid "Mirror酱 暂不可用，已改用 GitHub 下载"
+msgstr ""
+
+#: module/update/downloader.py:50
+msgid "下载中断，正在自动重试…"
+msgstr ""
+
+#: module/update/downloader.py:51
+msgid "正在改用备用方式下载更新包…"
+msgstr ""
+
 #: module/update/update_engine.py:263
 msgid "正在下载更新包..."
 msgstr ""
@@ -4362,7 +4390,15 @@ msgstr ""
 msgid "正在关闭相关进程..."
 msgstr ""
 
-#: module/update/update_engine.py:368
+#: module/update/update_engine.py:400
+msgid "正在扫描更新文件..."
+msgstr ""
+
+#: module/update/update_engine.py:658
+msgid "正在比对文件内容..."
+msgstr ""
+
+#: module/update/update_engine.py:641
 msgid "正在检测文件占用..."
 msgstr ""
 
@@ -4450,7 +4486,11 @@ msgstr ""
 msgid "Mirror酱 API 请求失败"
 msgstr ""
 
-#: module/update/version_check.py:331
+#: module/update/version_check.py:381 module/update/version_check.py:487
+msgid "更新接口未返回有效版本信息"
+msgstr ""
+
+#: module/update/version_check.py:380 module/update/version_check.py:487
 msgid "更新接口未返回有效版本信息，请稍后重试"
 msgstr ""
 
@@ -6318,8 +6358,8 @@ msgstr ""
 msgid "触屏素材文件不存在：{path}"
 msgstr ""
 
-#: module/config/platform.py:56
-msgid "无效的 control_backend：{value}，可选值为 local、cloud、adb"
+#: module/config/platform.py:96
+msgid "无效的 control_backend：{value}，可选值为 local、cloud、adb、playcover"
 msgstr ""
 
 #: module/config/platform.py:66
@@ -6797,6 +6837,46 @@ msgstr ""
 
 #: app/card/adb_setting_cards.py:600
 msgid "停在登录界面，等待手动登录"
+msgstr ""
+
+#: app/run_interface.py:60
+msgid "游戏登录时网络异常，正在自动重试，请稍候。"
+msgstr ""
+
+#: app/card/adb_setting_cards.py:654
+msgid "本次任务无法显示实时设备状态"
+msgstr ""
+
+#: app/card/adb_setting_cards.py:655
+msgid "不影响任务运行，可在运行页查看进度。"
+msgstr ""
+
+#: app/card/adb_setting_cards.py:704
+msgid "游戏退出确认未能自动取消"
+msgstr ""
+
+#: app/card/adb_setting_cards.py:706
+msgid "需要登录或安全验证"
+msgstr ""
+
+#: app/card/adb_setting_cards.py:708
+msgid "游戏窗口需要手动处理"
+msgstr ""
+
+#: app/tools/adb_service.py:298
+msgid "请在游戏退出确认框中选择取消，然后重新运行任务。"
+msgstr ""
+
+#: app/tools/adb_service.py:300
+msgid "请在手机或模拟器上完成登录或安全验证，然后重新运行任务。"
+msgstr ""
+
+#: app/tools/adb_service.py:301
+msgid "请打开游戏，检查并处理屏幕上的提示，然后重新运行任务。"
+msgstr ""
+
+#: app/card/adb_setting_cards.py:713
+msgid "游戏未能移回目标屏幕，正在重试"
 msgstr ""
 
 #: app/card/adb_setting_cards.py:604
@@ -7716,6 +7796,14 @@ msgstr ""
 
 #: app/data_settings.py:69 app/data_settings.py:85
 msgid "导出排查包"
+msgstr ""
+
+#: app/data_settings.py:93
+msgid "已取消导出排查包"
+msgstr ""
+
+#: app/data_settings.py:95
+msgid "排查包已保存，部分截图未能导出"
 msgstr ""
 
 #: app/data_settings.py:70
@@ -13570,6 +13658,18 @@ msgstr ""
 msgid "这次运行没有保存游戏画面"
 msgstr ""
 
+#: app/run/report.py:449
+msgid "截图不可用"
+msgstr ""
+
+#: app/run/report.py:453
+msgid "这份报告未附带截图。"
+msgstr ""
+
+#: app/run/report.py:465
+msgid "部分截图不可用，只能附带预览中的画面。"
+msgstr ""
+
 #: app/run/report.py:404
 msgid "出错时的游戏画面（{count} 张）"
 msgstr ""
@@ -13660,8 +13760,8 @@ msgstr ""
 msgid "关掉窗口也会接着上报，传完会提示编号。"
 msgstr ""
 
-#: app/run/report.py:648
-msgid "上次没发完，这次会接着发同样的内容。"
+#: app/run/report.py:706
+msgid "上次上报未完成。点击「{action}」继续发送同一份报告。"
 msgstr ""
 
 #: app/run/report.py:691
@@ -13686,4 +13786,356 @@ msgstr ""
 
 #: app/run/report.py:58
 msgid "正在整理或上传另一份报告，等它完成后再试。"
+msgstr ""
+
+#: module/game/playcover_transport.py:119 module/game/playcover.py:175
+msgid "与 PlayCover 中游戏的连接已断开，游戏可能已退出或闪退"
+msgstr ""
+
+#: module/game/playcover_transport.py:125
+msgid "MaaTools 没有在时限内应答，游戏可能正在加载或卡顿"
+msgstr ""
+
+#: module/game/playcover_transport.py:49
+msgid "PlayCover 运行方式仅支持 Apple Silicon 芯片的 Mac"
+msgstr ""
+
+#: module/game/playcover_transport.py:80
+msgid "启动 PlayCover 中的游戏失败：{error}"
+msgstr ""
+
+#: module/game/playcover_transport.py:82
+msgid "未找到 PlayCover 中的星穹铁道（{bundle}），请先在 PlayCover 中安装并运行一次游戏"
+msgstr ""
+
+#: module/game/playcover_transport.py:148
+msgid "MaaTools 端口 {port} 未开启"
+msgstr ""
+
+#: module/game/playcover_transport.py:161
+msgid "端口 {port} 上的服务不是 MaaTools，请确认 PlayCover 中设置的 MaaTools 端口没有被其他程序占用"
+msgstr ""
+
+#: module/game/playcover_transport.py:221
+msgid "MaaTools 返回了无效的数据，请确认使用的是带 MaaTools 的 PlayCover 版本"
+msgstr ""
+
+#: module/automation/automation.py:311
+msgid "PlayCover 截图超时，未取得可用的游戏画面"
+msgstr ""
+
+#: module/automation/playcover_input.py:11
+msgid "PlayCover 后端不支持文本输入，请在游戏窗口中手动输入"
+msgstr ""
+
+#: module/game/__init__.py:31
+msgid "PlayCover 模式不支持「{task}」，请使用本地或云游戏后端"
+msgstr ""
+
+#: module/game/playcover.py:70
+msgid "PlayCover 中没有安装星穹铁道，请先在 PlayCover 中安装并运行一次游戏"
+msgstr ""
+
+#: module/game/playcover.py:71
+msgid "PlayCover 中同时安装了国服和国际服的星穹铁道，无法判断要运行哪一个。请先只打开要运行的那一个，再启动小助手"
+msgstr ""
+
+#: module/game/playcover.py:82
+msgid ""
+"MaaTools 端口 {port} 上运行的是 {running}，不是星穹铁道（{bundle}）。请先关闭该应用，或在 PlayCover "
+"中为它设置其他 MaaTools 端口"
+msgstr ""
+
+#: module/game/playcover.py:87
+msgid ""
+"PlayCover 中的游戏分辨率为 {width}×{height}，需要 16:9。请在 PlayCover 的游戏设置中选择 1280×720 "
+"后重启游戏"
+msgstr ""
+
+#: module/game/playcover.py:102
+msgid "PlayCover 中没有为星穹铁道开启 MaaTools。请在 PlayCover 中打开游戏设置，开启 MaaTools 后重新启动游戏"
+msgstr ""
+
+#: module/game/playcover.py:109
+msgid "PlayCover 后端需要设置 ui_profile: touch_720"
+msgstr ""
+
+#: module/game/playcover.py:144
+msgid "星穹铁道启动后又退出了。请先在 PlayCover 中手动启动一次游戏，确认可以正常进入"
+msgstr ""
+
+#: module/game/playcover.py:152
+msgid ""
+"游戏已经运行，但连不上 MaaTools 端口 {port}。请确认安装的是带 MaaTools 的 PlayCover 版本，并在游戏设置中开启了 "
+"MaaTools"
+msgstr ""
+
+#: module/game/playcover.py:156
+msgid "等待 PlayCover 中的星穹铁道启动超时"
+msgstr ""
+
+#: module/game/playcover.py:168
+msgid "PlayCover 会话尚未启动，请先启动游戏"
+msgstr ""
+
+#: module/game/playcover.py:192
+msgid ""
+"星穹铁道的窗口被最小化或隐藏了，PlayCover "
+"在这种状态下不会更新画面，也收不到点击。请还原游戏窗口后重试；运行时窗口可以被其他窗口挡住或放在其他屏幕上，但不要最小化"
+msgstr ""
+
+#: module/game/playcover.py:345
+msgid "PlayCover 后端不支持该操作：{command}"
+msgstr ""
+
+#: module/game/playcover.py:406
+msgid "已连续多次点按标题界面仍无响应，请检查游戏是否有弹窗挡住画面，并确认 PlayCover 中该游戏的键位映射已关闭"
+msgstr ""
+
+#: module/game/playcover.py:408
+msgid ""
+"检测到游戏已进入标题画面，但画面存在缩放或模糊，导致无法识别「点击进入」。请在 PlayCover 的游戏设置中把分辨率设为 1280×720 "
+"后重启游戏"
+msgstr ""
+
+#: module/game/playcover.py:411
+msgid "PlayCover 中的星穹铁道启动超时，请在游戏窗口中检查是否需要登录或更新游戏"
+msgstr ""
+
+#: module/game/playcover.py:499
+msgid "PlayCover 后端暂不支持复制文本"
+msgstr ""
+
+#: module/overview/history.py:147
+msgid "运行超时，请查看日志或调整超时时间。"
+msgstr ""
+
+#: module/overview/history.py:151
+msgid "已完成 {done} 项，{failed} 项失败。"
+msgstr ""
+
+#: module/overview/snapshot.py:71
+msgid "本次任务已跳过"
+msgstr ""
+
+#: module/overview/plan.py:19
+msgid "每日实训奖励"
+msgstr ""
+
+#: app/card/playcover_setting_cards.py:10
+msgid "逐项检查这台 Mac 能不能通过 PlayCover 运行，不会启动游戏"
+msgstr ""
+
+#: app/content/backend.py:27
+msgid "PlayCover"
+msgstr ""
+
+#: app/content/backend.py:38
+msgid "在 Mac 上运行 iOS 版游戏。"
+msgstr ""
+
+#: app/content/settings/run_mode.py:175
+msgid "环境检查会连接游戏，请等任务结束后再检查"
+msgstr ""
+
+#: app/main_window.py:1721
+msgid "PlayCover 不需要单独启动游戏"
+msgstr ""
+
+#: app/main_window.py:1722
+msgid "运行任务时会自动在后台启动游戏，也可以直接在 PlayCover 中打开"
+msgstr ""
+
+#: app/pages/run_mode.py:168
+msgid "这台电脑不能使用「{name}」运行方式，请重新选择。"
+msgstr ""
+
+#: app/setup/dialog.py:237
+msgid "PlayCover、云游戏或安卓设备"
+msgstr ""
+
+#: app/setup/steps.py:31
+msgid "在 Mac 上运行 iOS 版游戏，不占用鼠标，游戏窗口可以被遮挡"
+msgstr ""
+
+#: app/setup/steps.py:32
+msgid "实验性功能，只支持清体力、每日实训、领取奖励和历战余响"
+msgstr ""
+
+#: app/setup/steps.py:33
+msgid "需要支持 MaaTools 的 PlayCover 版本，任务期间游戏窗口不能最小化"
+msgstr ""
+
+#: app/setup/steps.py:441
+msgid "安装支持 MaaTools 的 PlayCover 版本（hguandl/PlayCover），在其中安装星穹铁道 iOS 版并手动登录一次"
+msgstr ""
+
+#: app/setup/steps.py:442
+msgid "在 PlayCover 中右键游戏 › 设置，开启 MaaTools，分辨率选 1280×720，关闭键位映射"
+msgstr ""
+
+#: app/setup/steps.py:443
+msgid "运行任务时会自动在后台启动游戏；国服和国际服都装了时，请先打开要运行的那一个"
+msgstr ""
+
+#: app/setup/steps.py:472
+msgid "准备 PlayCover"
+msgstr ""
+
+#: app/setup/steps.py:482
+msgid "小助手通过 PlayCover 的 MaaTools 接口截图和点击，不需要选择游戏路径。"
+msgstr ""
+
+#: app/tools/playcover_service.py:22
+msgid "芯片"
+msgstr ""
+
+#: app/tools/playcover_service.py:25
+msgid "MaaTools"
+msgstr ""
+
+#: app/tools/playcover_service.py:33
+msgid "仅支持 Apple Silicon"
+msgstr ""
+
+#: app/tools/playcover_service.py:35
+msgid "没有找到 PlayCover"
+msgstr ""
+
+#: app/tools/playcover_service.py:38
+msgid "PlayCover 中没有安装星穹铁道"
+msgstr ""
+
+#: app/tools/playcover_service.py:45
+msgid "没有读到 PlayCover 中的游戏设置，将按默认端口 1717 连接"
+msgstr ""
+
+#: app/tools/playcover_service.py:45
+msgid "请在 PlayCover 中打开这个游戏的设置，确认已开启 MaaTools"
+msgstr ""
+
+#: app/tools/playcover_service.py:48
+msgid "没有开启"
+msgstr ""
+
+#: app/tools/playcover_service.py:48
+msgid ""
+"请在 PlayCover 中右键游戏 › 设置，开启 MaaTools 后完全退出并重新打开游戏。设置里没有 MaaTools 时，说明当前 "
+"PlayCover 不是支持 MaaTools 的版本"
+msgstr ""
+
+#: app/tools/playcover_service.py:51
+msgid "已开启，端口 {port}"
+msgstr ""
+
+#: app/tools/playcover_service.py:71
+msgid "这台电脑不是 Apple Silicon 芯片的 Mac"
+msgstr ""
+
+#: app/tools/playcover_service.py:72
+msgid "PlayCover 运行方式仅支持 Apple Silicon 芯片的 Mac，请改用云·星穹铁道或安卓设备"
+msgstr ""
+
+#: app/tools/playcover_service.py:74
+msgid "Apple Silicon"
+msgstr ""
+
+#: app/tools/playcover_service.py:78
+msgid "请安装支持 MaaTools 的 PlayCover 版本（hguandl/PlayCover），并在其中安装星穹铁道 iOS 版"
+msgstr ""
+
+#: app/tools/playcover_service.py:80
+msgid "已安装"
+msgstr ""
+
+#: app/tools/playcover_service.py:89
+msgid "国服和国际服都已安装"
+msgstr ""
+
+#: app/tools/playcover_service.py:89
+msgid "运行任务前，请先打开要运行的那一个"
+msgstr ""
+
+#: app/tools/playcover_service.py:92
+msgid "{client}：{detail}"
+msgstr ""
+
+#: app/tools/playcover_service.py:95
+msgid "游戏没有运行，打开要运行的那一个游戏后可以检查连接"
+msgstr ""
+
+#: app/tools/playcover_service.py:98
+msgid "{client}（{bundle}），正在运行"
+msgstr ""
+
+#: app/tools/playcover_service.py:98
+msgid "{client}（{bundle}）"
+msgstr ""
+
+#: app/tools/playcover_service.py:106
+msgid "游戏没有运行。运行任务时会自动在后台启动游戏"
+msgstr ""
+
+#: app/tools/playcover_service.py:107
+msgid "想现在检查连接，可以先在 PlayCover 中打开游戏，再重新检查"
+msgstr ""
+
+#: app/tools/playcover_service.py:114
+msgid "开启 MaaTools 或修改端口后，需要完全退出游戏再重新打开"
+msgstr ""
+
+#: app/tools/playcover_service.py:117
+msgid "已连接，画面 {width}×{height}，MaaTools 协议 v{version}"
+msgstr ""
+
+#: app/tools/playcover_service.py:120
+msgid "游戏窗口已最小化。运行任务前请还原窗口；窗口可以被遮挡或放在其他屏幕，但不能最小化"
+msgstr ""
+
+#: app/tools/playcover_service.py:122
+msgid "截图会缩放到 1280×720，建议在 PlayCover 的游戏设置中把分辨率设为 1280×720"
+msgstr ""
+
+#: app/pages/run_mode.py:16
+msgid "仅 Apple Silicon"
+msgstr ""
+
+#: app/pages/run_mode.py:18
+msgid "通过 PlayCover 在 Mac 上运行 iOS 版游戏，支持清体力、每日实训、领奖和历战余响。"
+msgstr ""
+
+#: app/tools/playcover_service.py:90
+msgid "国服和国际服正在同时运行"
+msgstr ""
+
+#: app/tools/playcover_service.py:90
+msgid "请先关闭不需要的那一个，只保留要运行的游戏"
+msgstr ""
+
+#: app/tools/playcover_service.py:91
+msgid "两个游戏正在同时运行，只保留一个后可以检查连接"
+msgstr ""
+
+#: module/accounts/reasons.py:5
+msgid "本周期已完成"
+msgstr ""
+
+#: module/docs/catalog.py:31
+msgid "PlayCover（macOS）"
+msgstr ""
+
+#: app/main_window.py:518
+msgid "这是运行在桌面分身中的小助手。分身内固定使用本地客户端与前台模式，也不执行任务完成后的关机等操作"
+msgstr ""
+
+#: app/content/account_model.py:355
+msgid "账号设置已保存，但读取最新账号配置失败，请稍后重试"
+msgstr ""
+
+#: app/main_window.py:1303
+msgid "账号配置同步失败"
+msgstr ""
+
+#: app/content/account_model.py:372
+msgid "读取最新账号配置失败，已暂停账号相关编辑和任务启动，请稍后重试"
 msgstr ""

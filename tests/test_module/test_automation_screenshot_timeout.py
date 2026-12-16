@@ -25,6 +25,28 @@ def capture(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("backend", ["adb", "playcover"])
+def test_touch_capture_passes_fresh_and_deadline_to_controller(monkeypatch, backend):
+    import module.automation.automation as module
+    import module.automation.screenshot as screenshot
+    import module.game as game
+
+    automation = object.__new__(module.Automation)
+    automation.window_title = "test-game"
+    monkeypatch.setattr(automation, "_is_debug_enabled", lambda: False)
+    controller = SimpleNamespace(capture_frame=Mock(return_value=("image", (0, 0, 1920, 1080), 1)))
+    for source in (module, screenshot):
+        monkeypatch.setattr(source, "get_control_backend", lambda _cfg: backend)
+    for source in (module, game):
+        monkeypatch.setattr(source, "get_game_controller", lambda _backend: controller)
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: 10.0))
+    with module.screenshot_retry_timeout(3):
+        automation.take_screenshot(fresh=True)
+    controller.capture_frame.assert_called_once_with(
+        crop=(0, 0, 1, 1), prefer_frame=True, capture_deadline=13.0, fresh=True,
+    )
+
+
 @pytest.mark.parametrize("failure", [False, OSError("截图暂时不可用")])
 def test_zero_timeout_tries_once_and_restores_default(capture, failure):
     capture.screenshot.side_effect = [failure, False, capture.result]
