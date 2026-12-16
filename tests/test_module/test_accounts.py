@@ -424,13 +424,15 @@ def test_unsupported_and_implicit_binding(config, store, monkeypatch):
     with pytest.raises(runtime.AccountError) as error:
         runtime.prepare(config, A, "daily", session, store=store)
     assert error.value.reason == "account_unsupported"
+    monkeypatch.setenv("MARCH7TH_DESKTOP_TWIN", "1")
     layers.set_enabled(store, config, True, logged_uid=A)
     monkeypatch.setattr(runtime, "gamereg_uid", lambda _: int(B))
-    monkeypatch.setenv("MARCH7TH_DESKTOP_TWIN", "1")
+    monkeypatch.setattr(gameaccount, "get_reg_path", lambda _=None: gameaccount.reg_path_cn)
     runtime.prepare(config, None, "daily", session, store=store)
     assert config.bound_account == B
-    with pytest.raises(runtime.AccountError):
-        runtime.prepare(config, B, "daily", session, store=store)
+    # 分身内同样支持指定账号运行和切号。
+    runtime.prepare(config, A, "daily", session, store=store)
+    assert config.bound_account == A
     runtime.prepare(config, A, "app_update", session, store=store)
 
 
@@ -604,6 +606,20 @@ def test_full_run_order_difference_reads_as_an_order_and_links_to_the_overview()
     (row,) = differences(config)
     assert (row.title, row.page, row.page_title, row.link) == ("完整运行顺序", "overview", "总览", "page:overview")
     assert (row.account_text, row.shared_text) == (value_text("full_run_order", custom), "默认顺序")
+
+
+def test_echo_of_war_instance_difference_links_to_its_own_card():
+    from types import SimpleNamespace
+    from module.accounts.differences import differences
+
+    config = SimpleNamespace(
+        account_overrides=lambda uid=None, store=None: {"instance_names": {"历战余响": "寒潮的落幕", "侵蚀隧洞": "睿治之径"}},
+        shared_value=lambda key: {"历战余响": "毁灭的开端", "侵蚀隧洞": "勇骑之径"})
+    rows = {row.subkey: row for row in differences(config)}
+    echo, cavern = rows["历战余响"], rows["侵蚀隧洞"]
+    assert (echo.title, echo.page, echo.page_title, echo.link) == (
+        "历战余响副本", "echo", "历战余响", "task:echo#instance_names.历战余响")
+    assert (cavern.title, cavern.page, cavern.link) == ("副本名称 · 侵蚀隧洞", "power", "task:power#instance_names")
 
 
 def test_team_difference_identifies_character_and_technique():
@@ -781,8 +797,11 @@ def test_closing_the_game_is_bounded(monkeypatch, stuck):
     process.kill.assert_called_once()
 
 
+@pytest.mark.parametrize("twin", [False, True])
 @pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 本地账号开关生效")
-def test_snapshot_is_renewed_once_after_the_identity_is_verified(config, store, client, monkeypatch):
+def test_snapshot_is_renewed_once_after_the_identity_is_verified(config, store, client, monkeypatch, twin):
+    if twin:
+        monkeypatch.setenv("MARCH7TH_DESKTOP_TWIN", "1")
     client["uid"] = A
     fresh = snapshot(A).decode("utf-16") + '"token"="new"\r\n'
     exported = Mock(side_effect=lambda path, _: Path(path).write_bytes(fresh.encode("utf-16")))
@@ -797,7 +816,7 @@ def test_snapshot_is_renewed_once_after_the_identity_is_verified(config, store, 
     assert store.read(A, "state.yaml")["snapshot_saved_at"]
 
 
-@pytest.mark.parametrize("case", ["expired", "twin", "no_snapshot", "export_fails", "unbound"])
+@pytest.mark.parametrize("case", ["expired", "no_snapshot", "export_fails", "unbound"])
 @pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 本地账号开关生效")
 def test_snapshot_is_kept_when_it_should_not_be_renewed(config, store, client, monkeypatch, case):
     client["uid"] = A
@@ -807,8 +826,6 @@ def test_snapshot_is_kept_when_it_should_not_be_renewed(config, store, client, m
     runtime.verify_ready(config)
     if case == "expired":
         runtime.mark_expired(config)
-    elif case == "twin":
-        monkeypatch.setenv("MARCH7TH_DESKTOP_TWIN", "1")
     elif case == "no_snapshot":
         store.path(A, "login.reg").unlink()
     elif case == "unbound":
@@ -1003,3 +1020,76 @@ def test_old_snapshots_need_resaving_after_switching_back(config, store, client)
     runtime.prepare(config, A, "main", Mock(), store=worker(store))
     runtime.prepare_launch(config)
     assert client["uid"] == A
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 本地账号开关生效")
+def test_renamed_echo_compatible_across_account_layers_and_differences(config, store):
+    old, new = "蛀星的旧靥", "蛀星的旧魇"
+    config.config["instance_names"]["历战余响"] = old
+    config.config["power_plan"] = [["历战余响", old, 2]]
+    config.config["instance_teams"] = [{"instance_name": old, "team_number": 3}]
+    config.save_config()
+
+    layers.set_enabled(store, config, True, logged_uid=A)
+    store.update(B, plan="independent")
+    store.modify(
+        B,
+        "state.yaml",
+        lambda s: s.update(power_progress={"base": [["历战余响", old, 2]], "remaining": [["历战余响", old, 1]]}),
+    )
+    config.bind_account(B, store=store)
+
+    assert config.shared_value("instance_names")["历战余响"] == new
+    assert config.instance_names["历战余响"] == new
+    assert config.power_plan == [["历战余响", new, 2]]
+    assert config.instance_teams == [{"instance_name": new, "team_number": 3}]
+    assert config.remaining_power_plan() == [["历战余响", new, 1]]
+
+    # 修改独立账号的其他副本不应把旧名历战余响误写成账号覆盖，也不会产生假差异。
+    updated = config.get_value("instance_names")
+    updated["侵蚀隧洞"] = "霜风之径"
+    config.set_value("instance_names", updated)
+    assert config.account_overrides(B, store=store)["instance_names"] == {"侵蚀隧洞": "霜风之径"}
+    diff_subkeys = {(d.key, d.subkey) for d in differences(config, B, store=store)}
+    assert diff_subkeys == {("instance_names", "侵蚀隧洞")}
+
+    # 保存与共享规范化后等价的 power_plan / instance_teams 不应写入账号覆盖。
+    config.set_values({"power_plan": [["历战余响", new, 2]], "instance_teams": [{"instance_name": new, "team_number": 3}]})
+    assert "power_plan" not in config.account_overrides(B, store=store)
+    assert "instance_teams" not in config.account_overrides(B, store=store)
+
+    # 账号计划中若存有旧名且与共享不同，未绑定读取和差异展示都应看到新名。
+    config.bind_account(None, store=store)
+    config.config["instance_names"]["历战余响"] = "毁灭的开端"
+    config.save_config()
+    store.modify(B, "plan.yaml", lambda p: p.update(instance_names={"历战余响": old}))
+    assert config.account_value(B, "instance_names", store=store)["历战余响"] == new
+    assert config.account_overrides(B, store=store)["instance_names"] == {"历战余响": new}
+    (echo_diff,) = differences(config, B, store=store)
+    assert echo_diff.subkey == "历战余响" and new in echo_diff.account_text and "碎星王虫" in echo_diff.account_text
+
+
+
+def test_completed_retry_uses_bound_account_timestamp(config, store, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from module.overview.plan import completed_retry_state
+
+    monkeypatch.setattr(layers, "sys", SimpleNamespace(platform="win32"))
+    config.set_value("currencywars_enable", True)
+    layers.set_enabled(store, config, True, logged_uid=A)
+    now = datetime(2026, 12, 9, 12)
+    store.modify(A, "state.yaml", lambda data: data.update(
+        currencywars_timestamp=(now - timedelta(hours=1)).timestamp()))
+    for uid, expected in ((A, "done_week"), (B, None), (A, "done_week")):
+        config.bind_account(uid, runtime=True, store=store)
+        assert completed_retry_state("weekly_currencywars", config, now=now) == expected
+
+
+def test_completed_retry_reason_uses_shared_translation(monkeypatch):
+    from module.accounts import reasons
+
+    translate = Mock(return_value="Already completed in this cycle")
+    monkeypatch.setattr(reasons, "tr", translate)
+    assert reasons.reason_text("retry_already_completed") == "Already completed in this cycle"
+    translate.assert_called_once_with("本周期已完成")

@@ -1,5 +1,7 @@
 package top.m7a.ui
 
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +18,69 @@ import top.m7a.TaskState
 import top.m7a.withUpdatedConfig
 
 class HomeScreenTest {
+    @Test
+    fun mascotKeepsOnlyTheHorizontalDropPositionAcrossDrags() {
+        val layout = MascotLayout(IntSize(100, 130), artWidth = 146, footX = .55f)
+        val stage = IntSize(360, 160)
+        assertEquals(IntRect(232, 30, 332, 160), layout.rect(stage))
+        val middle = layout.move(stage.width, null, -104f)
+        assertEquals(IntRect(128, 18, 228, 148), layout.rect(stage, middle, rise = 12f))
+        assertEquals(IntRect(128, 30, 228, 160), layout.rect(stage, middle))
+        val left = layout.move(stage.width, middle, -900f)
+        assertEquals(IntRect(0, 30, 100, 160), layout.rect(stage, left))
+        val right = layout.move(stage.width, left, 900f)
+        assertEquals(IntRect(260, 30, 360, 160), layout.rect(stage, right))
+    }
+
+    @Test
+    fun seatedMascotLandsOnTheOriginalFloorEvenWhenDraggedDownOrTheTitleWraps() {
+        val layout = MascotLayout(IntSize(100, 96), artWidth = 148, footX = .52f)
+        val stage = IntSize(360, 160)
+        val x = layout.move(stage.width, null, -80f)
+        assertEquals(160, layout.rect(stage).bottom)
+        assertEquals(160, layout.rect(stage, x, rise = -70f).bottom)
+        assertEquals(96, layout.rect(stage, x, rise = 200f).bottom)
+        assertEquals(160, layout.rect(stage, x).bottom)
+        assertEquals(210, layout.rect(IntSize(360, 210), x).bottom)
+    }
+
+    @Test
+    fun umbrellaKeepsItsFullSizeAboveTheBannerAndReturnsToTheFloor() {
+        val umbrella = MascotLayout(IntSize(120, 160), artWidth = 148, footX = .41f)
+        val stage = IntSize(360, 160)
+        for (x in listOf(0f, .37f, 1f)) {
+            val landed = umbrella.rect(stage, x)
+            assertEquals(160, landed.bottom)
+            for (rise in listOf(999f, 40f, 17f, 3f, 0f)) {
+                val frame = umbrella.rect(stage, x, rise, headroom = 60)
+                assertEquals(IntSize(120, 160), frame.size)
+                assertEquals(landed.left, frame.left)
+                assertEquals(-minOf(40, rise.toInt()), frame.top)
+                assertTrue(frame.left >= 0 && frame.right <= stage.width)
+            }
+        }
+    }
+
+    @Test
+    fun mascotStaysGroundedWhenTheBannerIsShorterThanTheArt() {
+        val layout = MascotLayout(IntSize(120, 160), artWidth = 148, footX = .41f)
+        val stage = IntSize(360, 159)
+        assertEquals(stage.height, layout.rect(stage, rise = 40f).bottom)
+        assertEquals(stage.height - 1, layout.rect(stage, rise = 40f, headroom = 2).bottom)
+    }
+
+    @Test
+    fun mascotUsesOnlyTheVisibleSpaceAboveAScrolledBanner() {
+        val layout = MascotLayout(IntSize(90, 130), artWidth = 146, footX = .55f)
+        val stage = IntSize(360, 160)
+        for (space in listOf(21, 7, 0)) {
+            val raised = layout.rect(stage, rise = 500f, headroom = space)
+            assertEquals(-space, raised.top)
+            assertEquals(IntSize(90, 130), raised.size)
+            assertEquals(160, layout.rect(stage, headroom = space).bottom)
+        }
+    }
+
     @Test
     fun slowStartNoticeAppearsOnlyAfterThreeMinutesInWaitingForGame() {
         val base = TaskState(
@@ -68,9 +133,54 @@ class HomeScreenTest {
             slowGameStartNoticeParts(cloud = true, honor = true),
         )
         assertEquals(
-            listOf(R.string.home_slow_start_notice, R.string.home_slow_start_display_notice, R.string.home_slow_start_oplus_notice),
+            listOf(
+                R.string.home_slow_start_notice,
+                R.string.home_slow_start_display_notice,
+                R.string.home_slow_start_oplus_display_notice,
+                R.string.home_slow_start_oplus_notice,
+            ),
             slowGameStartNoticeParts(cloud = false, honor = false, oplusShizuku = true),
         )
+        assertEquals(
+            listOf(
+                R.string.home_slow_start_notice,
+                R.string.home_slow_start_display_notice,
+                R.string.home_slow_start_oplus_display_notice,
+            ),
+            slowGameStartNoticeParts(cloud = false, honor = false, oplusShizuku = false, oplus = true),
+        )
+    }
+
+    @Test
+    fun degradedDisplayAndPreflightNoticesAdaptByBrandAndSystemState() {
+        assertEquals(
+            listOf(R.string.home_startup_display_degraded_notice, R.string.home_slow_start_oplus_display_notice),
+            startupDisplayDegradedNoticeParts(honor = false, oplus = true),
+        )
+        assertEquals(
+            listOf(R.string.home_startup_display_degraded_notice, R.string.home_slow_start_honor_notice),
+            startupDisplayDegradedNoticeParts(honor = true, oplus = false),
+        )
+        assertEquals(
+            listOf(R.string.home_startup_display_degraded_notice),
+            startupDisplayDegradedNoticeParts(honor = false, oplus = false),
+        )
+        assertEquals(
+            listOf(R.string.home_startup_display_degraded_notice, R.string.home_slow_start_vivo_display_notice),
+            startupDisplayDegradedNoticeParts(honor = false, oplus = false, vivo = true),
+        )
+        assertEquals(emptyList<Int>(), preflightDisplayNoticeParts(powerSaveMode = false, colorCorrectionActive = false))
+        assertEquals(
+            listOf(R.string.home_preflight_power_save_notice),
+            preflightDisplayNoticeParts(powerSaveMode = true, colorCorrectionActive = null),
+        )
+        assertEquals(
+            listOf(R.string.home_preflight_power_save_notice, R.string.home_preflight_color_correction_notice),
+            preflightDisplayNoticeParts(powerSaveMode = true, colorCorrectionActive = true),
+        )
+        assertTrue(shouldShowBatteryOptimizationPreflight(ignoringBatteryOptimizations = false))
+        assertFalse(shouldShowBatteryOptimizationPreflight(ignoringBatteryOptimizations = true))
+        assertFalse(shouldShowBatteryOptimizationPreflight(ignoringBatteryOptimizations = null))
     }
 
     @Test

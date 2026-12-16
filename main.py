@@ -94,8 +94,12 @@ def parse_args():
     agent.add_argument(
         '--json',
         action='store_true',
-        help='以 JSON 输出结果（用于 --list、--list-workflows、--follow、--control 与任务运行）'
+        help='以 JSON 输出结果（用于 --list、--list-workflows、--follow、--control、--report 与任务运行）'
     )
+    agent.add_argument('--report', nargs='?', const='latest', metavar='RUN_ID',
+                       help='上报一次已结束的运行（省略 RUN_ID 或用 latest 选择最近一次，无需管理员权限）')
+    agent.add_argument('--report-note', default='', metavar='TEXT', help='上报问题时的补充说明')
+    agent.add_argument('--report-no-frames', action='store_true', help='上报问题时不附截图')
     agent.add_argument(
         '--non-interactive',
         action='store_true',
@@ -137,8 +141,8 @@ def parse_args():
 
     optional.add_argument("--data-dir", help="指定数据文件夹（直接使用，不迁移）")
     optional.add_argument("--data-session", help=argparse.SUPPRESS)
-    from module.overview.plan import STEPS
-    optional.add_argument('--retry-step', choices=sorted(STEPS.keys() - {'prepare'}), help=argparse.SUPPRESS)
+    from module.overview.plan import PAGE_RETRY_STEPS, STEPS, STEP_NAMES
+    optional.add_argument('--retry-step', choices=sorted(STEP_NAMES.keys() - {'prepare'}), help=argparse.SUPPRESS)
     optional.add_argument('--page-task', choices=('activity', 'reward', 'echo', 'assets', 'daily'), help=argparse.SUPPRESS)
     optional.add_argument('--startup-task', action='store_true', help=argparse.SUPPRESS)
     optional.add_argument('--scheduled', action='store_true', help=argparse.SUPPRESS)
@@ -147,8 +151,11 @@ def parse_args():
         parser.error("--account 需要有效的 UID 或名称")
     if args.account_timeout <= 0:
         parser.error("--account-timeout 必须大于零")
-    if args.page_task and (args.task != "routine" or args.workflow_name or args.retry_step):
-        parser.error("--page-task 只能单独与 routine 一起使用")
+    if args.page_task and (args.task != "routine" or args.workflow_name):
+        parser.error("--page-task 只能与 routine 一起使用")
+    allowed_steps = PAGE_RETRY_STEPS.get(args.page_task, ()) if args.page_task else STEPS
+    if args.retry_step and args.retry_step not in allowed_steps:
+        parser.error("--retry-step 必须是当前任务支持重试的步骤")
     if args.retry_step and (args.task != "routine" or args.workflow_name):
         parser.error("--retry-step 只能与 routine 一起使用")
     from utils import paths
@@ -220,6 +227,11 @@ def parse_args():
         sys.exit(0)
 
     # 查询类命令：无需管理员权限，不运行任务
+    if args.report is not None:
+        from utils.cli_entry import report_command
+        sys.exit(report_command(args.report, note=args.report_note,
+                                include_frames=not args.report_no_frames, json_output=args.json))
+
     if args.status:
         from utils.cli_entry import print_status
         sys.exit(print_status())
@@ -363,7 +375,7 @@ if sys.platform == 'win32' and requires_admin and not is_user_admin():
 from module.config import cfg
 from module.config.platform import (
     InvalidGameConnection, ProfileAssetNotFoundError, TouchProfileInputError,
-    get_control_backend, get_ui_profile, pin_game_connection,
+    get_control_backend, get_ui_profile, is_touch_device, pin_game_connection,
 )
 
 
@@ -484,7 +496,7 @@ EXCLUSIVE_ACTIONS = PAUSABLE_TASKS | {
 def _force_stop():
     """收到停止指令后任务迟迟走不到卡点（例如长时间等待）：写入结果后强制结束进程。"""
     log.error(f"任务未能在 {STOP_GRACE_SECONDS} 秒内停在安全位置，强制结束进程")
-    run_session.note(status=STATUS_STOPPED, error="已按停止指令强制结束")
+    run_session.note(status=STATUS_STOPPED, reason="forced_stop", error="已按停止指令强制结束")
     restore_temporary_graphics(final=True, blocking=False)
     run_session.finish(EXIT_STOPPED)
     os._exit(EXIT_STOPPED)
@@ -526,13 +538,14 @@ def _game_connection(task_id):
             raise GameStartupUnavailable(tr(UNSUPPORTED_TASK))
         if task_id not in HOST_TASKS:
             game.prepare_game_connection(backend, profile.name)
-        if backend == "adb" and task_id not in HOST_TASKS:
-            controller = game.get_game_controller("adb")
-            with publish_status(controller, run_session):
+        if is_touch_device(backend) and task_id not in HOST_TASKS:
+            controller = game.get_game_controller(backend)
+            # 设备状态面板只读取 ADB 设备端服务。
+            with publish_status(controller, run_session) if backend == "adb" else nullcontext():
                 try:
                     yield
                 finally:
-                    # 出错或被停止时也要关闭云·星穹铁道；官服只结束设备端会话。
+                    # 出错或被停止时也要关闭云·星穹铁道；官服和 PlayCover 只结束连接，保留游戏。
                     controller.finish_run()
         else:
             if "adb_status_endpoint" in run_session.record:
@@ -546,7 +559,7 @@ def _game_connection(task_id):
 
 
 def run_main_actions(no_run_immediately=False):
-    from utils.runs import effective_after_finish, publish_progress
+    from utils.runs import effective_after_finish, publish_progress, register_failure_screenshot
     is_first_run = no_run_immediately
     while True:
         if is_first_run:
@@ -560,7 +573,7 @@ def run_main_actions(no_run_immediately=False):
         with _game_connection("main"):
             try:
                 publish_progress(phase="prepare", current_step=None, steps=[], login_required=None,
-                                 screenshot=None, screenshot_step=None)
+                                 screenshot=None, screenshot_step=None, frames=[])
                 version.start()
                 publish_progress(phase="launch")
                 game.start()
@@ -580,6 +593,7 @@ def run_main_actions(no_run_immediately=False):
                         run_session.update_record(last_failed_round={
                             "error": run_session.last_error, "screenshot": run_session.record.get("screenshot"),
                             "screenshot_step": run_session.record.get("screenshot_step"),
+                            "frames": list(run_session.record.get("frames", ())),
                         })
                         game.after_finish_is_loop()
                         continue
@@ -596,6 +610,7 @@ def run_main_actions(no_run_immediately=False):
                     raise
             except GameRecoveryError as error:
                 telemetry.track_task_complete("main", False, time.time() - main_start_time)
+                register_failure_screenshot(error.screenshot, error=str(error), kind="recovery")
                 if effective_after_finish(cfg.after_finish) != "Loop" or is_gui_started():
                     notif.flush_batch()
                     raise
@@ -604,6 +619,7 @@ def run_main_actions(no_run_immediately=False):
                 log.error(message)
                 run_session.update_record(last_failed_round={
                     "reason": error.reason, "error": str(error), "screenshot": error.screenshot,
+                    "frames": list(run_session.record.get("frames", ())),
                 })
                 notif.notify(content=getattr(error, "notification_message", None) or message,
                              image=error.screenshot, level=NotificationLevel.ERROR)
@@ -770,12 +786,40 @@ def run_workflow_action(workflow_name: str, workflow_step_path=None):
 
 def main(action=None, no_run_immediately=False, workflow_name=None, workflow_step_path=None):
     task_id = "workflow" if workflow_name else action or "main"
-    if not task_is_supported(task_id, cfg):
-        title = workflow_name or tr((AVAILABLE_TASKS | CLI_ONLY_TASKS).get(task_id, task_id))
+    supported = task_is_supported(task_id, cfg)
+    step = run_session.record.get("retry_step") if task_id == "routine" else None
+    step_name = None
+    if isinstance(step, str):
+        # 设备可能在用户发起重试后改变。连接游戏前再校验一次具体步骤。
+        from module.overview.plan import STEP_NAMES, retry_step_supported
+        supported = supported and retry_step_supported(step, cfg)
+        step_name = STEP_NAMES.get(step)
+    if not supported:
+        title = workflow_name or tr(step_name or (AVAILABLE_TASKS | CLI_ONLY_TASKS).get(task_id, task_id))
         message = f"{tr(UNSUPPORTED_TASK)}（{title}）"
         run_session.note(status="blocked", reason="unsupported_backend", error=message)
         log.warning(message)
         return False
+
+    # A completed retry must not prepare a connection or trigger post-run actions.
+    if isinstance(step, str):
+        from module.overview import plan
+
+        try:
+            touch = get_ui_profile(cfg).name == "touch_720"
+        except InvalidGameConnection:
+            # Keep the existing error handling for an invalid connection.
+            pass
+        else:
+            state = plan.completed_retry_state(step, cfg, touch=touch, page=run_session.record.get("page_task"))
+            if state is not None:
+                from module.overview.cards import STATUS_TEXT
+
+                task, reason = step_name, STATUS_TEXT[state]
+                message = f"{tr('未执行')}「{tr(task)}」：{tr(reason)}"
+                run_session.note(status="blocked", reason="retry_already_completed", error=message)
+                log.info(f"未执行「{task}」：{reason}")
+                return False
 
     try:
         if task_id == "main":
@@ -844,14 +888,14 @@ def _run_action(action=None, no_run_immediately=False, workflow_name=None, workf
     # 子任务
     elif action in ["routine", "daily", "power", "currencywars", "currencywarsloop", "currencywarstemp", "divergent", "divergentloop", "divergenttemp", "unknowable", "unknowabletemp", "fight", "universe", "forgottenhall", "purefiction", "apocalyptic", "redemption", "screen_test", "character_export"]:
         page_task = run_session.record.get("page_task")
+        retry_step = run_session.record.get("retry_step")
         if action == "routine" and isinstance(page_task, str):
             from tasks.page_actions import run_page
             from module.task_catalog import BY_ID
             if touch and not BY_ID[page_task].touch:
                 log.warning("触屏模式不支持此项任务")
                 return False
-            return run_sub_task(action, task_override=lambda: run_page(page_task, cfg, touch=touch))
-        retry_step = run_session.record.get("retry_step")
+            return run_sub_task(action, task_override=lambda: run_page(page_task, cfg, touch=touch, retry_step=retry_step))
         if action == "routine" and isinstance(retry_step, str):
             if touch:
                 from tasks.touch import rewards
@@ -944,6 +988,8 @@ if __name__ == "__main__":
             else:
                 result = main(no_run_immediately=args.no_run_immediately)
             if result is False:
+                # 任务链正常返回失败。异常退出也会返回 1，不能只靠退出码判断是否部分完成。
+                run_session.note(steps_finished=True)
                 sys.exit(1)
         except KeyboardInterrupt:
             release_input(close=True)
@@ -994,7 +1040,12 @@ if __name__ == "__main__":
             with pin_game_connection(cfg, connection=connection) if connection else nullcontext():
                 if terminal and get_control_backend(cfg) == "cloud":
                     cloud_game.preserve_running_browser()
-                screenshot_path = e.screenshot if terminal else save_error_screenshot(log)
+                if terminal:
+                    from utils.runs import register_failure_screenshot
+                    screenshot_path = e.screenshot
+                    register_failure_screenshot(screenshot_path, error=str(e), kind="recovery")
+                else:
+                    screenshot_path = save_error_screenshot(log, error=str(e), kind="exception")
             run_session.note(error=str(e), screenshot=screenshot_path, reason=e.reason if terminal else None)
             # 合并模式下先发送已收集的通知
             notif.flush_batch()

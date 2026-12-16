@@ -141,6 +141,19 @@ def test_power_summary_follows_the_order_of_use():
     assert cards.summary("power", cfg) == "体力计划 · 1 项"
 
 
+def test_echo_summary_names_the_instance_it_will_fight():
+    cfg = _Config(**YAML(typ="safe").load(Path("assets/config/config.example.yaml")))
+    cfg.echo_of_war_start_day_of_week, cfg.instance_names = 4, {"历战余响": "寒潮的落幕"}
+    assert cards.summary("echo", cfg) == "寒潮的落幕 · 周4起执行"
+    cfg.instance_names = {"历战余响": "无"}
+    assert cards.summary("echo", cfg) == "未选择 · 周4起执行"
+    cfg.build_target_enable = True
+    assert cards.summary("echo", cfg) == "培养目标 · 周4起执行"
+    cfg.control_backend, cfg.ui_profile = "cloud", "touch_720"
+    assert cards.summary("echo", cfg, touch=True) == "未选择 · 周4起执行"
+    assert cards.summary("relic_cleanup", cfg) == "周1起执行"
+
+
 def test_currency_wars_summary_shows_mode_and_rank_difficulty():
     cfg = _Config(**YAML(typ="safe").load(Path("assets/config/config.example.yaml")))
     assert cards.summary("weekly_currencywars", cfg) == "超频博弈 · 最低职级"
@@ -191,7 +204,9 @@ def test_each_check_and_isolated_failure():
         return build_snapshot(cfg, now=now, is_file=lambda _: False, connection=(backend, False, error),
                               history_reader=lambda _: history.History())
     assert {i.id for i in get().checks} == {"game_path", "schedule", "push"}
-    assert get(error="invalid").checks[0].id == "connection"
+    assert get().checks[0].level == "warning"
+    connection = get(error="invalid").checks[0]
+    assert (connection.id, connection.level) == ("connection", "warning")
     cfg.notify_telegram_enable = True
     cfg.scheduled_tasks = [{"time": "14:30", "name": "A"}, {"trigger_mode": "chain", "name": "B", "post_action": "Sleep"}]
     assert get("cloud").checks == ()
@@ -254,7 +269,87 @@ def test_shortcuts_hidden_by_the_connection_are_not_reported_as_missing(backend,
     assert (len(snapshot.shortcuts), snapshot.shortcuts_hidden, snapshot.unavailable) == (shown, hidden, ())
 
 
+@pytest.mark.parametrize("extra, expected", [
+    ({}, "partial"),
+    ({"frames": [{"kind": "step"}]}, "partial"),
+    ({"frames": [{"kind": "exception"}]}, "failed"),
+    ({"reason": "cloud_game_paid_time_exhausted"}, "failed"),
+])
+def test_legacy_mixed_steps_respect_terminal_failures(extra, expected):
+    record = dict(task="main", started_at="2026-12-08T12:00:00", status="failed",
+                  steps=[{"id": "activity", "status": "success"}, {"id": "power", "status": "failed"}], **extra)
+    assert history.read_record("run", record).status == expected
+
+
+@pytest.mark.parametrize("reason, expected", [(None, "partial"), ("rotation_finish_failed", "failed")])
+def test_rotation_failure_takes_priority_over_completed_accounts(reason, expected):
+    from module.overview.run_data import history_entry
+
+    record = dict(task="main", started_at="2026-12-08T12:00:00", status="failed", reason=reason,
+                  rotation={"accounts": [{"uid": "1", "status": "success"}, {"uid": "2", "status": "failed"}]})
+    assert history_entry("run", record, {}).status == expected
+
+
+@pytest.mark.parametrize("raw,details,expected,current", [
+    ("running", {"pid": -1}, "aborted", "aborted"),
+    ("stopped", {}, "stopped", "interrupted"),
+    ("stopped", {"stop_reason": "skipped"}, "skipped", "skipped"),
+    ("stopped", {"reason": "forced_stop"}, "aborted", "aborted"),
+    ("stopped", {"stop_reason": "timeout"}, "timeout", "timeout"),
+    ("failed", {"steps_finished": False}, "failed", "aborted"),
+])
+def test_end_of_run_separates_interrupted_steps_from_steps_never_started(raw, details, expected, current):
+    from module.overview.run_data import history_entry
+    from module.overview.labels import result_label
+
+    record = dict(task="routine", started_at="2026-12-08T12:00:00", status=raw, plan=["power", "reward", "daily"],
+                  steps=[{"id": "power", "status": "success"}, {"id": "reward", "status": "running"}], **details)
+    run = history_entry("run", record, {})
+    assert run.status == expected
+    assert [s.status for s in run.steps] == ["success", current, "not_run"]
+    assert result_label(run.steps[-1].status) == "未执行"
+
+
+@pytest.mark.parametrize("other", ["success", "running", "waiting"])
+def test_abnormal_rotation_is_not_partial_just_because_one_account_succeeded(other):
+    from module.overview.run_data import history_entry
+
+    record = dict(task="main", started_at="2026-12-08T12:00:00", status="failed",
+                  rotation={"accounts": [{"uid": "1", "status": "success"}, {"uid": "2", "status": other}]})
+    assert history_entry("run", record, {}).status == "failed"
+
+
+def test_blocked_run_shows_why_it_never_started():
+    from module.overview.run_data import history_entry
+    raw = dict(task="main", started_at="2026-12-08T12:00:00", status="blocked", reason="busy")
+    info = history.read_record("run", raw)
+    greeting = make_greeting(info.started_at, None, None, history.History(info), (), None)
+    assert greeting.title == info.name
+    assert info.error == history_entry("run", raw, {}).reason == "已有任务在运行"
+
+
+@pytest.mark.parametrize("status,first,expected", [
+    ("stopped", {"status": "stopped", "child_status": "aborted"}, "aborted"),
+    ("failed", {"status": "skipped", "child_status": "aborted"}, "aborted"),
+    ("running", {"status": "running"}, "aborted"),
+    ("stopped", {"status": "running"}, "timeout"),
+])
+def test_interrupted_rotation_separates_exited_and_unstarted_accounts(status, first, expected):
+    from module.overview.run_data import history_entry
+
+    raw = dict(task="main", started_at="2026-12-08T12:00:00", status=status, pid=-1,
+               rotation={"accounts": [dict(uid="1", run_id="child", **first), dict(uid="2", status="waiting")]})
+    if expected == "timeout":
+        raw["stop_reason"] = "timeout"
+    entry = history_entry("parent", raw, {})
+    assert [a.status for a in entry.accounts] == [expected, "not_run"]
+    assert entry.status == ("failed" if status == "failed" else expected)
+
+
 def test_recording_does_not_change_action_result(monkeypatch):
+    from utils import screenshot_util
+
+    monkeypatch.setattr(screenshot_util, "save_error_screenshot", Mock())
     session = runs.RunSession({"run_id": "20261123-100000-abcd"})
     monkeypatch.setattr(runs, "_current_session", session)
     monkeypatch.setattr(session, "_save", lambda: None)
@@ -303,7 +398,7 @@ def test_display_labels_and_single_task_retry():
     last = replace(sample.last_run, task="power", steps=(sample.last_run.steps[1],))
     g = make_greeting(sample.now, None, None, history.History(last), sample.plan, sample.daily)
     assert g.buttons[-1].id == "start_task" and g.buttons[-1].target == "power"
-    assert result_label("partial") == "部分失败"
+    assert result_label("partial") == "部分完成"
     assert trigger_label("scheduled") == "定时" and post_action_label("Shutdown") == "关机"
 
 
@@ -346,7 +441,7 @@ def test_single_currency_wars_run_and_the_full_run_step_are_named_and_retried_se
     assert (greeting.buttons[-1].id, greeting.buttons[-1].target) == ("start_task", "currencywars")
     greeting = make_greeting(now, None, None, history.History(full), (), None)
     assert greeting.title == "货币战争积分奖励没有完成"
-    assert (greeting.buttons[-1].id, greeting.buttons[-1].target) == ("retry_step", "weekly_currencywars")
+    assert (greeting.buttons[-1].id, greeting.buttons[-1].target) == ("retry_run", full.id)
     # 升级前的完整运行记录里，这一步还叫 currencywars，按任务名显示。
     assert [step.name for step in run_steps({**record, "task": "main"}, "main", "failed")] == ["货币战争"]
     assert task_name("routine", step="currencywars") == "货币战争"

@@ -25,17 +25,30 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarVisuals
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -51,8 +64,11 @@ import top.m7a.ui.AppActions
 import top.m7a.ui.Appearance
 import top.m7a.ui.EvernightIntro
 import top.m7a.ui.DeviceInfo
+import top.m7a.ui.FeedbackFrameSelection
+import top.m7a.ui.FeedbackNotice
 import top.m7a.ui.GitHubUpdateReleases
 import top.m7a.ui.M7ATheme
+import top.m7a.ui.Notice
 import top.m7a.ui.ThemeMode
 import top.m7a.ui.UpdateCheckController
 import top.m7a.ui.UpdateApkStore
@@ -75,28 +91,42 @@ class MainActivity : ComponentActivity() {
     private var demoMode = false
     private var demoHonorPrompt by mutableStateOf(false)
     private var demoOplusPrompt by mutableStateOf(false)
+    private var demoDisplayScalePrompt by mutableStateOf(false)
     private var notificationsAllowed by mutableStateOf(true)
     private var ignoringBatteryOptimizations by mutableStateOf<Boolean?>(null)
+    private var powerSaveMode by mutableStateOf<Boolean?>(null)
+    private var colorCorrectionActive by mutableStateOf<Boolean?>(null)
+    private var hasOplusGameAssistant by mutableStateOf(false)
     private var telemetryEnabled by mutableStateOf(true)
     private var preparingShizukuInstall = false
     private var packingFeedback by mutableStateOf(false)
-    private var feedbackWithFrames = true
+    private var pendingFeedbackSelection: BooleanArray? = null
+    private val feedbackNotices = SnackbarHostState()
 
     private val notificationRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         refreshNotifications()
         controller.start()
     }
     private val feedbackRequest = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { target ->
-        if (target != null) saveFeedback(target)
+        val selection = FeedbackFrameSelection.restore(pendingFeedbackSelection)
+        pendingFeedbackSelection = null
+        if (target != null) saveFeedback(target, selection) else showFeedbackNotice(FeedbackNotice.CANCELED)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBooleanArray(FEEDBACK_SELECTION, pendingFeedbackSelection)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingFeedbackSelection = savedInstanceState?.getBooleanArray(FEEDBACK_SELECTION)
         telemetryEnabled = usage.enabled
         val demo = demoFrom(intent)
         demoMode = demo != null
         demoHonorPrompt = demo?.state?.honorSmartResolutionPrompt == true
         demoOplusPrompt = demo?.state?.oplusPermissionMonitoringPrompt == true
+        demoDisplayScalePrompt = demo?.state?.displayScalePrompt == true
         reportServerFrom(intent)?.let { reporter.server = it }
         appearance = ViewModelProvider(this)[AppearanceViewModel::class.java].load(demo != null, demo?.theme)
         val liveUpdater by lazy {
@@ -131,16 +161,22 @@ class MainActivity : ComponentActivity() {
             val lastRun by controller.lastRun.collectAsStateWithLifecycle()
             val report by reporter.state.collectAsStateWithLifecycle()
             val reportHistory by reporter.history.collectAsStateWithLifecycle()
-            val device = remember(notificationsAllowed, ignoringBatteryOptimizations) {
+            val device = remember(
+                notificationsAllowed, ignoringBatteryOptimizations, powerSaveMode, colorCorrectionActive, hasOplusGameAssistant,
+            ) {
                 DeviceInfo(
                     sdk = demo?.sdk ?: Build.VERSION.SDK_INT,
                     release = demo?.release ?: Build.VERSION.RELEASE,
                     miui = demo?.miui ?: isXiaomiDevice(),
                     honor = demo?.honor ?: isHonorDevice(),
                     oplus = demo?.oplus ?: isOplusDevice(),
+                    vivo = demo?.vivo ?: isVivoDevice(),
                     notificationsAllowed = notificationsAllowed,
                     version = demo?.installedVersion ?: BuildConfig.VERSION_NAME,
                     ignoringBatteryOptimizations = if (demo != null) null else ignoringBatteryOptimizations,
+                    powerSaveMode = if (demo != null) demo.powerSaveMode else powerSaveMode,
+                    colorCorrectionActive = if (demo != null) null else colorCorrectionActive,
+                    hasOplusGameAssistant = if (demo != null) demo.oplus == true else hasOplusGameAssistant,
                 )
             }
             val evernight = appearance.evernightActive
@@ -159,6 +195,7 @@ class MainActivity : ComponentActivity() {
                             demo.state.copy(
                                 honorSmartResolutionPrompt = demoHonorPrompt,
                                 oplusPermissionMonitoringPrompt = demoOplusPrompt,
+                                displayScalePrompt = demoDisplayScalePrompt,
                             ),
                             demo.logs, controller::catalog, device, appearance, actions, updatePreferences,
                             initialTab = demo.tab, initialPage = demo.page, updater = preview, telemetryEnabled = telemetryEnabled,
@@ -173,6 +210,18 @@ class MainActivity : ComponentActivity() {
                             lastRun = lastRun, feedbackFrames = controller::feedbackFrames, packingFeedback = packingFeedback,
                             report = report, reportHistory = reportHistory,
                         )
+                    }
+                    // 系统分享面板挡住界面时暂停计时，回到应用后仍能看到打包提示。
+                    if (lifecycle.currentStateAsState().value == Lifecycle.State.RESUMED) {
+                        SnackbarHost(
+                            feedbackNotices,
+                            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(16.dp),
+                        ) { data ->
+                            val message = data.visuals as FeedbackMessage
+                            Surface(shape = MaterialTheme.shapes.medium) {
+                                Notice(message.notice.level, message.message)
+                            }
+                        }
                     }
                     if (appearance.intro != null) EvernightIntro(appearance)
                 }
@@ -203,22 +252,36 @@ class MainActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onPause() {
+        controller.foregroundChanged(resumed = false)
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // 有的授权服务用悬浮窗弹授权窗口，界面不会暂停，只会失去焦点。
+        controller.foregroundChanged(resumed = hasFocus)
+    }
+
     override fun onResume() {
         super.onResume()
         usage.appOpened()
+        controller.foregroundChanged(resumed = true)
         controller.refreshPermission()
         controller.recover()
         refreshNotifications()
         refreshBatteryOptimization()
+        refreshDisplayEnvironment()
     }
 
     private fun actions() = AppActions(
         start = ::start,
         stop = controller::stop,
         selectTask = { controller.selectTask(it) },
-        updateConfig = { controller.updateConfig(it) },
+        tryUpdateConfig = controller::updateConfig,
         selectPrivilege = { controller.selectPrivilege(it) },
         requestPermission = controller::requestPermission,
+        showManualGrant = controller::showManualGrant,
         openShizuku = {
             open(DeviceAccess.SHIZUKU_MANAGER_PACKAGES.firstNotNullOfOrNull {
                 packageManager.getLaunchIntentForPackage(it)
@@ -239,6 +302,8 @@ class MainActivity : ComponentActivity() {
             open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
         },
         openDisplaySettings = ::openDisplaySettings,
+        openBatterySaverSettings = ::openBatterySaverSettings,
+        openOplusGameAssistant = ::openOplusGameAssistant,
         openDeveloperSettings = ::openDeveloperSettings,
         openLocaleSettings = ::openLocaleSettings,
         dismissHonorSmartResolutionPrompt = { confirmedClosed ->
@@ -249,12 +314,20 @@ class MainActivity : ComponentActivity() {
             if (demoMode) demoOplusPrompt = false
             else controller.dismissOplusPermissionMonitoringPrompt(confirmedEnabled)
         },
-        saveFeedback = { withFrames ->
-            feedbackWithFrames = withFrames
+        dismissDisplayScalePrompt = {
+            if (demoMode) demoDisplayScalePrompt = false
+            else controller.dismissDisplayScalePrompt()
+        },
+        saveFeedback = { selection ->
+            pendingFeedbackSelection = selection.savedState()
             runCatching { feedbackRequest.launch(feedbackFileName(System.currentTimeMillis())) }
-                .onFailure { toast(R.string.no_app_to_open) }
+                .onFailure {
+                    pendingFeedbackSelection = null
+                    showFeedbackNotice(FeedbackNotice.PICKER_FAILED)
+                }
         },
         shareFeedback = ::shareFeedback,
+        pendingReport = reporter::pendingReport,
         uploadReport = ::uploadReport,
         copyReportCode = ::copyReportCode,
         dismissReport = { reporter.dismiss() },
@@ -285,6 +358,19 @@ class MainActivity : ComponentActivity() {
         ignoringBatteryOptimizations = runCatching {
             getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         }.getOrNull()
+    }
+
+    private fun refreshDisplayEnvironment() {
+        powerSaveMode = runCatching {
+            getSystemService(PowerManager::class.java).isPowerSaveMode
+        }.getOrNull()
+        colorCorrectionActive = runCatching {
+            Settings.Secure.getInt(contentResolver, "accessibility_display_inversion_enabled", 0) == 1 ||
+                Settings.Secure.getInt(contentResolver, "accessibility_display_daltonizer_enabled", 0) == 1
+        }.getOrNull()
+        hasOplusGameAssistant = OPLUS_GAME_ASSISTANT_PACKAGES.any {
+            runCatching { packageManager.getLaunchIntentForPackage(it) != null }.getOrDefault(false)
+        }
     }
 
     private fun installShizuku() {
@@ -322,38 +408,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun saveFeedback(target: Uri) {
+    private class FeedbackMessage(val notice: FeedbackNotice, override val message: String) : SnackbarVisuals {
+        override val actionLabel: String? = null
+        override val withDismissAction = false
+        override val duration = SnackbarDuration.Short
+    }
+
+    private fun showFeedbackNotice(notice: FeedbackNotice) {
+        lifecycleScope.launch {
+            feedbackNotices.currentSnackbarData?.dismiss()
+            feedbackNotices.showSnackbar(FeedbackMessage(notice, tr(notice.text)))
+        }
+    }
+
+    private fun saveFeedback(target: Uri, selection: FeedbackFrameSelection) {
         if (packingFeedback) return
         packingFeedback = true
         lifecycleScope.launch {
             try {
-                val saved = withContext(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     runCatching {
-                        checkNotNull(contentResolver.openOutputStream(target)).use { controller.writeFeedback(it, feedbackWithFrames) }
-                    }.isSuccess
+                        checkNotNull(contentResolver.openOutputStream(target)).use { output ->
+                            val status = controller.writeFeedback(output, selection.withFrames)
+                            selection.missingFromPackage(status)
+                        }
+                    }
                 }
-                toast(if (saved) R.string.feedback_saved else R.string.feedback_failed)
+                showFeedbackNotice(FeedbackNotice.saved(result))
             } finally {
                 packingFeedback = false
             }
         }
     }
 
-    /** 打包到缓存目录再交给系统分享面板，可以直接发到 QQ 群。 */
-    private fun shareFeedback(withFrames: Boolean) {
+    /** 打包到缓存目录再交给系统分享面板。 */
+    private fun shareFeedback(selection: FeedbackFrameSelection) {
         if (packingFeedback) return
         packingFeedback = true
         lifecycleScope.launch {
             try {
-                val file = withContext(Dispatchers.IO) {
+                val (file, missingFrames) = withContext(Dispatchers.IO) {
                     // 缓存里只留最新的一份。
                     val folder = File(cacheDir, FEEDBACK_FOLDER).apply {
                         deleteRecursively()
                         mkdirs()
                     }
-                    File(folder, feedbackFileName(System.currentTimeMillis())).also { zip ->
-                        zip.outputStream().use { controller.writeFeedback(it, withFrames) }
-                    }
+                    val zip = File(folder, feedbackFileName(System.currentTimeMillis()))
+                    val status = zip.outputStream().use { controller.writeFeedback(it, selection.withFrames) }
+                    zip to selection.missingFromPackage(status)
                 }
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.feedback", file)
                 val send = Intent(Intent.ACTION_SEND)
@@ -362,10 +464,11 @@ class MainActivity : ComponentActivity() {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 send.clipData = ClipData.newRawUri(null, uri)
                 startActivity(Intent.createChooser(send, tr(R.string.feedback_share_title)))
+                FeedbackNotice.packed(missingFrames)?.let(::showFeedbackNotice)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                toast(R.string.feedback_failed)
+                showFeedbackNotice(FeedbackNotice.SHARE_FAILED)
             } finally {
                 packingFeedback = false
             }
@@ -375,9 +478,9 @@ class MainActivity : ComponentActivity() {
     /** 一键上报最近一轮。任务进行中和演示模式下不上报。 */
     private fun uploadReport(withFrames: Boolean, note: String) {
         val record = controller.lastRun.value ?: return
-        if (demoMode || controller.state.value.busy) return
+        if (demoMode || controller.state.value.busy || record.feedbackFiles != FeedbackFiles.READY) return
         reporter.send(record.id, record.task, withFrames, note, usage::identity) { directory, runId ->
-            controller.prepareReport(directory, runId, withFrames, note)
+            controller.prepareReport(directory, runId, record.id, withFrames, note)
         }
     }
 
@@ -385,13 +488,25 @@ class MainActivity : ComponentActivity() {
         val copied = runCatching {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(tr(R.string.feedback_code_label), code))
         }.isSuccess
-        // Android 13 起系统自己会提示已复制。
-        if (copied && Build.VERSION.SDK_INT < 33) toast(R.string.feedback_code_copied)
+        FeedbackNotice.copied(copied, Build.VERSION.SDK_INT)?.let(::showFeedbackNotice)
     }
 
     private fun openDisplaySettings() {
         if (runCatching { startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }.isSuccess) return
         open(Intent(Settings.ACTION_SETTINGS))
+    }
+
+    private fun openBatterySaverSettings() {
+        if (runCatching { startActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) }.isSuccess) return
+        open(Intent(Settings.ACTION_SETTINGS))
+    }
+
+    private fun openOplusGameAssistant() {
+        val launch = OPLUS_GAME_ASSISTANT_PACKAGES.firstNotNullOfOrNull {
+            runCatching { packageManager.getLaunchIntentForPackage(it) }.getOrNull()
+        }
+        if (launch != null && runCatching { startActivity(launch) }.isSuccess) return
+        openDisplaySettings()
     }
 
     private fun openDeveloperSettings() {
@@ -413,6 +528,7 @@ class MainActivity : ComponentActivity() {
     private fun toast(message: Int) = Toast.makeText(this, tr(message), Toast.LENGTH_SHORT).show()
 
     companion object {
+        private const val FEEDBACK_SELECTION = "feedback.selection"
         // 与 res/xml/feedback_paths.xml 的 cache-path 一致。
         private const val FEEDBACK_FOLDER = "feedback"
         private const val PROJECT_PAGE = "https://github.com/moesnow/March7thAssistant"
@@ -442,7 +558,6 @@ internal class AppearanceViewModel(private val app: Application) : AndroidViewMo
                         ok
                     }
                     done(saved)
-                    if (!saved) Toast.makeText(app, R.string.theme_save_failed, Toast.LENGTH_SHORT).show()
                 }
             }
         },

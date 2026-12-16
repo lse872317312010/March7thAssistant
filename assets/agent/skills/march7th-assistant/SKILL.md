@@ -45,6 +45,7 @@ license: GPL-3.0
 | `.\m7a.exe <任务ID> --after-finish None --detach` | 启动后立即返回运行编号，不等待（长任务用） |
 | `.\m7a.exe --follow latest` | 跟随最近一次运行的输出直到结束（也可写运行编号） |
 | `.\m7a.exe --control current pause` | 暂停 / 继续 / 停止正在运行的任务（`pause` / `resume` / `stop`），图形界面启动的任务也可以 |
+| `.\m7a.exe --report [运行编号] --json` | 把一次运行（默认最近一次）的日志、电脑信息和出错截图发给开发者，返回诊断编号；先征得用户同意，见第 7 节 |
 
 - 运行类命令加 `--json`，最后一行输出完整运行记录；所有 JSON 输出只含 ASCII，中文以 `\uXXXX` 转义。
 - PowerShell 读取中文输出前先执行 `[Console]::OutputEncoding = [Text.Encoding]::UTF8`，否则可能出现个别乱码字符。
@@ -89,7 +90,7 @@ license: GPL-3.0
 
 `effective` 为假时不要回答「不支持」，按下面逐项核对，再告诉用户怎样设置。添加账号、填写登录记录、保存快照和打开开关都由用户在图形界面完成，不要用命令或修改文件代劳：
 
-1. 只支持 Windows 主桌面，并且「设置 → 运行方式」选的是「本地客户端」。云·星穹铁道、安卓设备、桌面分身、macOS 和 Linux 只能按单账号运行。
+1. 只支持 Windows，并且「设置 → 运行方式」选的是「本地客户端」（包括桌面分身）。云·星穹铁道、安卓设备、macOS 和 Linux 只能按单账号运行。
 2. `list` 为空：请用户在游戏里登录第一个账号，看到角色后打开图形界面侧栏顶部的账号卡，点「添加账号」；再逐个登录、添加其余账号。
 3. `enabled` 为假：请用户在账号页打开「多账号轮流运行」。
 
@@ -106,7 +107,7 @@ license: GPL-3.0
 
 | 原因码 | 处理 |
 | --- | --- |
-| `account_unsupported` | 看输出里的原因：不是 Windows 主桌面的本地客户端、在桌面分身里、B 服或触屏模式用了游戏登录记录（请用户改用登录快照）、任务不支持轮流，或没有参与轮流的账号。 |
+| `account_unsupported` | 看输出里的原因：不是 Windows 的本地客户端、B 服或触屏模式用了游戏登录记录（请用户改用登录快照）、任务不支持轮流，或没有参与轮流的账号。 |
 | `account_not_found` | 名称或 UID 不对，或名称重复。输出里列出了可选的账号，重名时用 UID。 |
 | `account_no_login_record` | 请用户在账号详情的「登录记录中的账号」填写登录框里显示的号码。 |
 | `account_record_missing` | 游戏登录框里没有这个账号的记录：请用户在游戏里登录一次这个账号，登出时选「退出并保留登录记录」。 |
@@ -174,6 +175,7 @@ license: GPL-3.0
 3. 完整输出在 `runs_dir` 的 `<运行编号>.log`，当天全部日志在 `logs_dir` 的 `<日期>.log`（含图形界面启动的任务）。
 4. 对照 `assets/docs/FAQ.md` 与 [排查说明](references/troubleshooting.md)。确认原因、修正配置后再重跑；不确定时把证据和推测分开告诉用户。
 5. 用手机或模拟器（「设置 → 运行方式」选了「安卓设备」）时，先看排查说明的 [安卓设备（ADB）](references/troubleshooting.md#安卓设备adb) 一节，Windows 和 macOS 相同。
+6. 自己解决不了、需要开发者看时，**先征得用户同意**，再运行 `.\m7a.exe --report <运行编号> --json`：会上传这次运行的日志、电脑信息和出错截图（已在本机脱敏）。用户不想发截图就加 `--report-no-frames`，用户想补充的情况用 `--report-note "..."` 传。把返回的 `code`（诊断编号）告诉用户，说明如需反馈带上这个编号即可，不要主动指定去哪里反馈。`already: true` 表示这次运行之前上报过，`code` 是当时的编号。`ok: false` 时看 `error`：`network` 检查网络，`limit` 等 `retry_after` 秒后再试，`running` 等运行结束，`missing` 核对运行编号，`clock` 请用户打开系统的自动设置时间；其他情况请用户在图形界面「设置 → 数据与备份」导出排查包，上传到 GitHub Issues。
 
 ## 8. 更新与其他
 

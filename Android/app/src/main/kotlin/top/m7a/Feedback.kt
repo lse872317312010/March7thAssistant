@@ -7,6 +7,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.StatFs
+import android.provider.Settings
 import android.view.Display
 import androidx.core.content.FileProvider
 import rikka.shizuku.Shizuku
@@ -39,6 +40,9 @@ internal fun scrubPrivateText(text: String): String = text
     .replace(phoneNumber, "*".repeat(11))
     .replace(bareUid, "*".repeat(9))
 
+/** 启动失败时的本地文件状态，不写入反馈文件或上报数据。 */
+internal enum class FeedbackFiles { PREPARING, READY, UNAVAILABLE }
+
 /** 一轮任务的概况：开始时写下，结束时补上结果。日志页顶部和反馈文件都读它。 */
 internal data class RunRecord(
     val id: String,
@@ -54,6 +58,15 @@ internal data class RunRecord(
     val result: String? = null,
     val summary: String? = null,
     val steps: List<StepResult> = emptyList(),
+    /** 收尾开始前最后一条错误，上报摘要优先用它，收尾时的清理异常不会把它顶掉。 */
+    val failure: String? = null,
+    /** 首次断连时的诊断一行：设备端进程状态和授权状态。 */
+    val disconnect: String? = null,
+    /** 收尾没能确认的原因，比如 Shizuku 已断开时的 DeadObjectException。 */
+    val cleanup: String? = null,
+    /** 这一轮是 Shizuku 服务中途停止导致的断开。 */
+    val shizukuStopped: Boolean = false,
+    val feedbackFiles: FeedbackFiles = FeedbackFiles.READY,
 ) {
     /** 反馈文件的 run.json 和上报的 meta.run 都是这份。 */
     fun toMap(): Map<String, Any?> = linkedMapOf(
@@ -68,9 +81,17 @@ internal data class RunRecord(
         "result" to result,
         "summary" to summary,
         "steps" to steps.map { linkedMapOf("name" to it.name, "status" to it.status.name, "detail" to it.detail) },
+        "failure" to failure,
+        "disconnect" to disconnect,
+        "cleanup" to cleanup,
+        "shizuku_stopped" to shizukuStopped,
     )
 
     fun encode(): String = Json.encode(toMap())
+
+    /** 更新共享日志前先落下本轮编号。中途退出后不能把旧附件交给新记录。 */
+    fun encodeLocal(): String = if (feedbackFiles == FeedbackFiles.READY) encode()
+        else Json.encode(toMap() + ("feedback_incomplete" to true))
 
     companion object {
         fun decode(text: String): RunRecord? = runCatching {
@@ -91,6 +112,12 @@ internal data class RunRecord(
                     val name = step["name"] as String
                     StepResult(StepId.of(name), name, StepStatus.valueOf(step["status"] as String), step["detail"] as String?)
                 },
+                // 旧版本写的记录没有下面几项。
+                failure = root["failure"] as? String,
+                disconnect = root["disconnect"] as? String,
+                cleanup = root["cleanup"] as? String,
+                shizukuStopped = root["shizuku_stopped"] == true,
+                feedbackFiles = if (root["feedback_incomplete"] == true) FeedbackFiles.UNAVAILABLE else FeedbackFiles.READY,
             )
         }.getOrNull()
     }
@@ -114,10 +141,23 @@ internal fun FeedbackFrame.indexEntry(): Map<String, Any?> = linkedMapOf(
 
 private val frameName = Regex("error-[0-9]{1,2}\\.png")
 
+internal enum class FeedbackFrameStatus { NONE, AVAILABLE, PARTIAL, UNAVAILABLE }
+
+internal data class FeedbackAttachments(val frames: List<FeedbackFrame> = emptyList(), val unavailable: Boolean = false) {
+    val status: FeedbackFrameStatus get() = when {
+        unavailable && frames.isEmpty() -> FeedbackFrameStatus.UNAVAILABLE
+        unavailable -> FeedbackFrameStatus.PARTIAL
+        frames.isEmpty() -> FeedbackFrameStatus.NONE
+        else -> FeedbackFrameStatus.AVAILABLE
+    }
+}
+
 /** 读 Python 写下的 frames.json，只认同一目录里存在的 error-N.png。 */
-internal fun readFeedbackFrames(directory: File): List<FeedbackFrame> = runCatching {
-    val rows = Json.decode(File(directory, "frames.json").readText()) as List<*>
-    rows.mapNotNull { item ->
+internal fun readFeedbackAttachments(directory: File): FeedbackAttachments = runCatching {
+    val index = File(directory, "frames.json")
+    if (!index.exists()) return FeedbackAttachments()
+    val rows = Json.decode(index.readText()) as List<*>
+    val frames = rows.mapNotNull { item ->
         val row = item as? Map<*, *> ?: return@mapNotNull null
         val name = row["file"] as? String
         val file = name?.takeIf(frameName::matches)?.let { File(directory, it) }
@@ -125,7 +165,10 @@ internal fun readFeedbackFrames(directory: File): List<FeedbackFrame> = runCatch
         FeedbackFrame(file, row["error_time"] as? Long, row["frame_time"] as? Long, row["message"] as? String ?: "",
             row["ocr"] == true, row["cached"] == true)
     }
-}.getOrDefault(emptyList())
+    FeedbackAttachments(frames, unavailable = frames.size < rows.size)
+}.getOrDefault(FeedbackAttachments(unavailable = true))
+
+internal fun readFeedbackFrames(directory: File): List<FeedbackFrame> = readFeedbackAttachments(directory).frames
 
 /** 反馈文件的设置副本：支援角色只留角色，好友昵称换成星号。 */
 internal fun TaskConfig.feedbackSettings(): String =
@@ -241,12 +284,21 @@ internal fun Context.environmentSnapshot(
     client: GameClient,
     honorSmartResolutionConfirmed: Boolean? = null,
     oplusPermissionMonitoringConfirmed: Boolean? = null,
+    displayScaleDiagnosis: Map<String, Any?>? = null,
+    gameExitDiagnosis: Map<String, Any?>? = null,
 ): Map<String, Any?> {
     val properties = systemProperties() + privilegedSystemProperties(privilege, permission)
     val activities = getSystemService(ActivityManager::class.java)
+    val power = runCatching { getSystemService(PowerManager::class.java) }.getOrNull()
     val memory = runCatching { ActivityManager.MemoryInfo().also(activities::getMemoryInfo) }.getOrNull()
     val storage = runCatching { StatFs(filesDir.path) }.getOrNull()
     val display = runCatching { getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY) }.getOrNull()
+    val colorInversion = runCatching {
+        Settings.Secure.getInt(contentResolver, "accessibility_display_inversion_enabled", 0) == 1
+    }.getOrNull()
+    val colorCorrection = runCatching {
+        Settings.Secure.getInt(contentResolver, "accessibility_display_daltonizer_enabled", 0) == 1
+    }.getOrNull()
     return linkedMapOf(
         "app" to linkedMapOf(
             "version" to BuildConfig.VERSION_NAME, "version_code" to BuildConfig.VERSION_CODE,
@@ -270,9 +322,12 @@ internal fun Context.environmentSnapshot(
             "low_memory" to memory?.lowMemory, "low_ram_device" to runCatching { activities.isLowRamDevice }.getOrNull(),
         ),
         "storage" to linkedMapOf("free_mb" to storage?.availableBytes?.div(MB), "total_mb" to storage?.totalBytes?.div(MB)),
-        "screen" to linkedMapOf(
+        "screen" to linkedMapOf<String, Any?>(
             "width" to display?.mode?.physicalWidth, "height" to display?.mode?.physicalHeight,
             "density_dpi" to resources.displayMetrics.densityDpi, "refresh_rate" to display?.refreshRate?.toDouble(),
+            "power_save_mode" to runCatching { power?.isPowerSaveMode }.getOrNull(),
+            "color_inversion" to colorInversion,
+            "color_correction" to colorCorrection,
         ),
         "locale" to resources.configuration.locales[0].toLanguageTag(),
         "time_zone" to TimeZone.getDefault().id,
@@ -280,7 +335,7 @@ internal fun Context.environmentSnapshot(
             "privilege" to privilege.name.lowercase(), "state" to permission.name.lowercase(),
             "notifications" to runCatching { getSystemService(NotificationManager::class.java).areNotificationsEnabled() }.getOrNull(),
             "ignore_battery_optimizations" to runCatching {
-                getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+                power?.isIgnoringBatteryOptimizations(packageName)
             }.getOrNull(),
             "background_restricted" to runCatching { activities.isBackgroundRestricted }.getOrNull(),
         ).apply {
@@ -298,6 +353,12 @@ internal fun Context.environmentSnapshot(
         }
         if (oplusPermissionMonitoringConfirmed != null) {
             put("oplus_permission_monitoring_confirmed", oplusPermissionMonitoringConfirmed)
+        }
+        if (!displayScaleDiagnosis.isNullOrEmpty()) {
+            put("display_scale_diagnosis", displayScaleDiagnosis)
+        }
+        if (!gameExitDiagnosis.isNullOrEmpty()) {
+            put("game_exit_diagnosis", gameExitDiagnosis)
         }
     }
 }
@@ -424,6 +485,16 @@ internal fun feedbackSummary(sources: FeedbackSources, frames: List<FeedbackFram
         }
         (permission["oplus_permission_monitoring_prop"] as? String)?.let { value ->
             appendLine("persist.sys.permission.enable：$value")
+        }
+        val screen = env.child("screen")
+        if (screen["power_save_mode"] == true) {
+            appendLine("系统省电模式：已开启")
+        }
+        if (screen["color_inversion"] == true || screen["color_correction"] == true) {
+            appendLine("无障碍色彩调整：色彩反转=${screen["color_inversion"]}，色彩校正=${screen["color_correction"]}")
+        }
+        (env["display_scale_diagnosis"] as? Map<*, *>)?.takeIf { it.isNotEmpty() }?.let { diag ->
+            appendLine("启动画面缩放/清晰度诊断：$diag")
         }
         appendLine("Shizuku：${env["shizuku"]}")
         appendLine("${env["last_exit"]}")

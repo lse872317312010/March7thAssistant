@@ -3,11 +3,13 @@
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout
-from qfluentwidgets import (BodyLabel, FluentIcon, InfoBar as FluentInfoBar, InfoBarIcon, InfoBarPosition,
+from qfluentwidgets import (BodyLabel, FluentIcon, FluentIconBase, InfoBar as FluentInfoBar, InfoBarIcon, InfoBarPosition,
                             StrongBodyLabel, TransparentToolButton, isDarkTheme, qconfig)
 from app.common.accent import is_evernight
 from app.common.icon import NoticeIcon
+from app.common.notice import NoticeLevel
 from app.overview.style import hint_gradient
+from app.pages import style
 
 # (浅色, 深色)，取自 qfluentwidgets InfoBar 的配色
 _BACKGROUND = {
@@ -52,6 +54,28 @@ class InfoBar(FluentInfoBar):
             rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
             painter.setBrush(hint_gradient(rect, True))
             painter.drawRoundedRect(rect, 6, 6)
+
+
+class _WarningIcon(FluentIconBase):
+    def render(self, painter, rect, **kwargs):
+        style.glyph(painter, "triangle", rect, style.status_line("warning"))
+
+
+def show_notice(level: NoticeLevel, text: str, *, parent, title="", duration=1000,
+                position=InfoBarPosition.TOP_RIGHT, orient=Qt.Horizontal):
+    """按级别显示浮动提示，返回提示条以便调用方添加按钮或关闭。"""
+    show = {
+        NoticeLevel.INFO: InfoBar.info,
+        NoticeLevel.SUCCESS: InfoBar.success,
+        NoticeLevel.WARNING: InfoBar.warning,
+        NoticeLevel.ERROR: InfoBar.error,
+    }[level]
+    bar = show(title, text, parent=parent, duration=duration, position=position, orient=orient)
+    if level == NoticeLevel.WARNING and bar is not None:
+        # Fluent 自带的警告图标是圆形感叹号。只换图形，保留警告底色、按钮和计时。
+        bar.iconWidget.icon = _WarningIcon()
+        bar.iconWidget.update()
+    return bar
 
 
 class NoticeBar(QFrame):

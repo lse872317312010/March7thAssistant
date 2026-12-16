@@ -7,6 +7,7 @@ from module.config.platform import get_control_backend
 
 input_deadline = ContextVar("input_dispatch_deadline", default=None)
 _dispatch_observer = ContextVar("input_dispatch_observer", default=None)
+input_frame_sequence = ContextVar("input_frame_sequence", default=None)
 
 
 def input_deadline_reached(now):
@@ -27,13 +28,16 @@ def limit_input_deadline(deadline):
 
 
 @contextmanager
-def observe_input_dispatch(callback, *, deadline=None):
+def observe_input_dispatch(callback, *, deadline=None, frame_sequence=None):
     """报告当前操作首次调用鼠标或键盘派发 API 的时间。"""
     token = _dispatch_observer.set(callback)
+    source = input_frame_sequence.set(frame_sequence) if frame_sequence is not None else None
     try:
         with limit_input_deadline(deadline):
             yield
     finally:
+        if source is not None:
+            input_frame_sequence.reset(source)
         _dispatch_observer.reset(token)
 
 

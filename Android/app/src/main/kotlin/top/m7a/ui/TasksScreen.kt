@@ -97,8 +97,21 @@ internal fun TasksScreen(state: TaskState, catalog: () -> Catalog, actions: AppA
     ) {
         ScreenTitle(tr(R.string.tasks_title), Modifier.fillMaxWidth().evernightBackground(), subtitle = tr(R.string.tasks_subtitle))
         if (!enabled) {
-            Notice(tr(R.string.tasks_locked), tone = Tone.WARNING)
+            Notice(NoticeLevel.WARNING, tr(R.string.tasks_locked))
         }
+        Button(
+            onClick = {
+                actions.selectTask(TaskId.CURRENCY_WARS)
+                if (state.permission == PermissionState.READY) {
+                    actions.start()
+                    navigator.openTab(Tab.HOME)
+                } else {
+                    navigator.open(SubPage.GUIDE)
+                }
+            },
+            enabled = enabled && state.permission != PermissionState.CHECKING,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(tr(R.string.currency_wars_start)) }
         SectionLabel(tr(R.string.tasks_pick))
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             for (task in TaskId.entries) {
@@ -109,7 +122,7 @@ internal fun TasksScreen(state: TaskState, catalog: () -> Catalog, actions: AppA
         if (state.task == TaskId.REDEEM) {
             RedeemCodes(state, enabled, actions, navigator)
         } else if (plannedSteps(state.task, config, today).idle) {
-            Notice(tr(R.string.tasks_idle_warning), tone = Tone.WARNING, icon = M7Icons.Warning)
+            Notice(NoticeLevel.WARNING, tr(R.string.tasks_idle_warning))
         }
         Column {
             SectionLabel(tr(R.string.tasks_settings))
@@ -199,6 +212,7 @@ private fun taskBrief(task: TaskId, config: TaskConfig, catalog: () -> Catalog, 
             }
         )
     )
+    TaskId.CURRENCY_WARS -> Brief(tr(R.string.currency_wars_brief))
     TaskId.POWER -> Brief(powerBrief(config, catalog()))
     TaskId.REDEEM -> Brief(
         if (config.redemptionCodes.isEmpty()) {

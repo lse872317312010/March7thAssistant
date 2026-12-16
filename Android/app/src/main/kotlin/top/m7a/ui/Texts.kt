@@ -10,6 +10,8 @@ import androidx.compose.ui.res.stringResource
 import top.m7a.BuildTargetScheme
 import top.m7a.Catalog
 import top.m7a.GameClient
+import top.m7a.GameExitDetails
+import top.m7a.GameExitGuidance
 import top.m7a.GameState
 import top.m7a.InstanceType
 import top.m7a.PermissionState
@@ -21,8 +23,10 @@ import top.m7a.StepId
 import top.m7a.StepResult
 import top.m7a.StepStatus
 import top.m7a.TaskId
+import top.m7a.classifyGameExitGuidance
 import top.m7a.isHonorDevice
 import top.m7a.isOplusDevice
+import top.m7a.isVivoDevice
 import top.m7a.isXiaomiDevice
 import java.time.Instant
 import java.time.LocalDate
@@ -41,6 +45,7 @@ internal val TaskId.title: Int
         TaskId.DAILY -> R.string.daily
         TaskId.POWER -> R.string.power
         TaskId.REDEEM -> R.string.redemption
+        TaskId.CURRENCY_WARS -> R.string.currency_wars
     }
 
 internal val TaskId.icon: ImageVector
@@ -49,11 +54,13 @@ internal val TaskId.icon: ImageVector
         TaskId.DAILY -> M7Icons.Daily
         TaskId.POWER -> M7Icons.Bolt
         TaskId.REDEEM -> M7Icons.Ticket
+        TaskId.CURRENCY_WARS -> M7Icons.Play
     }
 
 internal val StepId.title: Int
     get() = when (this) {
         StepId.REDEMPTION -> R.string.redemption
+        StepId.CURRENCY_WARS -> R.string.currency_wars
         StepId.BUILD_TARGET -> R.string.step_build_target
         StepId.ECHO -> R.string.instance_echo
         StepId.POWER -> R.string.power
@@ -139,6 +146,7 @@ internal fun rootPermissionHint(privilege: Privilege, permission: PermissionStat
     if (privilege != Privilege.ROOT) return null
     return when (permission) {
         PermissionState.NOT_CHECKED -> R.string.guide_root_unchecked
+        PermissionState.NOT_INSTALLED -> R.string.guide_root_missing
         PermissionState.NOT_AUTHORIZED -> R.string.guide_root_denied
         else -> null
     }
@@ -159,8 +167,12 @@ internal val GameState.label: Int
         GameState.STARTING -> R.string.game_starting
         GameState.FLASHING -> R.string.game_flashing
         GameState.RETURNING -> R.string.game_returning
+        GameState.RETRYING_MOVE -> R.string.game_move_retrying
+        GameState.MOVE_FAILED -> R.string.game_move_failed
         GameState.READY -> R.string.game_ready
         GameState.MANUAL_LOGIN -> R.string.game_manual_login
+        GameState.EXIT_DIALOG -> R.string.game_exit_dialog
+        GameState.MANUAL_ACTION -> R.string.game_manual_action
     }
 
 internal val InstanceType.title: Int
@@ -202,13 +214,14 @@ internal val GameClient.detail: Int
     }
 
 /** 出错后界面能直接带用户去的地方。SWITCH_CLIENT 改用手机上装着的另一个客户端；能直接开始时立即开始，否则前往任务页。 */
-internal enum class ErrorFix { NONE, GUIDE, LOGS, APP_SETTINGS, SETTINGS, SWITCH_CLIENT, DEVELOPER_SETTINGS }
+internal enum class ErrorFix { NONE, GUIDE, LOGS, APP_SETTINGS, SETTINGS, SWITCH_CLIENT, DEVELOPER_SETTINGS, DISPLAY_SETTINGS }
 
 internal class ErrorInfo(
     @param:StringRes val title: Int,
     @param:StringRes val advice: Int,
     val fix: ErrorFix,
     @param:StringRes val additionalAdvice: Int? = null,
+    val event: NoticeEvent = NoticeEvent.FAILED,
 )
 
 @Composable
@@ -230,6 +243,11 @@ internal fun errorInfo(
     honor: Boolean = isHonorDevice(brand, manufacturer),
     oplus: Boolean = isOplusDevice(brand, manufacturer),
     miui: Boolean = isXiaomiDevice(brand, manufacturer),
+    vivo: Boolean = isVivoDevice(brand, manufacturer),
+    gameExitDetails: GameExitDetails? = null,
+    shizukuStopped: Boolean = false,
+    shizukuStopRisk: Boolean = false,
+    game: GameState = GameState.OFF,
 ): ErrorInfo? = when (code) {
     null -> null
     "service_busy" -> ErrorInfo(R.string.error_busy_title, R.string.error_busy_advice, ErrorFix.NONE)
@@ -258,15 +276,66 @@ internal fun errorInfo(
             oplus && privilege == Privilege.SHIZUKU && code != "cloud_time_unreadable"
         },
     )
-    "game_exited" -> ErrorInfo(R.string.error_game_exited_title, R.string.error_game_exited_advice, ErrorFix.LOGS)
+    "game_exited" -> when (classifyGameExitGuidance(gameExitDetails, vivo)) {
+        GameExitGuidance.PRIMARY_DISPLAY_PULL -> ErrorInfo(
+            R.string.error_game_exited_title,
+            R.string.error_game_exited_primary_pull_advice,
+            ErrorFix.LOGS,
+        )
+        GameExitGuidance.LOW_MEMORY -> ErrorInfo(
+            R.string.error_game_exited_title,
+            R.string.error_game_exited_low_memory_advice,
+            ErrorFix.LOGS,
+        )
+        GameExitGuidance.VIVO_FORCE_STOP -> ErrorInfo(
+            R.string.error_game_exited_title,
+            R.string.error_game_exited_advice,
+            ErrorFix.LOGS,
+            additionalAdvice = R.string.error_vivo_background_power_advice,
+        )
+        GameExitGuidance.SYSTEM_FORCE_STOP -> ErrorInfo(
+            R.string.error_game_exited_title,
+            R.string.error_game_exited_system_force_stop_advice,
+            ErrorFix.LOGS,
+        )
+        GameExitGuidance.NONE -> ErrorInfo(
+            R.string.error_game_exited_title,
+            R.string.error_game_exited_advice,
+            ErrorFix.LOGS,
+        )
+    }
     "display_failed" -> ErrorInfo(R.string.error_display_failed_title, R.string.error_display_failed_advice, ErrorFix.LOGS)
     "frame_timeout" -> ErrorInfo(R.string.error_frame_timeout_title, R.string.error_frame_timeout_advice, ErrorFix.LOGS)
     "virtual_display_black" -> ErrorInfo(R.string.error_virtual_display_black_title, R.string.error_virtual_display_black_advice, ErrorFix.LOGS)
+    "move_back_failed" -> ErrorInfo(
+        R.string.game_move_failed, R.string.game_move_failed_detail, ErrorFix.LOGS,
+        event = NoticeEvent.RETRIES_EXHAUSTED,
+    )
+    "game_stuck_off_display" -> ErrorInfo(R.string.error_game_stuck_off_display_title, R.string.error_game_stuck_off_display_advice, ErrorFix.LOGS)
+    "login_network_error" -> ErrorInfo(
+        R.string.error_login_network_title, R.string.error_login_network_advice, ErrorFix.LOGS,
+        event = NoticeEvent.RETRIES_EXHAUSTED,
+    )
+    "app_clone_picker" -> ErrorInfo(R.string.error_app_clone_picker_title, R.string.error_app_clone_picker_advice, ErrorFix.NONE)
+    "app_background_frozen" -> ErrorInfo(R.string.error_app_background_frozen_title, R.string.error_app_background_frozen_advice, ErrorFix.APP_SETTINGS)
+    "game_updating" -> ErrorInfo(R.string.error_game_updating_title, R.string.error_game_updating_advice, ErrorFix.NONE)
     "game_start_timeout" -> ErrorInfo(
         R.string.error_game_start_timeout_title, R.string.error_game_start_timeout_advice, ErrorFix.LOGS,
         additionalAdvice = when {
             honor -> R.string.error_honor_smart_resolution_advice
-            oplus && privilege == Privilege.SHIZUKU -> R.string.error_oplus_permission_monitoring_advice
+            oplus && privilege == Privilege.SHIZUKU -> R.string.error_oplus_game_start_timeout_advice
+            oplus -> R.string.error_oplus_display_scale_advice
+            else -> null
+        },
+    )
+    "display_scale_abnormal" -> ErrorInfo(
+        R.string.error_display_scale_abnormal_title,
+        R.string.error_display_scale_abnormal_advice,
+        ErrorFix.DISPLAY_SETTINGS,
+        additionalAdvice = when {
+            honor -> R.string.error_honor_smart_resolution_advice
+            oplus -> R.string.error_oplus_display_scale_advice
+            vivo -> R.string.error_vivo_display_scale_advice
             else -> null
         },
     )
@@ -280,8 +349,13 @@ internal fun errorInfo(
             honor -> R.string.error_honor_smart_resolution_advice
             else -> R.string.error_touch_unresponsive_brands_advice
         },
+        event = NoticeEvent.RETRIES_EXHAUSTED,
     )
-    "manual_action_required" -> ErrorInfo(R.string.error_login_title, R.string.error_login_advice, ErrorFix.NONE)
+    "manual_action_required" -> when (game) {
+        GameState.MANUAL_LOGIN -> ErrorInfo(R.string.error_login_title, R.string.error_login_advice, ErrorFix.NONE)
+        GameState.EXIT_DIALOG -> ErrorInfo(R.string.error_exit_dialog_title, R.string.error_exit_dialog_advice, ErrorFix.NONE)
+        else -> ErrorInfo(R.string.error_manual_action_title, R.string.error_manual_action_advice, ErrorFix.NONE)
+    }
     "keyguard_locked" -> ErrorInfo(R.string.error_locked_title, R.string.error_locked_advice, ErrorFix.NONE)
     "device_asleep" -> ErrorInfo(R.string.error_asleep_title, R.string.error_asleep_advice, ErrorFix.NONE)
     "inject_denied" -> ErrorInfo(
@@ -290,7 +364,18 @@ internal fun errorInfo(
         if (privilege == Privilege.SHIZUKU && (oplus || miui)) ErrorFix.DEVELOPER_SETTINGS else ErrorFix.GUIDE,
     )
     "interrupted" -> ErrorInfo(R.string.error_interrupted_title, R.string.error_interrupted_advice, ErrorFix.APP_SETTINGS)
-    "disconnected" -> ErrorInfo(R.string.error_disconnected_title, R.string.error_disconnected_advice, ErrorFix.APP_SETTINGS)
+    "disconnected" -> when {
+        // Android 17 上的旧版 Shizuku 打开游戏后不久就会停止，重试也一样，要换装兼容版。
+        shizukuStopped && shizukuStopRisk -> ErrorInfo(
+            R.string.error_shizuku_android17_stopped_title, R.string.error_shizuku_android17_stopped_advice, ErrorFix.GUIDE,
+        )
+        // Shizuku 自己停了，要重新启动它，省电设置帮不上。
+        shizukuStopped -> ErrorInfo(
+            R.string.error_shizuku_stopped_title, R.string.error_shizuku_stopped_advice, ErrorFix.GUIDE,
+            additionalAdvice = R.string.shizuku_android17_advice.takeIf { shizukuAndroid17Warning },
+        )
+        else -> ErrorInfo(R.string.error_disconnected_title, R.string.error_disconnected_advice, ErrorFix.APP_SETTINGS)
+    }
     "foreground_start" -> ErrorInfo(R.string.error_foreground_title, R.string.error_foreground_advice, ErrorFix.APP_SETTINGS)
     "task_failed" -> ErrorInfo(R.string.error_task_title, R.string.error_task_advice, ErrorFix.LOGS)
     "runtime_error" -> ErrorInfo(R.string.error_runtime_title, R.string.error_runtime_advice, ErrorFix.LOGS)
@@ -299,7 +384,7 @@ internal fun errorInfo(
 
 /** 「常见问题」里按这个顺序列出。 */
 internal val commonErrors = listOf(
-    "service_start", "disconnected", "inject_denied", "touch_unresponsive", "keyguard_locked", "device_asleep",
+    "service_start", "disconnected", "inject_denied", "touch_unresponsive", "display_scale_abnormal", "keyguard_locked", "device_asleep",
     "manual_action_required", "service_busy", "interrupted", "game_exited", "game_not_installed", "root_unavailable",
     "task_failed", "runtime_error",
 )

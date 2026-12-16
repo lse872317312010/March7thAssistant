@@ -26,19 +26,36 @@ private const val MAX_QUEUE = 200
 private const val BATCH_SIZE = 50
 private const val MAX_EVENT_AGE_SECONDS = 55 * 60L
 
-private val reportedErrors = setOf(
+/** 单独统计的错误码，其余记成 other。首页有专门错误卡的都要在这里，服务端 policy.py 的 ANDROID_ERROR_CODES 同步。 */
+internal val reportedErrors = setOf(
     "permission_unavailable", "game_not_installed", "keyguard_locked", "foreground_start",
     "service_busy", "service_start", "shizuku_unsupported", "root_unavailable", "protocol_mismatch", "service_version",
     "shell_context_init_failed", "display_failed", "display_exists", "no_display", "launch_failed", "game_start_timeout", "game_exited",
     "manual_action_required", "move_back_failed", "device_asleep", "inject_denied", "inject_failed", "touch_unresponsive",
+    "display_scale_abnormal",
     "disconnected", "timeout", "invalid_response", "frame_clock_unavailable", "frame_timeout", "virtual_display_black", "game_not_on_display",
     "template_missing", "task_failed", "runtime_error", "cleanup_pending", "interrupted",
     "game_client_other", "cloud_time_exhausted", "cloud_paid_time_disabled", "cloud_time_unreadable", "cloud_queue_timeout",
     "cloud_app_start_timeout", "cloud_app_input_unconfirmed", "cloud_mobile_data_disabled", "cloud_floating_ball",
+    "game_stuck_off_display", "login_network_error", "app_clone_picker", "app_background_frozen", "game_updating",
+    "shizuku_stopped", "shizuku_prompt_missing",
 )
 private val reportedTimings = setOf("ocr_init_seconds", "device_service_seconds", "game_ready_seconds")
 
 private fun randomId(): String = UUID.randomUUID().toString().replace("-", "")
+
+/** 服务端 sanitize_version 收的格式：32 位以内的字母、数字和 ._+-。 */
+private val usageVersion = Regex("^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$")
+
+/** 「授权窗口没弹出」这条错误的字段，和服务端 policy.py 里安卓 error 事件的白名单一致；版本不合格式就不报。 */
+internal fun shizukuPromptFields(manager: String, managerVersion: String?, result: String): Map<String, Any?> = buildMap {
+    put("privilege", "shizuku")
+    put("stage", "preflight")
+    put("error_type", "shizuku_prompt_missing")
+    put("shizuku_manager", manager)
+    managerVersion?.trim()?.takeIf(usageVersion::matches)?.let { put("shizuku_version", it) }
+    put("prompt_result", result)
+}
 
 /** 与桌面端一致，服务端用 events、batch_id 的紧凑 UTF-8 JSON 验签。 */
 internal fun signedUsageBatch(events: List<Map<String, Any?>>, batchId: String, secret: String): ByteArray {
@@ -166,6 +183,14 @@ internal class UsageTelemetry private constructor(context: Context) {
         record {
             val fields = mapOf("task_id" to task.name.lowercase(), "privilege" to privilege.name.lowercase())
             enqueue(listOf(event("error", fields + errorFields("preflight", code, null))))
+        }
+    }
+
+    /** 权限引导里点「授权」后授权窗口没弹出来，字段见 [shizukuPromptFields]。 */
+    fun shizukuPromptMissing(manager: String, managerVersion: String?, result: String) {
+        if (!collecting()) return
+        worker.execute {
+            record { enqueue(listOf(event("error", shizukuPromptFields(manager, managerVersion, result)))) }
         }
     }
 

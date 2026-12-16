@@ -25,7 +25,7 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
 
 /*
- * 一键上报：把最近一轮的日志、手机信息和出错画面发给开发者，换回一个编号让用户发到群里。
+ * 一键上报：把最近一轮的日志、手机信息和出错画面发给开发者，换回一个编号，用户反馈时带上它。
  * 协议见 telemetry_server 的 reports.py：先签名申请编号，再按服务端要的文件逐个上传。
  * 服务端按 run_id 认同一份报告，所以一轮的文件打好后原样留着，重试时不重新生成。
  */
@@ -239,19 +239,31 @@ internal fun reportDevice(environment: Map<String, Any?>): Map<String, Any?> {
 }
 
 /** Traceback 只留最后的异常那一行。 */
-private fun errorLine(message: String): String {
+internal fun errorLine(message: String): String {
     if (!message.startsWith(TRACEBACK)) return message
     return message.lineSequence().drop(1).lastOrNull { it.isNotBlank() && !it.first().isWhitespace() } ?: message
 }
 
-/** 这一轮出错的原因：失败步骤的说明；没有的话取日志里最后一条错误，跳过收尾那句「本轮结束」。 */
+/**
+ * 这一轮出错的原因：失败步骤的说明；没有的话用收尾开始前记下的最后一条错误。旧版本的记录没有这一项，
+ * 就翻日志里最后一条错误，跳过收尾时的「本轮结束」和清理没能确认，它们是结果不是原因。
+ * Shizuku 服务中途停止的，前面注明，看板上和连接超时分得开。
+ */
 internal fun reportLastError(sources: FeedbackSources): String? {
-    val step = sources.record?.steps?.firstOrNull { it.status == StepStatus.FAILED }?.detail
-    val text = step ?: runCatching { sources.runLog.readRunLog(500) }.getOrDefault(emptyList())
-        .lastOrNull { it.level == LogLevel.ERROR && !it.message.startsWith(RUN_END_LOG) }
-        ?.let { errorLine(it.message) }
-    return text?.let { scrubPrivateText(it.replace('\n', ' ')).trim().take(REPORT_NOTE_LIMIT) }?.takeIf { it.isNotEmpty() }
+    val record = sources.record
+    val text = record?.steps?.firstOrNull { it.status == StepStatus.FAILED }?.detail
+        ?: record?.failure?.let(::errorLine)
+        ?: runCatching { sources.runLog.readRunLog(500) }.getOrDefault(emptyList())
+            .lastOrNull {
+                it.level == LogLevel.ERROR && !it.message.startsWith(RUN_END_LOG) && !it.message.startsWith(CLEANUP_UNCONFIRMED_LOG)
+            }
+            ?.let { errorLine(it.message) }
+    val cause = if (record?.shizukuStopped == true) SHIZUKU_STOPPED_CAUSE else ""
+    return text?.let { scrubPrivateText((cause + it).replace('\n', ' ')).trim().take(REPORT_NOTE_LIMIT) }?.takeIf { it.isNotEmpty() }
 }
+
+/** Shizuku 中途停止的一轮，上报摘要以它开头。 */
+internal const val SHIZUKU_STOPPED_CAUSE = "Shizuku 服务中途停止："
 
 /** 申请编号时附带的字段，不含文件清单。可选字段为空时不发。 */
 internal fun reportFields(runId: String, input: ReportInput): Map<String, Any?> {
@@ -280,6 +292,13 @@ internal fun isUploadableFrame(file: File, maxBytes: Long = MAX_PART_BYTES): Boo
             size.int == 1280 && size.int == 720
     }.getOrDefault(false)
 }
+
+/** 预览和打包使用同一份截图筛选规则。读取文件头，须在 I/O 线程调用。 */
+internal fun reportFrameParts(frames: List<FeedbackFrame>, maxPartBytes: Long = MAX_PART_BYTES) =
+    frames.mapNotNull { frame ->
+        val number = framePart.matchEntire(frame.file.name)?.groupValues?.get(1)
+        if (number != null && isUploadableFrame(frame.file, maxPartBytes)) "frame-$number" to frame else null
+    }.distinctBy { it.first }
 
 private fun reportMeta(sources: FeedbackSources, frames: List<FeedbackFrame>): ByteArray {
     val settings = runCatching { Json.decode(sources.settings) as? Map<*, *> }.getOrNull() ?: emptyMap<String, Any?>()
@@ -329,10 +348,7 @@ internal fun writeReportPackage(
     check(directory.mkdirs()) { "无法创建 $directory" }
     val sources = input.sources
     // 截图沿用 error-N.png 的序号上传成 frame-N，看板按序号对上 frames.json 里的说明。
-    val frames = if (!input.includeFrames) emptyList() else sources.frames.mapNotNull { frame ->
-        val number = framePart.matchEntire(frame.file.name)?.groupValues?.get(1)
-        if (number != null && isUploadableFrame(frame.file, maxPartBytes)) "frame-$number" to frame else null
-    }.distinctBy { it.first }
+    val frames = if (input.includeFrames) reportFrameParts(sources.frames, maxPartBytes) else emptyList()
     val files = linkedMapOf<String, File>()
     files["meta"] = partFile(directory, "meta").apply { writeBytes(reportMeta(sources, frames.map { it.second })) }
     files["log"] = partFile(directory, "log").apply { writeReportLog(this, sources, maxPartBytes) }
@@ -506,20 +522,25 @@ internal fun decodeReportHistory(text: String?): List<ReportEntry> {
 }
 
 /** 打好还没传完的那一份：对应哪一轮、第几次打包、当时的选项。 */
-private class Pending(val record: String, val attempt: Int, val frames: Boolean, val note: String, val created: Long)
+internal class PendingReport(val record: String, val attempt: Int, val frames: Boolean, val note: String, val created: Long) {
+    // 预览只核对选项和时效。文件完整性仍在发送前由 loadReportPackage 校验。
+    fun matches(record: String, frames: Boolean, note: String, now: Long) =
+        this.record == record && this.frames == frames && this.note == note &&
+            now - created < TimeUnit.HOURS.toMillis(PENDING_HOURS)
+}
 
-private fun encodePending(pending: Pending) = Json.encode(
+private fun encodePending(pending: PendingReport) = Json.encode(
     linkedMapOf(
         "record" to pending.record, "attempt" to pending.attempt, "frames" to pending.frames,
         "note" to pending.note, "created" to pending.created,
     )
 )
 
-private fun decodePending(text: String?): Pending? {
+private fun decodePending(text: String?): PendingReport? {
     if (text == null) return null
     return runCatching {
         val row = Json.decode(text) as Map<*, *>
-        Pending(
+        PendingReport(
             row["record"] as String, (row["attempt"] as Long).toInt(), row["frames"] as Boolean,
             row["note"] as String, row["created"] as Long,
         )
@@ -584,6 +605,8 @@ internal class IssueReporter private constructor(context: Context) {
         stateData.update { if (it is ReportState.Sending) it else ReportState.Idle }
     }
 
+    fun pendingReport() = decodePending(prefs.getString(KEY_PENDING, null))
+
     private fun pendingPackage(
         record: String,
         frames: Boolean,
@@ -591,16 +614,14 @@ internal class IssueReporter private constructor(context: Context) {
         prepare: (File, String) -> ReportPackage,
     ): ReportPackage {
         val folder = File(directory, "pending")
-        val pending = decodePending(prefs.getString(KEY_PENDING, null))
+        val pending = pendingReport()
         val now = System.currentTimeMillis()
-        if (pending != null && pending.record == record && pending.frames == frames && pending.note == note &&
-            now - pending.created < TimeUnit.HOURS.toMillis(PENDING_HOURS)
-        ) {
+        if (pending != null && pending.matches(record, frames, note, now)) {
             loadReportPackage(folder)?.takeIf { it.runId == runId(record, pending.attempt) }?.let { return it }
         }
         val attempt = if (pending != null && pending.record == record) pending.attempt + 1 else 1
         val pkg = prepare(folder, runId(record, attempt))
-        check(prefs.edit().putString(KEY_PENDING, encodePending(Pending(record, attempt, frames, note, now))).commit())
+        check(prefs.edit().putString(KEY_PENDING, encodePending(PendingReport(record, attempt, frames, note, now))).commit())
         return pkg
     }
 

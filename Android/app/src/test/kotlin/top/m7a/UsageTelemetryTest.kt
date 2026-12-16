@@ -1,9 +1,59 @@
 package top.m7a
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class UsageTelemetryTest {
+    @Test
+    fun everyErrorWithItsOwnCardIsCountedOnItsOwn() {
+        // 首页有专门错误卡的错误码都要单独统计，否则在看板上全混进 other。
+        val texts = File("src/main/kotlin/top/m7a/ui/Texts.kt").readText()
+        val body = texts.substringAfter("internal fun errorInfo(").substringBefore("internal val commonErrors")
+        val branch = Regex("""^\s+("[a-z0-9_]+"(?:,\s*"[a-z0-9_]+")*)\s*->""", RegexOption.MULTILINE)
+        val codes = branch.findAll(body)
+            .flatMap { match -> Regex("\"([a-z0-9_]+)\"").findAll(match.groupValues[1]).map { it.groupValues[1] } }
+            .toSet()
+        assertTrue("没认出错误卡：$codes", codes.size > 30 && "disconnected" in codes && "game_updating" in codes)
+        assertEquals(emptySet<String>(), codes - reportedErrors)
+    }
+
+    @Test
+    fun shizukuStoppingMidRunIsCountedApartFromOtherDisconnects() {
+        assertEquals("shizuku_stopped", usageReason("disconnected", shizukuLost = true))
+        assertEquals("disconnected", usageReason("disconnected", shizukuLost = false))
+        // 只有断开才改记，其他结果照原样统计。
+        assertEquals("game_start_timeout", usageReason("game_start_timeout", shizukuLost = true))
+        assertTrue("shizuku_stopped" in reportedErrors)
+    }
+
+    @Test
+    fun shizukuPromptMissingCarriesOnlyFixedCodesAndTheServiceVersion() {
+        assertEquals(
+            mapOf(
+                "privilege" to "shizuku", "stage" to "preflight", "error_type" to "shizuku_prompt_missing",
+                "shizuku_manager" to "shizuku_thedjchi", "shizuku_version" to "13.7.0-thedjchi", "prompt_result" to "timeout",
+            ),
+            shizukuPromptFields("shizuku_thedjchi", "13.7.0-thedjchi", "timeout"),
+        )
+        assertTrue("shizuku_prompt_missing" in reportedErrors)
+        // 服务端只收 32 位以内的字母、数字和 ._+-；不合格式的版本不报，免得这条事件被记成清洗过的脏数据。
+        assertFalse("shizuku_version" in shizukuPromptFields("stellar", "1.0 (beta)", "closed"))
+        assertFalse("shizuku_version" in shizukuPromptFields("stellar", "1".repeat(33), "closed"))
+        assertFalse("shizuku_version" in shizukuPromptFields("sui", null, "silent_denial"))
+    }
+
+    @Test
+    fun everyPromptMissIsAResultTheServerAccepts() {
+        // 和服务端 policy.py 的 SHIZUKU_PROMPT_RESULTS 一致，两边一起改。
+        assertEquals(
+            setOf("timeout", "closed", "silent_denial", "request_failed"),
+            PromptMiss.entries.map { it.usage }.toSet(),
+        )
+    }
+
     @Test
     fun signatureMatchesServerCompactUtf8Payload() {
         val event = linkedMapOf(

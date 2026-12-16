@@ -1,8 +1,10 @@
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 from qfluentwidgets import FluentIcon as FIF
-from qfluentwidgets import InfoBar, InfoBarPosition, PushSettingCard
+from qfluentwidgets import InfoBarPosition, PushSettingCard
 from app.common.icon import BrandIcon
+from app.common.notice import NoticeEvent
+from app.components.notice_bar import show_notice
 from app.pages.about import AboutHeader
 from module.config import cfg
 from module.docs.support import QQ_GROUP_URL
@@ -16,28 +18,15 @@ def build(host):
     def copy_prompt():
         try:
             clipboard.copy(build_agent_prompt())
-            InfoBar.success(
-                title=tr('复制成功(＾∀＾●)'),
-                content=tr("粘贴给你的 AI 助手即可"),
-                orient=Qt.Orientation.Horizontal,
-                isClosable=True,
-                position=InfoBarPosition.TOP,
-                duration=3000,
-                parent=host.card_parent
-            )
         except Exception:
-            InfoBar.warning(
-                title=tr('复制失败(╥╯﹏╰╥)'),
-                content="",
-                orient=Qt.Orientation.Horizontal,
-                isClosable=True,
-                position=InfoBarPosition.TOP,
-                duration=3000,
-                parent=host.card_parent
-            )
+            show_notice(NoticeEvent.FAILED.level, "", title=tr('复制失败(╥╯﹏╰╥)'),
+                        position=InfoBarPosition.TOP, duration=3000, parent=host.card_parent)
+        else:
+            show_notice(NoticeEvent.COMPLETED.level, tr("粘贴给你的 AI 助手即可"), title=tr('复制成功(＾∀＾●)'),
+                        position=InfoBarPosition.TOP, duration=3000, parent=host.card_parent)
 
     def prompt_description(name):
-        return tr("复制一段提示词发给 DeepSeek Harness、Codex、Claude Code 等 AI 助手，让它学会操作{name}").format(name=name)
+        return tr("将提示词发给千问办公、WorkBuddy、豆包工作、DeepSeek Harness 等本地 AI 助手，让它操作{name}").format(name=name)
 
     host.aboutCard = AboutHeader(cfg.version, host.card_parent)
     host.agentPromptCard = PushSettingCard(

@@ -97,6 +97,36 @@ def test_backend_visibility_and_running_guard(pages, monkeypatch):
     assert backend.current().control_backend == before
 
 
+@pytest.mark.parametrize("shared", [True, False])
+def test_reset_blocked_or_failed(content_window, monkeypatch, shared):
+    from types import SimpleNamespace
+    from qfluentwidgets import InfoBar, InfoBarIcon
+    from app.pages import decorations
+
+    badge = SimpleNamespace(item=find_setting("banner_path"), refresh=Mock(), _override=object() if shared else None,
+                            owner=SimpleNamespace(window=content_window, host=Mock()))
+    reset = Mock(side_effect=[None, False, PermissionError("busy")])
+    monkeypatch.setattr(decorations, "restore_shared" if shared else "restore_default", reset)
+    for icon in (InfoBarIcon.WARNING, InfoBarIcon.ERROR, InfoBarIcon.ERROR):
+        decorations._Badge._reset(badge)
+        assert content_window.findChildren(InfoBar)[-1].icon == icon
+
+
+def test_reset_default_reports_unchanged_setting_as_failure(pages):
+    from qfluentwidgets import InfoBar, InfoBarIcon
+    from app.pages.decorations import CardDecorations
+
+    window, hosts = pages
+    host = hosts["appearance"]
+    badge = CardDecorations(host, window).badges["overview_show_mascot"]
+    # 旧配置中的字符串值与布尔默认值不同，但开关已是开启状态，不会再发出切换信号。
+    cfg.set_value("overview_show_mascot", "true")
+    assert host.overviewMascotCard.switchButton.isChecked() and is_modified(badge.item)
+    badge.resetButton.click()
+    assert cfg._read_file_config()["overview_show_mascot"] == "true" and is_modified(badge.item)
+    assert window.findChild(InfoBar).icon == InfoBarIcon.ERROR
+
+
 def test_restore_real_controls_and_change_keys(pages, monkeypatch):
     from app.content.settings import notify
     _, hosts = pages
@@ -299,7 +329,10 @@ def test_default_contract_for_each_concrete_card_class(pages):
         item, card, host = editable[0]
         values = defaults_for(item)
         key, default = next(iter(values.items()))
-        if hasattr(card, "switchButton") and isinstance(default, bool):
+        if item.subkey:
+            alternate = {**default, item.subkey: next(card.comboBox.itemData(i) for i in range(card.comboBox.count())
+                                                      if card.comboBox.itemData(i) != default[item.subkey])}
+        elif hasattr(card, "switchButton") and isinstance(default, bool):
             alternate = not default
         elif hasattr(card, "comboBox") and card.comboBox.count() > 1:
             alternate = next(card.comboBox.itemData(i) for i in range(card.comboBox.count())
@@ -319,6 +352,69 @@ def test_default_contract_for_each_concrete_card_class(pages):
             assert is_modified(item), card_type
         assert restore_default(item, host) and not is_modified(item), (item.id, card_type)
         assert all(cfg.get_value(k) == v for k, v in values.items())
+
+
+def test_echo_instance_card_owns_its_entry_of_instance_names(pages):
+    from module.localization import get_raw_instance_names
+    from module.search import current_value
+    _, hosts = pages
+    host, power = hosts["echo"], hosts["power"]
+    card = host.echoInstanceCard
+    echo, owner = find_setting("instance_names.历战余响"), find_setting("instance_names")
+    assert card in next(s for s in host.sections if s.id == "instance").cards
+    shared = dict(cfg.instance_names)
+    choices = [card.comboBox.itemData(i) for i in range(card.comboBox.count())]
+    assert "无" not in choices and card.comboBox.currentData() == shared["历战余响"]
+
+    other = next(name for name in choices if name != shared["历战余响"])
+    card.comboBox.setCurrentIndex(card.comboBox.findData(other))
+    assert cfg.instance_names == {**shared, "历战余响": other}
+    assert is_modified(echo) and not is_modified(owner)
+    assert power.instanceNameCard.configvalue["历战余响"] == other
+    assert (current_value(echo, cfg), current_value(owner, cfg)) == (other, "共 5 项")
+
+    cfg.set_value("instance_names", {**shared, "历战余响": "无"})
+    assert card.comboBox.currentIndex() == -1 and card.contentLabel.text() == "还没选副本，不会打历战余响"
+    cfg.set_value("build_target_enable", True)
+    assert card.contentLabel.text().startswith("已启用培养目标")
+    cfg.set_value("build_target_enable", False)
+
+    calyx = next(name for name in get_raw_instance_names()["拟造花萼（金）"] if name != shared["拟造花萼（金）"])
+    cfg.set_value("instance_names", {**shared, "拟造花萼（金）": calyx, "历战余响": other})
+    assert restore_default(owner, power) and cfg.instance_names == {**shared, "历战余响": other}
+    assert restore_default(echo, host) and cfg.instance_names == shared
+    assert card.comboBox.currentData() == shared["历战余响"]
+
+
+def test_account_badges_and_restores_keep_dictionary_parts_apart(monkeypatch):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from app.content import settings_state
+    from module.accounts.differences import value_text
+    plan = {"instance_names": {"历战余响": "寒潮的落幕"}}
+    restored = []
+
+    def restore(key, subkey=None):
+        restored.append((key, subkey))
+        plan[key].pop(subkey)
+        if not plan[key]:
+            del plan[key]
+
+    fake = SimpleNamespace(_account_layer=SimpleNamespace(row={"plan": "independent"}, plan=plan),
+                           shared_value=lambda key: {"拟造花萼（金）": "回忆之蕾", "历战余响": "毁灭的开端"},
+                           account_overrides=lambda: deepcopy(plan), restore_shared=restore, get_value=lambda key: None)
+    monkeypatch.setattr(settings_state, "cfg", fake)
+    echo, owner = find_setting("instance_names.历战余响"), find_setting("instance_names")
+    assert settings_state.account_override(owner, fake) is None
+    badge = settings_state.account_override(echo, fake)
+    assert (badge.subkey, badge.title, badge.shared_text) == (
+        "历战余响", "历战余响副本", value_text("instance_names", "毁灭的开端", "历战余响"))
+    plan["instance_names"]["拟造花萼（金）"] = "收容舱段"
+    assert "历战余响" not in settings_state.account_override(owner, fake).shared_text
+    assert settings_state.restore_shared(owner, SimpleNamespace(page_id="power"))
+    assert restored == [("instance_names", "拟造花萼（金）")] and plan == {"instance_names": {"历战余响": "寒潮的落幕"}}
+    assert settings_state.restore_shared(echo, SimpleNamespace(page_id="echo"))
+    assert restored[-1] == ("instance_names", "历战余响") and plan == {}
 
 
 def test_catalog_icon_names_exist():

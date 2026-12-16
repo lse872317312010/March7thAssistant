@@ -1,5 +1,6 @@
 package top.m7a.ui
 
+import androidx.compose.material3.darkColorScheme
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -15,6 +16,15 @@ class EvernightTest {
     }, { used = true }, { now })
     private var appearance = restore()
     private fun taps(source: TapSource, count: Int) = repeat(count) { appearance.tap(source) }
+
+    @Test fun onlyNeutralEvernightNoticesOverrideTheIconTint() {
+        val scheme = darkColorScheme()
+        assertEquals(scheme.secondary, scheme.evernightNoticeTint(true, Tone.NEUTRAL))
+        for (tone in Tone.entries) {
+            if (tone != Tone.NEUTRAL) assertNull(scheme.evernightNoticeTint(true, tone))
+            assertNull(scheme.evernightNoticeTint(false, tone))
+        }
+    }
 
     @Test fun logoAcceptsBothFiveSecondBoundaries() {
         taps(TapSource.LOGO, 4)
@@ -107,15 +117,47 @@ class EvernightTest {
         assertFalse(appearance.unlocked)
         result!!(false)
         assertEquals(ThemeMode.LIGHT, appearance.mode)
+        assertNotNull(appearance.themeSave.failure)
         assertFalse(appearance.mascotDizzy)
         taps(TapSource.MASCOT, 15)
         now = 700
         result!!(true)
+        assertNull(appearance.themeSave.failure)
         assertTrue(appearance.unlocked)
         assertEquals(700L, appearance.introStartedAt)
         appearance.select(ThemeMode.DARK)
         result!!(false)
         assertEquals(ThemeMode.EVERNIGHT, appearance.mode)
+        assertNotNull(appearance.themeSave.failure)
+    }
+
+    @Test fun obsoleteSaveDoesNotReportFailureForANewerSelection() {
+        val pending = mutableListOf<(Boolean) -> Unit>()
+        appearance = Appearance(ThemeMode.LIGHT, false, false, { _, _, done -> pending.add(done) }, {}, { now })
+        appearance.select(ThemeMode.DARK)
+        appearance.select(ThemeMode.SYSTEM)
+        pending.first()(false)
+        assertNull(appearance.themeSave.failure)
+        pending.last()(true)
+        assertEquals(ThemeMode.SYSTEM, appearance.mode)
+        assertNull(appearance.themeSave.failure)
+    }
+
+    @Test fun latestSaveFailureKeepsLastCommittedThemeAndReportsTheFailedAttempt() {
+        val pending = mutableListOf<(Boolean) -> Unit>()
+        appearance = Appearance(ThemeMode.LIGHT, false, false, { _, _, done -> pending.add(done) }, {}, { now })
+        appearance.select(ThemeMode.DARK)
+        appearance.select(ThemeMode.SYSTEM)
+        pending.first()(true)
+        pending.last()(false)
+        assertEquals(ThemeMode.DARK, appearance.mode)
+        assertNotNull(appearance.themeSave.failure)
+
+        appearance.select(ThemeMode.SYSTEM)
+        assertEquals(3, pending.size)
+        pending.last()(true)
+        assertEquals(ThemeMode.SYSTEM, appearance.mode)
+        assertNull(appearance.themeSave.failure)
     }
 
     @Test fun hidingBeforeSaveCompletesSkipsIntro() {

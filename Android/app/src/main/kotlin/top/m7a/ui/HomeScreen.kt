@@ -2,11 +2,7 @@ package top.m7a.ui
 
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -42,47 +38,32 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.roundToInt
-import kotlin.math.sin
-import kotlin.math.sqrt
 import top.m7a.CloudStage
 import top.m7a.GameClient
 import top.m7a.GamePreviewSource
-import top.m7a.GameState
 import top.m7a.PermissionState
 import top.m7a.Privilege
 import top.m7a.R
@@ -94,17 +75,18 @@ import top.m7a.TaskId
 import top.m7a.TaskPhase
 import top.m7a.TaskState
 import top.m7a.idle
+import top.m7a.parseGameExitDetails
 import top.m7a.plannedSteps
 import top.m7a.progress
 import top.m7a.withGameClient
 
-private class Headline(val pill: Int, val tone: Tone, val title: String, val detail: String, val art: Int)
+private class Headline(
+    val pill: Int, val tone: Tone, val title: String, val detail: String, val art: Int, val icon: ImageVector? = null,
+) {
+    constructor(result: RunNotice, title: String, detail: String, art: Int) :
+        this(result.pill, result.level.tone, title, detail, art, result.level.icon)
+}
 
-/** 「有步骤失败」只在至少一步完成时算部分完成，全部失败沿用通用的失败标题。 */
-private fun partial(state: TaskState) =
-    state.errorCode == TASK_FAILED && state.steps.any { it.status == StepStatus.DONE }
-
-private const val TASK_FAILED = "task_failed"
 internal const val SLOW_GAME_START_NOTICE_MS = 180_000L
 
 /**
@@ -113,21 +95,23 @@ internal const val SLOW_GAME_START_NOTICE_MS = 180_000L
  */
 internal fun slowGameStartRemainingMs(state: TaskState, nowElapsedMs: Long): Long? {
     if (state.phase != TaskPhase.WAITING_FOR_GAME) return null
-    if (state.game == GameState.MANUAL_LOGIN || state.cloudStage == CloudStage.QUEUE) return null
+    if (state.gameNoticeText != null || state.cloudStage == CloudStage.QUEUE) return null
     val since = state.waitingForGameSince ?: return null
     val elapsed = (nowElapsedMs - since).coerceAtLeast(0L)
     return (SLOW_GAME_START_NOTICE_MS - elapsed).coerceAtLeast(0L)
 }
 
-/** 慢启动轻提示文案片段；所有设备都会附带显示/省电排查行，荣耀与 OPPO 系 Shizuku 设备再追加各自专属提示。 */
+/** 慢启动轻提示文案片段；所有设备都会附带显示/省电排查行，荣耀与 OPPO 系设备再追加各自专属提示。 */
 internal fun slowGameStartNoticeParts(
     cloud: Boolean,
     honor: Boolean,
     oplusShizuku: Boolean = false,
+    oplus: Boolean = oplusShizuku,
 ): List<Int> = buildList {
     add(if (cloud) R.string.home_slow_start_cloud_notice else R.string.home_slow_start_notice)
     add(R.string.home_slow_start_display_notice)
     if (honor) add(R.string.home_slow_start_honor_notice)
+    if (oplus) add(R.string.home_slow_start_oplus_display_notice)
     if (oplusShizuku) add(R.string.home_slow_start_oplus_notice)
 }
 
@@ -145,36 +129,60 @@ internal fun startupInputUnresponsiveNoticeParts(
     }
 }
 
+/** 启动期检测到标题文字已出现但 1:1 模板持续失配（画面缩放或模糊）时的即时轻提示文案片段。 */
+internal fun startupDisplayDegradedNoticeParts(
+    honor: Boolean,
+    oplus: Boolean,
+    vivo: Boolean = false,
+): List<Int> = buildList {
+    add(R.string.home_startup_display_degraded_notice)
+    when {
+        oplus -> add(R.string.home_slow_start_oplus_display_notice)
+        honor -> add(R.string.home_slow_start_honor_notice)
+        vivo -> add(R.string.home_slow_start_vivo_display_notice)
+    }
+}
+
+/** 空闲时通过公开只读接口检测到的省电/无障碍色彩前置提醒，仅提示不阻止开始。 */
+internal fun preflightDisplayNoticeParts(
+    powerSaveMode: Boolean?,
+    colorCorrectionActive: Boolean?,
+): List<Int> = buildList {
+    if (powerSaveMode == true) add(R.string.home_preflight_power_save_notice)
+    if (colorCorrectionActive == true) add(R.string.home_preflight_color_correction_notice)
+}
+
+/** 空闲时通过公开只读接口检测到未关闭电池优化的前置提醒，仅提示不阻止开始。 */
+internal fun shouldShowBatteryOptimizationPreflight(ignoringBatteryOptimizations: Boolean?): Boolean =
+    ignoringBatteryOptimizations == false
+
+internal val TaskState.showConfigFallbackBeforeStart: Boolean
+    get() = configFallback && !busy
+
 @Composable
 private fun headline(state: TaskState): Headline {
-    val task = tr(state.task.title)
-    val error = errorInfo(state.errorCode)
+    val task = tr(state.runTaskTitle)
+    val result = state.runNotice
     return when {
         state.service == ServiceState.RECOVERING -> Headline(
-            R.string.pill_working, Tone.ACTIVE, tr(R.string.home_recovering), tr(R.string.home_recovering_detail), R.drawable.chibi_typing
+            R.string.pill_working, state.service.noticeLevel.tone,
+            tr(R.string.home_recovering), tr(R.string.home_recovering_detail), R.drawable.chibi_typing,
+            icon = state.service.noticeLevel.icon,
         )
         state.phase == TaskPhase.PREPARING -> Headline(
             R.string.pill_running, Tone.ACTIVE, tr(R.string.phase_preparing), tr(R.string.home_preparing_detail), R.drawable.chibi_typing
         )
-        state.phase == TaskPhase.WAITING_FOR_GAME && state.config.gameClient.cloud && state.game != GameState.MANUAL_LOGIN -> Headline(
+        state.phase == TaskPhase.WAITING_FOR_GAME && state.config.gameClient.cloud && state.gameNoticeText == null -> Headline(
             R.string.pill_running, Tone.ACTIVE,
             tr(if (state.cloudStage == CloudStage.QUEUE) R.string.home_cloud_queue else R.string.home_launching),
             cloudDetail(state), R.drawable.chibi_typing,
         )
         state.phase == TaskPhase.WAITING_FOR_GAME -> Headline(
             R.string.pill_running, Tone.ACTIVE, tr(R.string.home_launching),
-            tr(
-                when (state.game) {
-                    GameState.FLASHING -> R.string.game_flashing_detail
-                    GameState.RETURNING -> R.string.home_returning_detail
-                    GameState.MANUAL_LOGIN -> R.string.home_manual_login_detail
-                    else -> R.string.home_launching_detail
-                }
-            ),
-            R.drawable.chibi_typing,
+            tr(state.gameProgressDetail), R.drawable.chibi_typing,
         )
         state.phase == TaskPhase.RUNNING -> {
-            val detail = tr(if (state.game == GameState.FLASHING) R.string.game_flashing_detail else R.string.home_running_detail)
+            val detail = tr(state.gameProgressDetail)
             val current = state.steps.progress()
             Headline(
                 R.string.pill_running, Tone.ACTIVE, tr(R.string.home_running, task),
@@ -183,32 +191,39 @@ private fun headline(state: TaskState): Headline {
             )
         }
         state.phase == TaskPhase.STOPPING -> Headline(
-            R.string.pill_working, Tone.WARNING, tr(R.string.phase_stopping), tr(R.string.home_stopping_detail), R.drawable.chibi_typing
+            R.string.pill_working, NoticeEvent.IN_PROGRESS.level.tone,
+            tr(R.string.phase_stopping), tr(R.string.home_stopping_detail), R.drawable.chibi_typing,
         )
         state.phase == TaskPhase.CLEANING -> Headline(
             R.string.pill_working, Tone.ACTIVE, tr(R.string.phase_cleaning), tr(R.string.home_cleaning_detail), R.drawable.chibi_typing
         )
-        partial(state) -> Headline(
-            R.string.pill_partial, Tone.ERROR,
-            tr(R.string.home_partial, state.steps.count { it.status == StepStatus.FAILED }),
+        result == RunNotice.PARTIAL -> Headline(
+            result, tr(R.string.home_partial, state.failedStepCount),
             tr(R.string.home_partial_detail), R.drawable.chibi_lost,
         )
-        error != null -> Headline(
-            R.string.pill_failed, Tone.ERROR, tr(R.string.home_failed), tr(R.string.home_failed_detail), R.drawable.chibi_lost
+        result == RunNotice.FAILED -> Headline(
+            result, tr(R.string.home_failed), tr(R.string.home_failed_detail), R.drawable.chibi_lost
         )
         state.permission == PermissionState.CHECKING -> Headline(
-            R.string.pill_working, Tone.ACTIVE, tr(R.string.permission_checking_root), "", R.drawable.chibi_typing
+            R.string.pill_working, state.permissionLevel.tone, tr(R.string.permission_checking_root), "",
+            R.drawable.chibi_typing, icon = state.permissionLevel.icon,
+        )
+        state.permissionLevel == NoticeLevel.ERROR -> Headline(
+            permissionLabel(state.privilege, state.permission), state.permissionLevel.tone, tr(R.string.error_root_title),
+            tr(rootPermissionHint(state.privilege, state.permission) ?: R.string.error_root_advice), R.drawable.chibi_lost,
+            icon = state.permissionLevel.icon,
         )
         state.permission != PermissionState.READY -> Headline(
-            R.string.pill_setup, Tone.WARNING, tr(R.string.home_setup),
+            R.string.pill_setup, state.permissionLevel.tone, tr(R.string.home_setup),
             tr(rootPermissionHint(state.privilege, state.permission) ?: R.string.home_setup_detail), R.drawable.overview_ok,
+            icon = state.permissionLevel.icon,
         )
-        state.phase == TaskPhase.SUCCEEDED -> Headline(
-            R.string.pill_done, Tone.SUCCESS, tr(R.string.home_done, task),
+        result == RunNotice.COMPLETED -> Headline(
+            result, tr(R.string.home_done, task),
             state.summary ?: tr(R.string.home_done_detail), R.drawable.chibi_wave,
         )
-        state.phase == TaskPhase.STOPPED -> Headline(
-            R.string.pill_stopped, Tone.NEUTRAL, tr(R.string.phase_stopped), tr(R.string.home_stopped_detail), R.drawable.chibi_full
+        result == RunNotice.STOPPED -> Headline(
+            result, tr(R.string.phase_stopped), tr(R.string.home_stopped_detail), R.drawable.chibi_full
         )
         else -> Headline(
             R.string.pill_ready, Tone.SUCCESS, tr(R.string.home_ready), tr(R.string.home_ready_detail), R.drawable.chibi_full
@@ -228,25 +243,32 @@ internal fun HomeScreen(
     gamePreview: GamePreviewSource?,
     device: DeviceInfo,
 ) {
-    val finished = !state.busy && state.phase in setOf(TaskPhase.SUCCEEDED, TaskPhase.FAILED, TaskPhase.STOPPED)
+    val finished = !state.busy && state.runNotice != null
     val started = state.steps.any { it.status in setOf(StepStatus.DONE, StepStatus.FAILED, StepStatus.STOPPED) }
     // 有步骤失败时结果卡已经说清了情况，不再显示通用的错误卡。
-    val stepFailure = state.errorCode == TASK_FAILED && state.steps.isNotEmpty()
+    val stepFailure = state.failedStepCount > 0
     val error = errorInfo(
-        state.errorCode,
+        state.noticeCode,
         shizukuAndroid17Warning = state.shizukuAndroid17Warning,
         client = state.config.gameClient,
         privilege = state.privilege,
         honor = device.honor,
         oplus = device.oplus,
         miui = device.miui,
+        vivo = device.vivo,
+        gameExitDetails = parseGameExitDetails(state.gameExitDetails),
+        shizukuStopped = state.shizukuStopped,
+        shizukuStopRisk = state.shizukuStopRisk,
+        game = state.game,
     ).takeUnless { state.busy || stepFailure }
     val showResult = finished && state.steps.isNotEmpty() && (state.phase == TaskPhase.SUCCEEDED || stepFailure || started)
     val idle = plannedSteps(state.task, state.config, LocalDate.now().dayOfWeek.value).idle
-    var slowStartup by remember(state.waitingForGameSince, state.phase, state.game, state.cloudStage) {
+    // 登录网络重试时游戏窗口可以不变，计时器也要随具体提示的出现和撤下重新判断。
+    val gameNotice = state.gameNoticeText
+    var slowStartup by remember(state.waitingForGameSince, state.phase, gameNotice, state.cloudStage) {
         mutableStateOf(slowGameStartRemainingMs(state, SystemClock.elapsedRealtime()) == 0L)
     }
-    LaunchedEffect(state.waitingForGameSince, state.phase, state.game, state.cloudStage) {
+    LaunchedEffect(state.waitingForGameSince, state.phase, gameNotice, state.cloudStage) {
         val remaining = slowGameStartRemainingMs(state, SystemClock.elapsedRealtime())
         when {
             remaining == null -> slowStartup = false
@@ -302,12 +324,13 @@ internal fun HomeScreen(
                     }
                 }
             }
-            Hero(state, appearance, openTheme)
-            if (state.busy && state.service != ServiceState.RECOVERING) {
-                PhaseBar(state.phase, Modifier.padding(horizontal = 20.dp))
+            Hero(state, appearance, openTheme, idle)
+            if (state.showGameNotice) {
+                gameNotice?.let { Notice(state.gameNoticeLevel, tr(it)) }
             }
-            if (state.busy && state.game == GameState.MANUAL_LOGIN) {
-                Notice(tr(R.string.home_manual_login_notice), tone = Tone.WARNING, icon = M7Icons.Warning)
+            val degraded = state.degradedNotices()
+            if (degraded.isNotEmpty()) {
+                Notice(NoticeEvent.DEGRADED.level, degraded.map { tr(it) }.joinToString("\n"))
             }
             val previewDisplay = state.displayId
             if (gamePreview != null && previewDisplay != null && state.service == ServiceState.CONNECTED &&
@@ -317,34 +340,60 @@ internal fun HomeScreen(
             }
             val oplusShizuku = device.oplus && state.privilege == Privilege.SHIZUKU
             val miuiShizuku = device.miui && state.privilege == Privilege.SHIZUKU
-            val showInputUnresponsive = state.phase == TaskPhase.WAITING_FOR_GAME &&
-                state.startupInputUnresponsive && state.game != GameState.MANUAL_LOGIN
-            if (showInputUnresponsive) {
-                val unresponsiveNotice = startupInputUnresponsiveNoticeParts(device.honor, oplusShizuku, miuiShizuku)
-                    .map { tr(it) }
-                    .joinToString("\n")
-                Notice(unresponsiveNotice, tone = Tone.WARNING, icon = M7Icons.Warning)
+            val warning = state.startupWarning
+            if (warning != null) {
+                val parts = if (warning == NoticeEvent.DEGRADED) {
+                    startupDisplayDegradedNoticeParts(device.honor, device.oplus, vivo = device.vivo)
+                } else {
+                    startupInputUnresponsiveNoticeParts(device.honor, oplusShizuku, miuiShizuku)
+                }
+                Notice(warning.level, parts.map { tr(it) }.joinToString("\n"))
             } else if (slowStartup) {
-                val slowNotice = slowGameStartNoticeParts(state.config.gameClient.cloud, device.honor, oplusShizuku)
+                val slowNotice = slowGameStartNoticeParts(
+                    state.config.gameClient.cloud, device.honor, oplusShizuku, oplus = device.oplus,
+                )
                     .map { tr(it) }
                     .joinToString("\n")
-                Notice(slowNotice, tone = Tone.WARNING, icon = M7Icons.Hourglass)
+                Notice(slowNotice, tone = NoticeEvent.IN_PROGRESS.level.tone, icon = M7Icons.Hourglass)
+            }
+            if (!state.busy) {
+                // Android 17 上的旧版 Shizuku 打开游戏后不久就会停止，开始前先提醒换装；错误卡已经在说这件事时不重复。
+                val android17StopCard = error != null && state.errorCode == "disconnected" && state.shizukuStopped
+                if (state.shizukuStopRisk && !android17StopCard) {
+                    Notice(
+                        NoticeLevel.WARNING, tr(R.string.home_shizuku_android17_notice),
+                        actionLabel = tr(R.string.home_shizuku_android17_action),
+                        onAction = { navigator.open(SubPage.GUIDE) },
+                    )
+                }
+                val preflightNotices = preflightDisplayNoticeParts(device.powerSaveMode, device.colorCorrectionActive)
+                if (preflightNotices.isNotEmpty()) {
+                    Notice(NoticeLevel.WARNING, preflightNotices.map { tr(it) }.joinToString("\n"))
+                }
+                if (shouldShowBatteryOptimizationPreflight(device.ignoringBatteryOptimizations)) {
+                    Notice(
+                        tr(R.string.home_preflight_battery_optimization_notice),
+                        tone = NoticeLevel.WARNING.tone,
+                        icon = M7Icons.Battery,
+                        actionLabel = tr(R.string.home_preflight_battery_optimization_action),
+                        onAction = actions.openAppSettings,
+                    )
+                }
             }
             if (error != null) {
                 ErrorCard(error, state, actions, navigator)
             }
             if (showResult) {
-                ResultCard(state.steps, navigator, reportable = stepFailure)
+                ResultCard(tr(state.runTaskTitle), state.steps, navigator, reportable = stepFailure)
                 if (stepFailure) {
                     Notice(tr(R.string.result_retry))
                 }
             }
             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val ready = state.permission == PermissionState.READY
                 Tile(
                     Modifier.weight(1f).fillMaxHeight(),
                     icon = M7Icons.Shield,
-                    tone = if (ready) Tone.SUCCESS else Tone.WARNING,
+                    tone = state.permissionLevel.tone,
                     label = tr(R.string.home_permission),
                     value = tr(state.privilege.title),
                     status = tr(permissionLabel(state.privilege, state.permission)),
@@ -381,9 +430,13 @@ internal fun HomeScreen(
                 }
             }
             if (!state.busy) {
-                Notice(tr(if (state.config.gameClient.cloud) R.string.home_tip_cloud else R.string.home_tip_cold_start))
-                Notice(tr(R.string.home_tip_mobile_stability))
+                Notice(NoticeLevel.INFO, tr(if (state.config.gameClient.cloud) R.string.home_tip_cloud else R.string.home_tip_cold_start))
+                Notice(NoticeLevel.INFO, tr(R.string.home_tip_mobile_stability))
             }
+        }
+        // 与开始按钮一起固定在滚动区域外，直接从首页运行也能看到回退提醒。
+        if (state.showConfigFallbackBeforeStart) {
+            ConfigFallbackNotice(Modifier.padding(horizontal = 16.dp))
         }
         Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)) {
             val winding = state.service == ServiceState.RECOVERING ||
@@ -420,6 +473,7 @@ private val TaskPhase.stopLabel: Int
 
 @Composable
 internal fun runSummary(state: TaskState): String {
+    if (state.service == ServiceState.RECOVERING) return tr(R.string.service_recovering)
     val display = state.displayId ?: return tr(
         if (state.busy) R.string.status_summary_starting else R.string.status_summary_idle
     )
@@ -427,9 +481,15 @@ internal fun runSummary(state: TaskState): String {
 }
 
 @Composable
-private fun Hero(state: TaskState, appearance: Appearance, openTheme: () -> Unit) {
+private fun Hero(state: TaskState, appearance: Appearance, openTheme: () -> Unit, idle: Boolean) {
     val brand = LocalBrand.current
-    val head = headline(state)
+    val hint = state.launchHint(idle)
+    val head = if (hint != null) {
+        Headline(
+            R.string.pill_configure, NoticeLevel.WARNING.tone, tr(R.string.home_configure), tr(hint),
+            R.drawable.overview_ok, icon = NoticeLevel.WARNING.icon,
+        )
+    } else headline(state)
     val active = LocalEvernight.current
     val revealing = appearance.intro == IntroPhase.AFTER_SWITCH
     // 只有中点时已经可见的卡片才渐变，稍后切回首页直接显示当前主题。
@@ -449,36 +509,43 @@ private fun Hero(state: TaskState, appearance: Appearance, openTheme: () -> Unit
                 EvernightSky(true, artWidth / 2, Modifier.matchParentSize().graphicsLayer { alpha = if (revealing) fade.value else 1f })
             }
         }
-        Column(Modifier.fillMaxWidth().absolutePadding(left = 20.dp, right = artWidth, top = 12.dp, bottom = 12.dp)) {
-            HeroStatus(head, active && !appearance.shortcutUsed, openTheme)
-            Spacer(Modifier.height(8.dp))
-            Text(head.title, style = MaterialTheme.typography.headlineSmall)
-            if (head.detail.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Text(head.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.fillMaxWidth()) {
+            val art = if (appearance.mascotDizzy) R.drawable.chibi_dizzy else themeArt(head.art)
+            HeroArt(art, revealing, artWidth, onClick = { appearance.tap(TapSource.MASCOT) }) {
+                Column(Modifier.fillMaxWidth().absolutePadding(left = 20.dp, right = artWidth, top = 12.dp, bottom = 12.dp)) {
+                    HeroStatus(head, active && !appearance.shortcutUsed, openTheme)
+                    Spacer(Modifier.height(8.dp))
+                    Text(head.title, style = MaterialTheme.typography.headlineSmall)
+                    if (head.detail.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(head.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
-        }
-        val art = if (appearance.mascotDizzy) R.drawable.chibi_dizzy else themeArt(head.art)
-        HeroArt(art, revealing, Modifier.align(AbsoluteAlignment.BottomRight).size(artWidth, HeroArtHeight)) {
-            appearance.tap(TapSource.MASCOT)
+            if (state.busy && state.service != ServiceState.RECOVERING) {
+                PhaseBar(state.phase, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 18.dp))
+            }
         }
         appearance.hint?.let { FloatingTapHint(it, Modifier.matchParentSize().clip(shape)) }
     }
 }
+
+/** 窄屏下主题捷径合入状态胶囊时，优先保留本轮结果图标。 */
+internal fun collapsedHeroIcon(statusIcon: ImageVector?): ImageVector = statusIcon ?: M7Icons.Palette
 
 @Composable
 private fun HeroStatus(head: Headline, showShortcut: Boolean, openTheme: () -> Unit) {
     val container = if (LocalEvernight.current) Color.Black.copy(alpha = 72 / 255f) else LocalBrand.current.card.copy(alpha = 0.72f)
     val status = tr(head.pill)
     Layout(modifier = Modifier.fillMaxWidth(), content = {
-        StatusPill(status, head.tone, container = container)
+        StatusPill(status, head.tone, container = container, indicator = head.icon)
         if (showShortcut) {
             ThemeShortcut(openTheme)
             val label = tr(R.string.evernight_theme_shortcut)
             StatusPill(status, head.tone,
                 Modifier.clickable(role = Role.Button, onClickLabel = label, onClick = openTheme)
                     .semantics { contentDescription = label },
-                container = container, indicator = M7Icons.Palette)
+                container = container, indicator = collapsedHeroIcon(head.icon))
         }
     }) { children, constraints ->
         val loose = constraints.copy(minWidth = 0)
@@ -514,76 +581,6 @@ private fun ThemeShortcut(onClick: () -> Unit) {
         val label = tr(R.string.evernight_theme_shortcut)
         Icon(M7Icons.Palette, null, Modifier.size(14.dp), tint = accent)
         Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp), color = accent)
-    }
-}
-
-internal val HeroArtHeight = 160.dp
-
-/** 原图的发顶行、鞋底行和双脚中心占图宽的比例。 */
-private data class FigureBounds(val crown: Int, val sole: Int, val footX: Float)
-
-private fun figureBounds(art: Int, bitmap: ImageBitmap) = when (art) {
-    R.drawable.chibi_full -> FigureBounds(0, 478, .55f)
-    R.drawable.overview_ok -> FigureBounds(3, 508, .49f)
-    R.drawable.chibi_lost -> FigureBounds(0, 479, .47f)
-    R.drawable.chibi_wave -> FigureBounds(0, 479, .56f)
-    R.drawable.chibi_dizzy -> FigureBounds(47, 509, .48f)
-    R.drawable.chibi_typing -> FigureBounds(0, 466, .52f)
-    R.drawable.evernight_full -> FigureBounds(9, 509, .54f)
-    R.drawable.evernight_overview_ok -> FigureBounds(19, 506, .45f)
-    R.drawable.evernight_lost -> FigureBounds(19, 506, .48f)
-    R.drawable.evernight_wave -> FigureBounds(91, 508, .41f)
-    R.drawable.evernight_typing -> FigureBounds(20, 503, .59f)
-    else -> FigureBounds(0, bitmap.height - 1, .5f)
-}
-
-private fun DrawScope.drawGroundedMascot(bitmap: ImageBitmap, bounds: FigureBounds, seated: Boolean, squash: Float) {
-    // 在 420 dpi 的参考设备上，站姿高 342 px，打字坐姿高 254 px。
-    val figureHeight = (if (seated) 254.dp else 342.dp) / 2.625f
-    val source = IntSize(bitmap.width, bounds.sole + 1)
-    val anchor = Offset(size.width / 2, size.height)
-    val widerSide = source.width * maxOf(bounds.footX, 1f - bounds.footX)
-    val fit = minOf(figureHeight.toPx() / (bounds.sole - bounds.crown),
-        anchor.x / widerSide, size.height / source.height)
-    val drawn = IntSize((source.width * fit).roundToInt(), (source.height * fit).roundToInt())
-    val topLeft = IntOffset((anchor.x - drawn.width * bounds.footX).roundToInt(), size.height.roundToInt() - drawn.height)
-    scale(1f + 0.14f * squash, 1f - 0.22f * squash, pivot = anchor) {
-        drawImage(bitmap, srcSize = source, dstOffset = topLeft, dstSize = drawn)
-    }
-}
-
-@Composable
-private fun HeroArt(art: Int, revealing: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val bitmap = ImageBitmap.imageResource(art)
-    val seated = art == R.drawable.chibi_typing || art == R.drawable.evernight_typing
-    val bounds = remember(art, bitmap) { figureBounds(art, bitmap) }
-    val squashValue = remember { mutableFloatStateOf(0f) }
-    var clicks by remember { mutableIntStateOf(0) }
-    val alreadyRevealed = remember { revealing }
-    LaunchedEffect(revealing) { if (revealing && !alreadyRevealed) clicks++ }
-    LaunchedEffect(clicks) {
-        if (clicks == 0) return@LaunchedEffect
-        val start = squashValue.floatValue
-        // 桌面弹簧在 70 ms 时压到底，660 ms 时回到原位。
-        val decay = 0.30 * sqrt(700.0)
-        val speed = sqrt(700.0 * (1.0 - 0.30 * 0.30))
-        animate(0f, 660f, animationSpec = tween(660, easing = LinearEasing)) { ms, _ ->
-            val seconds = (ms - 70) / 1000.0
-            val amount = when {
-                ms < 70 -> start + (1 - start) * FastOutSlowInEasing.transform(ms / 70f)
-                ms >= 660 -> 0f
-                else -> (exp(-decay * seconds) * (cos(speed * seconds) + decay / speed * sin(speed * seconds))).toFloat()
-            }
-            squashValue.floatValue = amount
-        }
-    }
-    val description = tr(if (LocalEvernight.current) R.string.evernight_mascot else R.string.home_march7th)
-    val interaction = Modifier.clickable(interactionSource = null, indication = null, role = Role.Button) {
-        onClick()
-        clicks++
-    }
-    Canvas(modifier.then(interaction), contentDescription = description) {
-        drawGroundedMascot(bitmap, bounds, seated, squashValue.floatValue)
     }
 }
 
@@ -651,9 +648,9 @@ private fun Tile(
 
 /** 一轮结束后各步骤的结果，未启用的步骤排在最后。有步骤失败时这里代替错误卡，也给「上报问题」。 */
 @Composable
-private fun ResultCard(steps: List<StepResult>, navigator: Navigator, reportable: Boolean) {
+private fun ResultCard(task: String, steps: List<StepResult>, navigator: Navigator, reportable: Boolean) {
     PanelCard(padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)) {
-        Text(tr(R.string.result_title), style = MaterialTheme.typography.titleMedium)
+        Text(tr(R.string.result_title, task), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         for (step in steps.sortedBy { it.status == StepStatus.DISABLED }) {
             StepResultRow(step)
@@ -687,7 +684,7 @@ internal fun clientSwitchPlan(state: TaskState, today: Int): ClientSwitchPlan? {
 @Composable
 private fun ErrorCard(error: ErrorInfo, state: TaskState, actions: AppActions, navigator: Navigator) {
     val scheme = MaterialTheme.colorScheme
-    val code = state.errorCode.orEmpty()
+    val code = state.noticeCode.orEmpty()
     val switchPlan = if (error.fix == ErrorFix.SWITCH_CLIENT) {
         clientSwitchPlan(state, LocalDate.now().dayOfWeek.value)
     } else null
@@ -698,7 +695,8 @@ private fun ErrorCard(error: ErrorInfo, state: TaskState, actions: AppActions, n
     }
     PanelCard(padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(M7Icons.Error, null, Modifier.size(22.dp), tint = scheme.error)
+            val level = error.event.level
+            Icon(level.icon, null, Modifier.size(22.dp), tint = level.tone.colors().accent)
             Spacer(Modifier.width(8.dp))
             Text(tr(error.title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         }
@@ -712,6 +710,9 @@ private fun ErrorCard(error: ErrorInfo, state: TaskState, actions: AppActions, n
                 ErrorFix.GUIDE -> TextButton({ navigator.open(SubPage.GUIDE) }) { Text(tr(R.string.open_guide)) }
                 ErrorFix.DEVELOPER_SETTINGS -> TextButton(actions.openDeveloperSettings) {
                     Text(tr(R.string.oplus_permission_monitoring_open_dev_settings))
+                }
+                ErrorFix.DISPLAY_SETTINGS -> TextButton(actions.openDisplaySettings) {
+                    Text(tr(R.string.honor_smart_resolution_open_settings))
                 }
                 ErrorFix.APP_SETTINGS -> TextButton(actions.openAppSettings) { Text(tr(R.string.open_app_settings)) }
                 ErrorFix.SETTINGS -> TextButton({ navigator.openTab(Tab.SETTINGS) }) { Text(tr(R.string.open_game_settings)) }

@@ -1073,6 +1073,22 @@ msgstr "設定ファイルの変更を検出し、自動で再読み込みしま
 msgid "配置加载失败"
 msgstr "設定の読み込みに失敗しました"
 
+#: app/main_window.py:603
+msgid "无法加载长夜主题，已保留当前主题。"
+msgstr "長夜テーマを読み込めなかったため、現在のテーマを維持しました。"
+
+#: app/main_window.py:1420 app/main_window.py:1422
+msgid "已切换界面语言"
+msgstr "表示言語を切り替えました"
+
+#: app/main_window.py:1570
+msgid "未能读取新配置，继续使用当前设置。请检查配置文件。"
+msgstr "新しい設定を読み込めなかったため、現在の設定を引き続き使用します。設定ファイルを確認してください。"
+
+#: app/main_window.py:1573
+msgid "无法加载长夜主题，已改为跟随系统。"
+msgstr "長夜テーマを読み込めなかったため、システムのテーマに切り替えました。"
+
 #: app/main_window.py:917
 msgid "启动成功(＾∀＾●)"
 msgstr "起動成功 (＾∀＾●)"
@@ -1957,8 +1973,8 @@ msgid "当前是最新版本(＾∀＾●)"
 msgstr "現在は最新バージョンです (＾∀＾●)"
 
 #: app/tools/check_update.py:285
-msgid "检测更新失败(╥╯﹏╰╥)"
-msgstr "更新確認に失敗しました (╥╯﹏╰╥)"
+msgid "检查更新失败，请稍后重试。"
+msgstr "更新の確認に失敗しました。後でもう一度お試しください。"
 
 #: app/tools/check_update.py:301
 msgid "正在检测更新"
@@ -2909,7 +2925,7 @@ msgid "碎星王虫"
 msgstr "砕星王虫"
 
 #: assets/config/instance_names.json
-msgid "蛀星的旧靥"
+msgid "蛀星的旧魇"
 msgstr "星を蝕む往日の悪夢"
 
 #: assets/config/instance_names.json
@@ -4835,6 +4851,18 @@ msgstr "更新ログはここに表示されます"
 msgid "请勿关闭此窗口，更新完成后会自动启动新版本"
 msgstr "このウィンドウを閉じないでください。更新完了後に新しいバージョンが自動起動します"
 
+#: module/update/helper_app.py:557
+msgid "Mirror酱 暂不可用，已改用 GitHub 下载"
+msgstr "MirrorChyan を利用できないため、GitHub からダウンロードしています"
+
+#: module/update/downloader.py:50
+msgid "下载中断，正在自动重试…"
+msgstr "ダウンロードが中断されました。自動で再試行しています…"
+
+#: module/update/downloader.py:51
+msgid "正在改用备用方式下载更新包…"
+msgstr "別の方法で更新パッケージをダウンロードしています…"
+
 #: module/update/update_engine.py:263
 msgid "正在下载更新包..."
 msgstr "更新パッケージをダウンロード中..."
@@ -4879,7 +4907,15 @@ msgstr "期待される SHA-256"
 msgid "实际 SHA-256"
 msgstr "実際の SHA-256"
 
-#: module/update/update_engine.py:368
+#: module/update/update_engine.py:400
+msgid "正在扫描更新文件..."
+msgstr "更新ファイルをスキャン中..."
+
+#: module/update/update_engine.py:658
+msgid "正在比对文件内容..."
+msgstr "ファイルの内容を比較中..."
+
+#: module/update/update_engine.py:641
 msgid "正在检测文件占用..."
 msgstr "ファイルの使用状況を確認中..."
 
@@ -6021,7 +6057,11 @@ msgstr "ゲーム内ログ"
 msgid "下次：{time}"
 msgstr "次回：{time}"
 
-#: module/update/version_check.py:331
+#: module/update/version_check.py:381 module/update/version_check.py:487
+msgid "更新接口未返回有效版本信息"
+msgstr "更新 API から有効なバージョン情報が返されませんでした。"
+
+#: module/update/version_check.py:380 module/update/version_check.py:487
 msgid "更新接口未返回有效版本信息，请稍后重试"
 msgstr "更新 API から有効なバージョン情報が返されませんでした。しばらくしてから再試行してください"
 
@@ -6034,27 +6074,27 @@ msgid "AI 助手"
 msgstr "AI アシスタント"
 
 #: module/search/setting_text.py:43
-msgid "复制一段提示词发给 DeepSeek Harness、Codex、Claude Code 等 AI 助手，让它学会操作三月七小助手"
+msgid "将提示词发给千问办公、WorkBuddy、豆包工作、DeepSeek Harness 等本地 AI 助手，让它操作三月七小助手"
 msgstr ""
-"DeepSeek Harness、Codex、Claude Code などの AI "
-"アシスタントに渡すプロンプトをコピーして、三月なのかアシスタントの操作方法を教えます"
+"プロンプトを DeepSeek Harness、Codex、Claude Code などのローカル AI "
+"アシスタントに送って、三月なのかアシスタントを操作できるようにします"
 
 #: app/content/settings/about.py
 #, python-brace-format
-msgid "复制一段提示词发给 DeepSeek Harness、Codex、Claude Code 等 AI 助手，让它学会操作{name}"
+msgid "将提示词发给千问办公、WorkBuddy、豆包工作、DeepSeek Harness 等本地 AI 助手，让它操作{name}"
 msgstr ""
-"DeepSeek Harness、Codex、Claude Code などの AI "
-"アシスタントに渡すプロンプトをコピーして、{name}の操作方法を教えます"
+"プロンプトを DeepSeek Harness、Codex、Claude Code などのローカル AI "
+"アシスタントに送って、{name}を操作できるようにします"
 
 #: app/tools/agent_prompt.py:16
 msgid ""
 "我在这台电脑上安装了「三月七小助手」（崩坏：星穹铁道自动化工具），版本 {version}，安装目录：{install_dir}\n"
-"请先阅读 {skill_file} ，按其中的说明帮我操作它。\n"
-"如果你支持 Skill（技能），请把文件夹 {skill_dir} 复制到你的用户级技能目录（例如 ~/.agents/skills/ 或 ~/.claude/skills/），以后就不需要我再提供这段说明。"
+"请先阅读 {skill_file} ，按其中的说明帮我操作它；如果当前无法访问本机文件或处于云端沙箱，请先提醒我切换到桌面端的本地模式。\n"
+"如果你支持 Skill（技能），请把文件夹 {skill_dir} 复制到你会加载的用户级技能目录（支持 ~/.agents/skills/ 时优先放这里，否则放到你自己的技能目录），以后就不需要我再提供这段说明。"
 msgstr ""
 "このパソコンには「三月なのかアシスタント」（崩壊：スターレイルの自動化ツール）バージョン {version} がインストールされています。インストール先：{install_dir}\n"
-"まず {skill_file} を読み、その説明に従って操作を手伝ってください。\n"
-"Skill（スキル）に対応している場合は、フォルダー {skill_dir} をユーザー用のスキルディレクトリ（例：~/.agents/skills/ または ~/.claude/skills/）にコピーしてください。次回からこの説明を渡す必要がなくなります。"
+"まず {skill_file} を読み、その説明に従って操作を手伝ってください。ローカルファイルにアクセスできない場合やクラウドサンドボックス環境にいる場合は、先にデスクトップアプリのローカルモードへ切り替えるよう案内してください。\n"
+"Skill（スキル）に対応している場合は、フォルダー {skill_dir} を実際に読み込まれるユーザー用のスキルディレクトリ（~/.agents/skills/ に対応していれば優先し、そうでなければ自身のスキルディレクトリ）にコピーしてください。次回からこの説明を渡す必要がなくなります。"
 
 #: app/setting_interface.py:3378
 msgid "粘贴给你的 AI 助手即可"
@@ -6546,9 +6586,10 @@ msgstr "タッチモードでは {method} は使えません。タッチ操作�
 msgid "触屏素材文件不存在：{path}"
 msgstr "タッチ用テンプレートファイルが見つかりません：{path}"
 
-#: module/config/platform.py:56
-msgid "无效的 control_backend：{value}，可选值为 local、cloud、adb"
-msgstr "control_backend の値 {value} は無効です。local、cloud、adb のいずれかを指定してください。"
+#: module/config/platform.py:96
+msgid "无效的 control_backend：{value}，可选值为 local、cloud、adb、playcover"
+msgstr ""
+"control_backend の値 {value} は無効です。local、cloud、adb、playcover のいずれかを指定してください。"
 
 #: module/config/platform.py:66
 msgid "无效的 ui_profile：{value}，可选值为 pc_1080、touch_720"
@@ -7059,6 +7100,46 @@ msgstr "1280×720、display {display}"
 #: app/card/adb_setting_cards.py:600
 msgid "停在登录界面，等待手动登录"
 msgstr "ログイン画面で停止中。手動ログインを待っています"
+
+#: app/run_interface.py:60
+msgid "游戏登录时网络异常，正在自动重试，请稍候。"
+msgstr "ゲームへのログイン中に通信エラーが発生しました。自動で再試行しています。しばらくお待ちください。"
+
+#: app/card/adb_setting_cards.py:654
+msgid "本次任务无法显示实时设备状态"
+msgstr "今回の実行中はデバイスの状態をリアルタイムで表示できません"
+
+#: app/card/adb_setting_cards.py:655
+msgid "不影响任务运行，可在运行页查看进度。"
+msgstr "タスクの実行には影響しません。進行状況は実行ページで確認できます。"
+
+#: app/card/adb_setting_cards.py:704
+msgid "游戏退出确认未能自动取消"
+msgstr "ゲームの終了確認を自動でキャンセルできませんでした"
+
+#: app/card/adb_setting_cards.py:706
+msgid "需要登录或安全验证"
+msgstr "ログインまたはセキュリティ認証が必要です"
+
+#: app/card/adb_setting_cards.py:708
+msgid "游戏窗口需要手动处理"
+msgstr "ゲーム画面での操作が必要です"
+
+#: app/tools/adb_service.py:298
+msgid "请在游戏退出确认框中选择取消，然后重新运行任务。"
+msgstr "ゲームの終了確認でキャンセルを選び、タスクを再実行してください。"
+
+#: app/tools/adb_service.py:300
+msgid "请在手机或模拟器上完成登录或安全验证，然后重新运行任务。"
+msgstr "スマートフォンまたはエミュレーターでログインまたはセキュリティ認証を済ませ、タスクを再実行してください。"
+
+#: app/tools/adb_service.py:301
+msgid "请打开游戏，检查并处理屏幕上的提示，然后重新运行任务。"
+msgstr "ゲームを開いて画面の案内に従って操作し、タスクを再実行してください。"
+
+#: app/card/adb_setting_cards.py:713
+msgid "游戏未能移回目标屏幕，正在重试"
+msgstr "ゲームを元の画面に戻せなかったため、再試行しています"
 
 #: app/card/adb_setting_cards.py:604
 msgid "在模拟器的其他窗口，正在移回"
@@ -8024,6 +8105,14 @@ msgstr "以前のアシスタントのフォルダーから、設定、アカウ
 #: app/data_settings.py:69 app/data_settings.py:85
 msgid "导出排查包"
 msgstr "診断用ファイルをエクスポート"
+
+#: app/data_settings.py:93
+msgid "已取消导出排查包"
+msgstr "診断用ファイルのエクスポートをキャンセルしました"
+
+#: app/data_settings.py:95
+msgid "排查包已保存，部分截图未能导出"
+msgstr "診断用ファイルを保存しましたが、一部のスクリーンショットを含められませんでした"
 
 #: app/data_settings.py:70
 msgid "导出脱敏设置、最近运行和最近失败的日志、失败记录与截图，以及崩溃、配置和桌面分身日志。分享前请检查截图。"
@@ -10206,10 +10295,6 @@ msgstr "検索語を変えるか、ログを添えて QQ グループで質問�
 #: app/help/side.py:255
 msgid "打开常见问题"
 msgstr "よくある質問を開く"
-
-#: app/help/side.py:265
-msgid "QQ 群"
-msgstr "QQ グループ"
 
 #: module/channel_catalog.py:37
 msgid "启用 Windows 通知"
@@ -13734,3 +13819,710 @@ msgstr "分身へウィンドウ切替ショートカットを送信できませ
 #: app/tools/desktop_twin.py:1206
 msgid "无法向分身发送显示桌面快捷键"
 msgstr "分身へデスクトップ表示ショートカットを送信できませんでした"
+
+#: module/content_pages.py:93
+msgid "打哪个"
+msgstr "挑戦先"
+
+#: module/settings_registry.py:112
+msgid "历战余响副本"
+msgstr "歴戦余韻のダンジョン"
+
+#: app/card/comboboxsettingcard2.py:42
+msgid "每周 3 次奖励都打这个副本"
+msgstr "週 3 回の報酬はすべてこのダンジョンで受け取ります"
+
+#: app/card/comboboxsettingcard2.py:70
+msgid "已启用培养目标：培养目标里有历战余响时打它，没有时才打这个"
+msgstr "育成目標が有効：育成目標に歴戦余韻があればそれに挑戦し、なければこれに挑戦します"
+
+#: app/card/comboboxsettingcard2.py:71
+msgid "已启用培养目标：培养目标里有历战余响时打它，没有时不打（这里还没选）"
+msgstr "育成目標が有効：育成目標に歴戦余韻があればそれに挑戦し、なければ挑戦しません（ここは未選択）"
+
+#: app/card/comboboxsettingcard2.py:73
+msgid "还没选副本，不会打历战余响"
+msgstr "ダンジョン未選択のため、歴戦余韻には挑戦しません"
+
+#: app/card/messagebox_custom.py:832
+msgid "历战余响在「任务 › 历战余响」里选"
+msgstr "歴戦余韻は「タスク › 歴戦余韻」で選びます"
+
+#: app/tools/adb_service.py:311
+msgid "检测到游戏已进入标题画面，但画面存在缩放或模糊导致无法识别按钮。请先彻底退出游戏后台，关闭系统省电模式、护眼模式、智能分辨率，以及手机自带游戏助手/游戏空间的分辨率调节、超分、低功耗画质选项（或将游戏移出游戏空间），再重新运行任务。"
+msgstr "タイトル画面には到達しましたが、画面のスケーリングやぼやけによりボタンを認識できませんでした。ゲームを完全終了し、省電力モード・アイケア・スマート解像度、およびゲームアシスタント／ゲームスペースの解像度調整・超解像・省電力画質をオフにする（またはゲームスペースから除外する）してから再試行してください。"
+
+#: module/game/adb_ready.py:386
+msgid "检测到游戏已进入标题画面，但后台画面存在缩放或模糊，导致无法识别「点击进入」。请彻底退出游戏后台后，关闭系统游戏助手/游戏空间的分辨率、超分、低功耗调节，以及省电模式、护眼模式或智能分辨率后再试"
+msgstr "タイトル画面には到達しましたが、仮想ディスプレイの画面がスケーリングまたはぼやけているため「クリックして入る」を認識できませんでした。ゲームを完全終了し、ゲームアシスタント／ゲームスペースの解像度・超解像・低電力設定や省電力・アイケア・スマート解像度をオフにしてから再試行してください。"
+
+#: module/game/adb.py:250
+msgid "检测到游戏切回手机主屏后跨屏重启，运行期间请不要直接从桌面打开游戏，可在小助手内查看画面"
+msgstr "ゲームが端末のメイン画面に戻って別画面で再起動されたことを検出しました。実行中はホーム画面から直接ゲームを開かず、アシスタント内で画面を確認してください"
+
+#: module/game/adb_cloud.py:397
+msgid "检测到云游戏大厅排版异常，无法确认免费时长，本次启动已中断，请彻底关闭云·星穹铁道后重试"
+msgstr "クラウドゲームのロビー画面でレイアウト異常を検出したため、無料時間を確認できませんでした。今回の起動を中断しました。クラウド版崩壊：スターレイルを完全終了してから再試行してください"
+
+#: module/game/adb_frame_health.py:225
+msgid "游戏隐藏任务长期停留在其他屏幕，未能进入后台虚拟屏，请彻底关闭游戏后台后重试"
+msgstr "ゲームの非表示タスクが長時間別の画面に残ったままで、バックグラウンド仮想画面へ移行できませんでした。ゲームのバックグラウンドを完全終了してから再試行してください"
+
+#: module/game/adb_ready.py:519
+msgid "游戏持续提示登录网络异常（{detail}），已自动确认 {count} 次仍未恢复，请检查网络或代理设置后重试"
+msgstr "ゲームでログインネットワーク異常（{detail}）が継続して表示され、{count} 回自動確認しても回復しませんでした。ネットワークまたはプロキシ設定を確認して再試行してください"
+
+#: module/game/adb_ready.py:611
+msgid "系统弹出了应用分身选择页，导致无法自动进入游戏，请关闭星铁应用分身或确认默认打开方式后重试"
+msgstr "システムのアプリクローン選択画面が表示されたため、自動でゲームを起動できませんでした。崩壊：スターレイルのデュアルアプリを無効にするか、既定の起動先を確認してから再試行してください"
+
+#: module/game/adb_ready.py:991
+msgid "小助手在后台运行时疑似被系统省电策略冻结（累计停顿约 {seconds} 秒），导致未能在时限内完成启动。请将小助手电池策略设为「无限制」并允许后台高耗电，或在启动游戏期间保持小助手在前台"
+msgstr "バックグラウンド実行中にシステムの省電力制御によってアシスタントが凍結された可能性があります（合計約 {seconds} 秒停止）。制限時間内に起動を完了できませんでした。アシスタントのバッテリー設定を「制限なし」にしてバックグラウンド動作を許可するか、ゲーム起動中はフォアグラウンドに保ってください"
+
+#: module/game/adb_ready.py:1105
+msgid "游戏正在下载或校验更新资源，未能在时限内进入主界面，请待游戏更新完成后重试"
+msgstr "ゲームが更新リソースをダウンロードまたは検証中のため、制限時間内にメイン画面へ入れませんでした。更新完了後に再試行してください"
+
+#: module/game/adb_sdk.py:193
+msgid "检测到游戏弹出登录或安全验证页面，需要手动处理，请在设备屏幕上完成登录后重试"
+msgstr "ゲームでログインまたはセキュリティ認証画面が表示されました。手動操作が必要なため、端末画面でログインを完了してから再試行してください"
+
+#: module/game/adb_sdk.py:203
+msgid "游戏自动登录界面长时间未完成，请在设备屏幕上检查登录状态后重试"
+msgstr "ゲームの自動ログイン画面が長時間完了しませんでした。端末画面でログイン状態を確認してから再試行してください"
+
+#: module/game/adb_sdk.py:215
+msgid "游戏弹出未自动关闭的登录或系统窗口，请在设备屏幕上处理后重试"
+msgstr "自動で閉じないログインまたはシステムウィンドウが表示されました。端末画面で対処してから再試行してください"
+
+#: app/run/report.py:46
+msgid "约 {count} 分钟"
+msgstr "約 {count} 分"
+
+#: app/run/report.py:46
+msgid "约 {count} 小时"
+msgstr "約 {count} 時間"
+
+#: app/run/report.py:54
+msgid "这次运行还没结束，结束后再上报。"
+msgstr "この実行はまだ終わっていません。終わってから報告してください。"
+
+#: app/run/report.py:56
+msgid "找不到这次运行的记录，可能已经被清理了。"
+msgstr "この実行の記録が見つかりません。削除された可能性があります。"
+
+#: app/run/report.py:60
+msgid "整理日志和截图时出错（{reason}），可以先导出排查包，上传到 GitHub Issues。"
+msgstr ""
+"ログと画像の準備中にエラーが発生しました（{reason}）。代わりに診断用ファイルを書き出して GitHub Issues にアップロードできます。"
+
+#: app/run/report.py:62
+msgid "没连上服务器，检查网络后再试。也可以先导出排查包，上传到 GitHub Issues。"
+msgstr ""
+"サーバーに接続できませんでした。ネットワークを確認して再試行するか、診断用ファイルを書き出して GitHub Issues にアップロードしてください。"
+
+#: app/run/report.py:65
+msgid "上报次数到上限了，{wait}后再试。也可以先导出排查包，上传到 GitHub Issues。"
+msgstr ""
+"報告できる回数の上限に達しました。{wait}後に再試行するか、診断用ファイルを書き出して GitHub Issues にアップロードしてください。"
+
+#: app/run/report.py:66
+msgid "上报次数到上限了，晚点再试。也可以先导出排查包，上传到 GitHub Issues。"
+msgstr ""
+"報告できる回数の上限に達しました。しばらくしてから再試行するか、診断用ファイルを書き出して GitHub Issues にアップロードしてください。"
+
+#: app/run/report.py:66
+msgid "点得太快了，过一分钟再试。"
+msgstr "操作が速すぎます。1 分ほど待ってから再試行してください。"
+
+#: app/run/report.py:68
+msgid "电脑时间不准，打开系统设置里的「自动设置时间」后再试。"
+msgstr "PC の時刻がずれています。Windows の設定で「時刻を自動的に設定する」をオンにしてから再試行してください。"
+
+#: app/run/report.py:72
+msgid "上报通道暂时关闭了，请先导出排查包，上传到 GitHub Issues。"
+msgstr "報告機能は一時的に停止中です。診断用ファイルを書き出して GitHub Issues にアップロードしてください。"
+
+#: app/run/report.py:74
+msgid "上报身份校验没通过，请先导出排查包，上传到 GitHub Issues。"
+msgstr "報告用の認証に失敗しました。診断用ファイルを書き出して GitHub Issues にアップロードしてください。"
+
+#: app/run/report.py:75
+msgid "上报失败（{reason}），稍后再试。也可以先导出排查包，上传到 GitHub Issues。"
+msgstr ""
+"報告に失敗しました（{reason}）。しばらくしてから再試行するか、診断用ファイルを書き出して GitHub Issues "
+"にアップロードしてください。"
+
+#: app/run/report.py:93
+msgid "小助手 {version}"
+msgstr "アシスタント {version}"
+
+#: app/run/report.py:94
+msgid "读不到电脑信息"
+msgstr "PC 情報を取得できません"
+
+#: app/run/report.py:99
+msgid "编号已复制"
+msgstr "番号をコピーしました"
+
+#: app/run/report.py:189
+msgid "已上报"
+msgstr "報告しました"
+
+#: app/run/report.py:189
+msgid "诊断编号 {code}"
+msgstr "診断番号 {code}"
+
+#: app/run/report.py:191
+msgid "复制编号"
+msgstr "番号をコピー"
+
+#: app/run/report.py:198
+msgid "上报没有完成"
+msgstr "報告できませんでした"
+
+#: app/run/report.py:209
+msgid "运行过一次任务后，就能把出错的那次发给开发者。"
+msgstr "タスクを一度実行すると、エラーが起きた実行を開発者に送れるようになります。"
+
+#: app/run/report.py:261
+msgid "点开放大查看"
+msgstr "クリックで拡大"
+
+#: app/run/report.py:262
+msgid "出错时的游戏画面"
+msgstr "エラー時のゲーム画面"
+
+#: app/run/report.py:376
+msgid "整张打码"
+msgstr "全体をぼかし済み"
+
+#: app/run/report.py:387
+msgid "正在遮挡截图里的 UID…"
+msgstr "画像の UID を隠しています…"
+
+#: app/run/report.py:400
+msgid "这次运行没有保存游戏画面"
+msgstr "この実行ではゲーム画面が保存されていません"
+
+#: app/run/report.py:449
+msgid "截图不可用"
+msgstr "スクリーンショットを利用できません"
+
+#: app/run/report.py:453
+msgid "这份报告未附带截图。"
+msgstr "このレポートにスクリーンショットは添付されていません。"
+
+#: app/run/report.py:465
+msgid "部分截图不可用，只能附带预览中的画面。"
+msgstr "一部のスクリーンショットを利用できないため、プレビューに表示されている画像のみ添付できます。"
+
+#: app/run/report.py:404
+msgid "出错时的游戏画面（{count} 张）"
+msgstr "エラー時のゲーム画面（{count} 枚）"
+
+#: app/run/report.py:410
+msgid "附带出错时的游戏画面"
+msgstr "エラー時のゲーム画面を添付"
+
+#: app/run/report.py:414
+msgid "UID 和个人资料已遮挡，点图可以放大检查。"
+msgstr "UID とプロフィールは隠してあります。画像をクリックすると拡大して確認できます。"
+
+#: app/run/report.py:414
+msgid "UID 和个人资料已遮挡，点图可以放大检查。有 {count} 张和登录有关或没能识别文字，整张打了码。"
+msgstr ""
+"UID とプロフィールは隠してあります。画像をクリックすると拡大して確認できます。{count} "
+"枚はログイン関連か文字を認識できなかったため、全体をぼかしています。"
+
+#: app/run/report.py:54
+msgid "这次运行"
+msgstr "この実行"
+
+#: app/run/report.py:189
+msgid "诊断编号"
+msgstr "診断番号"
+
+#: app/run/report.py:491
+msgid "如需反馈，带上这个编号，我们就能找到这次的记录。"
+msgstr "フィードバックする際はこの番号を添えてください。この報告を見つけられます。"
+
+#: app/run/report.py:491
+msgid "这次只需要日志和电脑信息，截图没有上传。"
+msgstr "今回はログと PC 情報だけで足りるため、画像はアップロードしていません。"
+
+#: app/run/report.py:521
+msgid "这次运行已经上报过"
+msgstr "この実行は報告済みです"
+
+#: app/run/report.py:1
+msgid "上报问题"
+msgstr "問題を報告"
+
+#: app/run/report.py:541
+msgid "把这次运行的日志、电脑信息和出错时的游戏画面发给开发者，不用再截图日志。"
+msgstr "この実行のログ、PC 情報、エラー時のゲーム画面を開発者に送ります。ログのスクリーンショットは不要です。"
+
+#: app/run/report.py:544
+msgid "会发送这些内容"
+msgstr "送信する内容"
+
+#: app/run/report.py:545
+msgid "运行日志"
+msgstr "実行ログ"
+
+#: app/run/report.py:545
+msgid "这次运行的全部记录和诊断详情"
+msgstr "この実行の全記録と診断の詳細"
+
+#: app/run/report.py:546
+msgid "电脑和小助手信息"
+msgstr "PC とアシスタントの情報"
+
+#: app/run/report.py:546
+msgid "正在读取…"
+msgstr "読み込み中…"
+
+#: app/run/report.py:547
+msgid "补充说明（选填）"
+msgstr "補足（任意）"
+
+#: app/run/report.py:550
+msgid "比如卡在了哪个界面、以前能不能正常用。不要填 QQ 号或手机号。"
+msgstr "例：どの画面で止まったか、以前は正常に動いていたか。QQ 番号や電話番号は書かないでください。"
+
+#: app/run/report.py:559
+msgid ""
+"不包含账号密码和手机号，账号名、文件路径会换成星号；游戏画面遮了 UID 和个人资料，介意的话可以不附带。上报的内容只有开发者能看到，日志和截图一般保存"
+" 30 天。"
+msgstr ""
+"パスワードと電話番号は含まれず、アカウント名とファイルパスは * に置き換えます。ゲーム画面の UID "
+"とプロフィールは隠してあり、気になる場合は添付しなくてもかまいません。報告の内容は開発者だけが見られ、ログと画像は通常 30 日間保存されます。"
+
+#: app/run/report.py:644
+msgid "正在上报…"
+msgstr "送信中…"
+
+#: app/run/report.py:644
+msgid "一键上报"
+msgstr "報告を送信"
+
+#: app/run/report.py:646
+msgid "关掉窗口也会接着上报，传完会提示编号。"
+msgstr "このウィンドウを閉じても送信は続き、完了すると番号が表示されます。"
+
+#: app/run/report.py:706
+msgid "上次上报未完成。点击「{action}」继续发送同一份报告。"
+msgstr "前回の送信は完了していません。「{action}」を押すと同じレポートの送信を再開します。"
+
+#: app/run/report.py:691
+msgid "正在上报（{done}/{total}）"
+msgstr "送信中（{done}/{total}）"
+
+#: app/run/history.py:363
+msgid "已上报 · {code}"
+msgstr "報告済み · {code}"
+
+#: app/run/history.py:364
+msgid "复制诊断编号"
+msgstr "診断番号をコピー"
+
+#: app/run/history.py:364
+msgid "把这次运行的日志和出错画面发给开发者"
+msgstr "この実行のログとエラー画面を開発者に送る"
+
+#: app/help/side.py:262
+msgid "换个说法搜索，或者直接上报问题"
+msgstr "検索語を変えるか、そのまま問題を報告してください。"
+
+#: app/run/report.py:58
+msgid "正在整理或上传另一份报告，等它完成后再试。"
+msgstr "別の報告を準備中または送信中です。終わってから再試行してください。"
+
+#: module/game/playcover_transport.py:119 module/game/playcover.py:175
+msgid "与 PlayCover 中游戏的连接已断开，游戏可能已退出或闪退"
+msgstr "PlayCover のゲームとの接続が切れました。ゲームが終了したかクラッシュした可能性があります。"
+
+#: module/game/playcover_transport.py:125
+msgid "MaaTools 没有在时限内应答，游戏可能正在加载或卡顿"
+msgstr "MaaTools が時間内に応答しませんでした。ゲームが読み込み中か、動作が重くなっている可能性があります。"
+
+#: module/game/playcover_transport.py:49
+msgid "PlayCover 运行方式仅支持 Apple Silicon 芯片的 Mac"
+msgstr "PlayCover での実行は Apple シリコン搭載の Mac でのみ利用できます。"
+
+#: module/game/playcover_transport.py:80
+msgid "启动 PlayCover 中的游戏失败：{error}"
+msgstr "PlayCover のゲームを起動できませんでした：{error}"
+
+#: module/game/playcover_transport.py:82
+msgid "未找到 PlayCover 中的星穹铁道（{bundle}），请先在 PlayCover 中安装并运行一次游戏"
+msgstr ""
+"PlayCover に崩壊：スターレイル（{bundle}）が見つかりません。先に PlayCover でインストールし、一度起動してください。"
+
+#: module/game/playcover_transport.py:148
+msgid "MaaTools 端口 {port} 未开启"
+msgstr "MaaTools のポート {port} が開いていません。"
+
+#: module/game/playcover_transport.py:161
+msgid "端口 {port} 上的服务不是 MaaTools，请确认 PlayCover 中设置的 MaaTools 端口没有被其他程序占用"
+msgstr ""
+"ポート {port} のサービスは MaaTools ではありません。PlayCover で設定した MaaTools "
+"のポートが他のプログラムに使われていないか確認してください。"
+
+#: module/game/playcover_transport.py:221
+msgid "MaaTools 返回了无效的数据，请确认使用的是带 MaaTools 的 PlayCover 版本"
+msgstr "MaaTools から無効なデータが返されました。MaaTools 付きの PlayCover を使用しているか確認してください。"
+
+#: module/automation/automation.py:311
+msgid "PlayCover 截图超时，未取得可用的游戏画面"
+msgstr "使用可能なゲーム画面を取得する前に PlayCover のスクリーンショットがタイムアウトしました。"
+
+#: module/automation/playcover_input.py:11
+msgid "PlayCover 后端不支持文本输入，请在游戏窗口中手动输入"
+msgstr "PlayCover バックエンドは文字入力に対応していません。ゲームウィンドウで手動で入力してください。"
+
+#: module/game/__init__.py:31
+msgid "PlayCover 模式不支持「{task}」，请使用本地或云游戏后端"
+msgstr "PlayCover モードでは「{task}」を実行できません。ローカルまたはクラウドゲームのバックエンドを使用してください。"
+
+#: module/game/playcover.py:70
+msgid "PlayCover 中没有安装星穹铁道，请先在 PlayCover 中安装并运行一次游戏"
+msgstr "PlayCover に崩壊：スターレイルがインストールされていません。先に PlayCover でインストールし、一度起動してください。"
+
+#: module/game/playcover.py:71
+msgid "PlayCover 中同时安装了国服和国际服的星穹铁道，无法判断要运行哪一个。请先只打开要运行的那一个，再启动小助手"
+msgstr ""
+"PlayCover "
+"に崩壊：スターレイルの中国本土版とグローバル版の両方がインストールされているため、どちらを実行するか判断できません。実行したい方だけを先に起動してから、アシスタントを開始してください。"
+
+#: module/game/playcover.py:82
+msgid ""
+"MaaTools 端口 {port} 上运行的是 {running}，不是星穹铁道（{bundle}）。请先关闭该应用，或在 PlayCover "
+"中为它设置其他 MaaTools 端口"
+msgstr ""
+"MaaTools のポート {port} で動作しているのは {running} "
+"で、崩壊：スターレイル（{bundle}）ではありません。そのアプリを終了するか、PlayCover で別の MaaTools "
+"ポートを設定してください。"
+
+#: module/game/playcover.py:87
+msgid ""
+"PlayCover 中的游戏分辨率为 {width}×{height}，需要 16:9。请在 PlayCover 的游戏设置中选择 1280×720 "
+"后重启游戏"
+msgstr ""
+"PlayCover のゲーム解像度が {width}×{height} です。16:9 が必要です。PlayCover のゲーム設定で 1280×720"
+" を選び、ゲームを再起動してください。"
+
+#: module/game/playcover.py:102
+msgid "PlayCover 中没有为星穹铁道开启 MaaTools。请在 PlayCover 中打开游戏设置，开启 MaaTools 后重新启动游戏"
+msgstr ""
+"PlayCover で崩壊：スターレイルの MaaTools が有効になっていません。PlayCover でゲーム設定を開き、MaaTools "
+"を有効にしてからゲームを再起動してください。"
+
+#: module/game/playcover.py:109
+msgid "PlayCover 后端需要设置 ui_profile: touch_720"
+msgstr "PlayCover バックエンドでは ui_profile: touch_720 を設定する必要があります。"
+
+#: module/game/playcover.py:144
+msgid "星穹铁道启动后又退出了。请先在 PlayCover 中手动启动一次游戏，确认可以正常进入"
+msgstr "崩壊：スターレイルが起動直後に終了しました。一度 PlayCover から手動でゲームを起動し、正常に入れることを確認してください。"
+
+#: module/game/playcover.py:152
+msgid ""
+"游戏已经运行，但连不上 MaaTools 端口 {port}。请确认安装的是带 MaaTools 的 PlayCover 版本，并在游戏设置中开启了 "
+"MaaTools"
+msgstr ""
+"ゲームは起動していますが、MaaTools のポート {port} に接続できません。MaaTools 付きの PlayCover "
+"をインストールし、ゲーム設定で MaaTools を有効にしているか確認してください。"
+
+#: module/game/playcover.py:156
+msgid "等待 PlayCover 中的星穹铁道启动超时"
+msgstr "PlayCover で崩壊：スターレイルの起動を待機中にタイムアウトしました。"
+
+#: module/game/playcover.py:168
+msgid "PlayCover 会话尚未启动，请先启动游戏"
+msgstr "PlayCover のセッションがまだ開始されていません。先にゲームを起動してください。"
+
+#: module/game/playcover.py:192
+msgid ""
+"星穹铁道的窗口被最小化或隐藏了，PlayCover "
+"在这种状态下不会更新画面，也收不到点击。请还原游戏窗口后重试；运行时窗口可以被其他窗口挡住或放在其他屏幕上，但不要最小化"
+msgstr ""
+"崩壊：スターレイルのウィンドウが最小化または非表示になっています。この状態では PlayCover "
+"は画面を更新せず、タップも受け付けません。ゲームウィンドウを元に戻してから再試行してください。実行中、ウィンドウは他のウィンドウに隠れていても別のディスプレイにあってもかまいませんが、最小化しないでください。"
+
+#: module/game/playcover.py:345
+msgid "PlayCover 后端不支持该操作：{command}"
+msgstr "PlayCover バックエンドはこの操作に対応していません：{command}"
+
+#: module/game/playcover.py:406
+msgid "已连续多次点按标题界面仍无响应，请检查游戏是否有弹窗挡住画面，并确认 PlayCover 中该游戏的键位映射已关闭"
+msgstr ""
+"タイトル画面を何度タップしても反応がありません。ポップアップが画面を覆っていないか確認し、PlayCover "
+"でこのゲームのキーマッピングがオフになっていることを確認してください。"
+
+#: module/game/playcover.py:408
+msgid ""
+"检测到游戏已进入标题画面，但画面存在缩放或模糊，导致无法识别「点击进入」。请在 PlayCover 的游戏设置中把分辨率设为 1280×720 "
+"后重启游戏"
+msgstr ""
+"ゲームはタイトル画面に入っていますが、画面が拡大縮小されているかぼやけているため「クリックして入る」を認識できません。PlayCover "
+"のゲーム設定で解像度を 1280×720 にしてからゲームを再起動してください。"
+
+#: module/game/playcover.py:411
+msgid "PlayCover 中的星穹铁道启动超时，请在游戏窗口中检查是否需要登录或更新游戏"
+msgstr ""
+"PlayCover の崩壊：スターレイルの起動がタイムアウトしました。ゲームウィンドウでログインやアップデートが必要になっていないか確認してください。"
+
+#: module/game/playcover.py:499
+msgid "PlayCover 后端暂不支持复制文本"
+msgstr "PlayCover バックエンドはまだテキストのコピーに対応していません。"
+
+#: module/overview/history.py:147
+msgid "运行超时，请查看日志或调整超时时间。"
+msgstr "実行がタイムアウトしました。ログを確認するか、制限時間を調整してください。"
+
+#: module/overview/history.py:151
+#, python-brace-format
+msgid "已完成 {done} 项，{failed} 项失败。"
+msgstr "{done} 件完了し、{failed} 件失敗しました。"
+
+#: module/overview/snapshot.py:71
+msgid "本次任务已跳过"
+msgstr "今回のタスクをスキップしました"
+
+#: module/overview/plan.py:19
+msgid "每日实训奖励"
+msgstr "デイリートレーニング報酬"
+
+#: app/card/playcover_setting_cards.py:10
+msgid "逐项检查这台 Mac 能不能通过 PlayCover 运行，不会启动游戏"
+msgstr "この Mac で PlayCover を使って実行できるかを項目ごとに確認します。ゲームは起動しません"
+
+#: app/content/backend.py:27
+msgid "PlayCover"
+msgstr "PlayCover"
+
+#: app/content/backend.py:38
+msgid "在 Mac 上运行 iOS 版游戏。"
+msgstr "Mac で iOS 版のゲームを実行します。"
+
+#: app/content/settings/run_mode.py:175
+msgid "环境检查会连接游戏，请等任务结束后再检查"
+msgstr "環境チェックはゲームに接続します。タスクが終わってから確認してください"
+
+#: app/main_window.py:1721
+msgid "PlayCover 不需要单独启动游戏"
+msgstr "PlayCover ではゲームを個別に起動する必要はありません"
+
+#: app/main_window.py:1722
+msgid "运行任务时会自动在后台启动游戏，也可以直接在 PlayCover 中打开"
+msgstr "タスク実行時にゲームはバックグラウンドで自動起動します。PlayCover から直接開くこともできます"
+
+#: app/pages/run_mode.py:168
+msgid "这台电脑不能使用「{name}」运行方式，请重新选择。"
+msgstr "このコンピューターでは「{name}」は使えません。実行方法を選び直してください。"
+
+#: app/setup/dialog.py:237
+msgid "PlayCover、云游戏或安卓设备"
+msgstr "PlayCover、クラウドゲーム、Android 端末"
+
+#: app/setup/steps.py:31
+msgid "在 Mac 上运行 iOS 版游戏，不占用鼠标，游戏窗口可以被遮挡"
+msgstr "Mac で iOS 版を実行します。マウスは使わず、ゲームウィンドウが他のウィンドウに隠れていても動作します"
+
+#: app/setup/steps.py:32
+msgid "实验性功能，只支持清体力、每日实训、领取奖励和历战余响"
+msgstr "試験機能です。開拓力消化、デイリー訓練、報酬受け取り、歴戦余韻にのみ対応しています"
+
+#: app/setup/steps.py:33
+msgid "需要支持 MaaTools 的 PlayCover 版本，任务期间游戏窗口不能最小化"
+msgstr "MaaTools に対応した PlayCover が必要です。タスク中はゲームウィンドウを最小化しないでください"
+
+#: app/setup/steps.py:441
+msgid "安装支持 MaaTools 的 PlayCover 版本（hguandl/PlayCover），在其中安装星穹铁道 iOS 版并手动登录一次"
+msgstr ""
+"MaaTools 対応の PlayCover（hguandl/PlayCover）をインストールし、その中に崩壊：スターレイル iOS "
+"版を入れて一度手動でログインしてください"
+
+#: app/setup/steps.py:442
+msgid "在 PlayCover 中右键游戏 › 设置，开启 MaaTools，分辨率选 1280×720，关闭键位映射"
+msgstr ""
+"PlayCover でゲームを右クリック › 設定から MaaTools を有効にし、解像度を 1280×720 "
+"にしてキーマッピングをオフにしてください"
+
+#: app/setup/steps.py:443
+msgid "运行任务时会自动在后台启动游戏；国服和国际服都装了时，请先打开要运行的那一个"
+msgstr "タスク実行時にゲームはバックグラウンドで自動起動します。中国版とグローバル版の両方がある場合は、使う方を先に開いてください"
+
+#: app/setup/steps.py:472
+msgid "准备 PlayCover"
+msgstr "PlayCover の準備"
+
+#: app/setup/steps.py:482
+msgid "小助手通过 PlayCover 的 MaaTools 接口截图和点击，不需要选择游戏路径。"
+msgstr "アシスタントは PlayCover の MaaTools を通じてスクリーンショットとタップを行います。ゲームのパスは不要です。"
+
+#: app/tools/playcover_service.py:22
+msgid "芯片"
+msgstr "チップ"
+
+#: app/tools/playcover_service.py:25
+msgid "MaaTools"
+msgstr "MaaTools"
+
+#: app/tools/playcover_service.py:33
+msgid "仅支持 Apple Silicon"
+msgstr "Apple Silicon のみ対応"
+
+#: app/tools/playcover_service.py:35
+msgid "没有找到 PlayCover"
+msgstr "PlayCover が見つかりません"
+
+#: app/tools/playcover_service.py:38
+msgid "PlayCover 中没有安装星穹铁道"
+msgstr "PlayCover に崩壊：スターレイルがインストールされていません"
+
+#: app/tools/playcover_service.py:45
+msgid "没有读到 PlayCover 中的游戏设置，将按默认端口 1717 连接"
+msgstr "PlayCover のゲーム設定を読み込めませんでした。既定のポート 1717 で接続します"
+
+#: app/tools/playcover_service.py:45
+msgid "请在 PlayCover 中打开这个游戏的设置，确认已开启 MaaTools"
+msgstr "PlayCover でこのゲームの設定を開き、MaaTools が有効になっているか確認してください"
+
+#: app/tools/playcover_service.py:48
+msgid "没有开启"
+msgstr "無効"
+
+#: app/tools/playcover_service.py:48
+msgid ""
+"请在 PlayCover 中右键游戏 › 设置，开启 MaaTools 后完全退出并重新打开游戏。设置里没有 MaaTools 时，说明当前 "
+"PlayCover 不是支持 MaaTools 的版本"
+msgstr ""
+"PlayCover でゲームを右クリック › 設定から MaaTools を有効にし、ゲームを完全に終了してから開き直してください。設定に "
+"MaaTools がない場合、この PlayCover は MaaTools に対応していません"
+
+#: app/tools/playcover_service.py:51
+msgid "已开启，端口 {port}"
+msgstr "有効、ポート {port}"
+
+#: app/tools/playcover_service.py:71
+msgid "这台电脑不是 Apple Silicon 芯片的 Mac"
+msgstr "このコンピューターは Apple Silicon 搭載の Mac ではありません"
+
+#: app/tools/playcover_service.py:72
+msgid "PlayCover 运行方式仅支持 Apple Silicon 芯片的 Mac，请改用云·星穹铁道或安卓设备"
+msgstr ""
+"PlayCover は Apple Silicon 搭載の Mac でのみ使えます。クラウド・崩壊：スターレイルか Android "
+"デバイスを使ってください"
+
+#: app/tools/playcover_service.py:74
+msgid "Apple Silicon"
+msgstr "Apple Silicon"
+
+#: app/tools/playcover_service.py:78
+msgid "请安装支持 MaaTools 的 PlayCover 版本（hguandl/PlayCover），并在其中安装星穹铁道 iOS 版"
+msgstr ""
+"MaaTools 対応の PlayCover（hguandl/PlayCover）をインストールし、その中に崩壊：スターレイル iOS "
+"版を入れてください"
+
+#: app/tools/playcover_service.py:80
+msgid "已安装"
+msgstr "インストール済み"
+
+#: app/tools/playcover_service.py:89
+msgid "国服和国际服都已安装"
+msgstr "中国版とグローバル版の両方がインストールされています"
+
+#: app/tools/playcover_service.py:89
+msgid "运行任务前，请先打开要运行的那一个"
+msgstr "タスクを実行する前に、使う方を先に開いてください"
+
+#: app/tools/playcover_service.py:92
+msgid "{client}：{detail}"
+msgstr "{client}：{detail}"
+
+#: app/tools/playcover_service.py:95
+msgid "游戏没有运行，打开要运行的那一个游戏后可以检查连接"
+msgstr "ゲームが起動していません。使う方のゲームを開くと接続を確認できます"
+
+#: app/tools/playcover_service.py:98
+msgid "{client}（{bundle}），正在运行"
+msgstr "{client}（{bundle}）、実行中"
+
+#: app/tools/playcover_service.py:98
+msgid "{client}（{bundle}）"
+msgstr "{client}（{bundle}）"
+
+#: app/tools/playcover_service.py:106
+msgid "游戏没有运行。运行任务时会自动在后台启动游戏"
+msgstr "ゲームは起動していません。タスク実行時にバックグラウンドで自動起動します"
+
+#: app/tools/playcover_service.py:107
+msgid "想现在检查连接，可以先在 PlayCover 中打开游戏，再重新检查"
+msgstr "今すぐ接続を確認するには、PlayCover でゲームを開いてから再チェックしてください"
+
+#: app/tools/playcover_service.py:114
+msgid "开启 MaaTools 或修改端口后，需要完全退出游戏再重新打开"
+msgstr "MaaTools を有効にしたりポートを変更したりした後は、ゲームを完全に終了してから開き直してください"
+
+#: app/tools/playcover_service.py:117
+msgid "已连接，画面 {width}×{height}，MaaTools 协议 v{version}"
+msgstr "接続済み、画面 {width}×{height}、MaaTools プロトコル v{version}"
+
+#: app/tools/playcover_service.py:120
+msgid "游戏窗口已最小化。运行任务前请还原窗口；窗口可以被遮挡或放在其他屏幕，但不能最小化"
+msgstr ""
+"ゲームウィンドウが最小化されています。タスク実行前に元に戻してください。ウィンドウは隠れていても別の画面にあっても構いませんが、最小化はできません"
+
+#: app/tools/playcover_service.py:122
+msgid "截图会缩放到 1280×720，建议在 PlayCover 的游戏设置中把分辨率设为 1280×720"
+msgstr ""
+"スクリーンショットは 1280×720 に縮小されます。PlayCover のゲーム設定で解像度を 1280×720 にすることをおすすめします"
+
+#: app/pages/run_mode.py:16
+msgid "仅 Apple Silicon"
+msgstr "Apple Silicon のみ"
+
+#: app/pages/run_mode.py:18
+msgid "通过 PlayCover 在 Mac 上运行 iOS 版游戏，支持清体力、每日实训、领奖和历战余响。"
+msgstr "PlayCover で Mac 上の iOS 版を実行します。開拓力消化、デイリー訓練、報酬受取、歴戦余韻に対応しています。"
+
+#: app/tools/playcover_service.py:90
+msgid "国服和国际服正在同时运行"
+msgstr "中国版とグローバル版の両方が同時に起動しています"
+
+#: app/tools/playcover_service.py:90
+msgid "请先关闭不需要的那一个，只保留要运行的游戏"
+msgstr "使わない方を閉じ、実行したいゲームだけを残してください"
+
+#: app/tools/playcover_service.py:91
+msgid "两个游戏正在同时运行，只保留一个后可以检查连接"
+msgstr "両方のゲームが同時に起動しています。1 つだけ残すと接続を確認できます"
+
+#: module/accounts/reasons.py:5
+msgid "本周期已完成"
+msgstr "今周期はすでに完了しています"
+
+#: module/docs/catalog.py:31
+msgid "PlayCover（macOS）"
+msgstr "PlayCover（macOS）"
+
+#: app/main_window.py:518
+msgid "这是运行在桌面分身中的小助手。分身内固定使用本地客户端与前台模式，也不执行任务完成后的关机等操作"
+msgstr ""
+"デスクトップ分身内で実行中のアシスタントです。分身内では常にローカルクライアントとフォアグラウンドモードを使い、タスク完了後のシャットダウンなども実行しません"
+
+#: app/content/account_model.py:355
+msgid "账号设置已保存，但读取最新账号配置失败，请稍后重试"
+msgstr "アカウント設定は保存されましたが、最新のアカウント設定の読み込みに失敗しました。しばらくしてからもう一度お試しください"
+
+#: app/main_window.py:1303
+msgid "账号配置同步失败"
+msgstr "アカウント設定の同期に失敗しました"
+
+#: app/content/account_model.py:372
+msgid "读取最新账号配置失败，已暂停账号相关编辑和任务启动，请稍后重试"
+msgstr "最新のアカウント設定の読み込みに失敗したため、アカウント関連の編集とタスク開始を一時停止しました。しばらくしてから再試行してください"
