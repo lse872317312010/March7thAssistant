@@ -4679,6 +4679,7 @@ class CurrencyWars:
             self.battle_deadline = time.monotonic() + BATTLE_SECONDS
         auto_enabled = game_option_enabled(cfg, "auto_battle_detect_enable")
         off_frames = 0
+        warned_auto = False
         next_context = None
 
         def mark_auto():
@@ -4708,6 +4709,11 @@ class CurrencyWars:
                         self._tap(frame, ui.AUTO_TOGGLE, enable_auto=True, before_click=mark_auto)
                     except CurrencyWarsActionUnready as error:
                         log.debug(f"自动战斗输入尚未发出：{error}")
+                elif (off_frames >= 2 and auto_enabled and not warned_auto
+                      and self.battle_auto_attempts >= MAX_AUTO_ATTEMPTS
+                      and retry_at is not None and time.monotonic() >= retry_at):
+                    warned_auto = True
+                    log.warning("两次点击后仍检测到自动战斗关闭，请手动开启右上角自动战斗并保留截图")
                 elif off_frames == 2 and not auto_enabled:
                     log.warning("游戏自动战斗已关闭，等待当前战斗结束")
             elif frame.page == Page.BATTLE:
