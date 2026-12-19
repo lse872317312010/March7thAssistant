@@ -3,31 +3,7 @@ name: Android CI
 on:
   workflow_dispatch:
   push:
-    branches: [main, feature/android-desktop-parity, build/s2-auto-r25]
-    paths: &android_paths
-      - 'Android/**'
-      - 'module/**'
-      - 'tasks/**'
-      - 'tests/test_tasks/test_android_package.py'
-      - 'utils/**'
-      - 'assets/config/**'
-      - 'assets/images/share/**'
-      - 'assets/images/purefiction/battle_speed.png'
-      - 'assets/locales/**'
-      - 'tools/i18n/**'
-      - 'tools/kitchen_controls.py'
-      - 'tools/kitchen_touch_controls.py'
-      - 'tools/kitchen_adb_controls.py'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - 'assets/touch_720/**'
-      - 'README.md'
-      - 'LICENSE'
-      - '.github/workflows/11.android.yml'
-      - '.github/scripts/verify-android-apk.sh'
-  pull_request:
-    branches: [main, build/s2-r24-baseline]
-    paths: *android_paths
+    branches: [build/s2-auto-r25]
   workflow_call:
     inputs:
       version-code:
@@ -126,6 +102,17 @@ jobs:
             refresh=(--refresh-dependencies)
           done
 
+      - name: Verify debug APK and embedded r25 scripts
+        if: ${{ !inputs.version-code }}
+        env:
+          TOOLS: ${{ steps.sdk.outputs.tools }}
+        run: |
+          apk=Android/app/build/universal/outputs/apk/debug/app-debug.apk
+          "$TOOLS/apksigner" verify --verbose "$apk"
+          unzip -p "$apk" assets/project.zip > "$RUNNER_TEMP/r25.zip"
+          for path in tasks/touch/currency_wars.py tasks/weekly/currency_wars.py; do
+            unzip -p "$RUNNER_TEMP/r25.zip" "$path" | cmp - "$path"
+          done
       - name: Record CI package provenance
         if: ${{ !inputs.version-code }}
         working-directory: Android
@@ -218,11 +205,7 @@ jobs:
           overwrite: true
 
   publish-r25:
-    if: >-
-      github.ref == 'refs/heads/build/s2-auto-r25' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-       github.head_ref == 'build/s2-auto-r25' && github.base_ref == 'build/s2-r24-baseline' &&
-       github.event.pull_request.base.sha == '0e685ea566f233684c44bef5a03b5a6dd307a837')
+    if: github.ref == 'refs/heads/build/s2-auto-r25' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -239,4 +222,8 @@ jobs:
           (cd output && sha256sum -c ci-sha256sums.txt)
           cp output/app/build/universal/outputs/apk/debug/app-debug.apk March7th-S2-r25-debug.apk
           sha256sum March7th-S2-r25-debug.apk > SHA256SUMS
-          gh release create android-s2-r25-debug March7th-S2-r25-debug.apk SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$TARGET" --prerelease --title "三月七助手 S2 r25 自动战斗测试版" --notes "新增手机自动战斗关闭提示多尺寸识别。调试签名，可能无法覆盖 r24。尚未验证真机。"
+          gh release create android-s2-r25-debug --draft March7th-S2-r25-debug.apk SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$TARGET" --prerelease --title "三月七助手 S2 r25 自动战斗测试版" --notes "新增手机自动战斗关闭提示多尺寸识别。调试签名，可能无法覆盖 r24。尚未验证真机。"
+          gh release download android-s2-r25-debug --repo "$GITHUB_REPOSITORY" --dir check
+          cmp SHA256SUMS check/SHA256SUMS
+          (cd check && sha256sum -c SHA256SUMS)
+          gh release edit android-s2-r25-debug --repo "$GITHUB_REPOSITORY" --draft=false
