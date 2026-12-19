@@ -218,7 +218,7 @@ jobs:
           overwrite: true
 
   publish-r25:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/build/s2-auto-r25'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/build/s2-auto-r25'
     needs: build
     runs-on: ubuntu-latest
     permissions:
