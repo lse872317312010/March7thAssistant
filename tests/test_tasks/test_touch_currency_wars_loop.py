@@ -682,3 +682,7 @@ def test_auto_hint_native_scale_and_position(scale):
     assert not touch.TouchFrame(image.copy(), ()).auto_off
     image.paste(patch, (10, 570))
     assert touch.TouchFrame(image, ()).auto_off
+
+
+def test_blank_touch_battle_does_not_request_auto_toggle():
+    assert not touch.TouchFrame(Image.new("RGB", (1280, 720)), ()).auto_off
