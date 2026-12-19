@@ -26,7 +26,7 @@ on:
       - '.github/workflows/11.android.yml'
       - '.github/scripts/verify-android-apk.sh'
   pull_request:
-    branches: [main]
+    branches: [main, build/s2-r24-baseline]
     paths: *android_paths
   workflow_call:
     inputs:
@@ -161,7 +161,7 @@ jobs:
       # Test the embedded source, not a reconstruction from the checkout.
       # Keep the debug artifact available for diagnosis even if this check fails.
       - name: Install Qt libraries and test touch controls
-        if: github.ref == 'refs/heads/build/s2-auto-r25'
+        if: github.ref == 'refs/heads/build/s2-auto-r25' || github.head_ref == 'build/s2-auto-r25'
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
@@ -218,7 +218,11 @@ jobs:
           overwrite: true
 
   publish-r25:
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/build/s2-auto-r25'
+    if: >-
+      github.ref == 'refs/heads/build/s2-auto-r25' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'build/s2-auto-r25' && github.base_ref == 'build/s2-r24-baseline' &&
+       github.event.pull_request.base.sha == '0e685ea566f233684c44bef5a03b5a6dd307a837')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -230,7 +234,9 @@ jobs:
           path: output
       - env:
           GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
+          (cd output && sha256sum -c ci-sha256sums.txt)
           cp output/app/build/universal/outputs/apk/debug/app-debug.apk March7th-S2-r25-debug.apk
           sha256sum March7th-S2-r25-debug.apk > SHA256SUMS
-          gh release create android-s2-r25-debug March7th-S2-r25-debug.apk SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "三月七助手 S2 r25 自动战斗测试版" --notes "新增手机自动战斗关闭提示多尺寸识别。调试签名，可能无法覆盖 r24。尚未验证真机。"
+          gh release create android-s2-r25-debug March7th-S2-r25-debug.apk SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$TARGET" --prerelease --title "三月七助手 S2 r25 自动战斗测试版" --notes "新增手机自动战斗关闭提示多尺寸识别。调试签名，可能无法覆盖 r24。尚未验证真机。"
