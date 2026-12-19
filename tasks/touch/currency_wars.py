@@ -16,6 +16,33 @@ from utils.pause import pause_ctl
 
 
 class TouchFrame(Frame):
+    @cached_property
+    def auto_off(self):
+        # Match the lower-left hint before the 720p -> 1080p interpolation.
+        import cv2
+        import numpy as np
+
+        if self.image.size != (1280, 720):
+            return None
+        original = super().auto_off
+        if original:
+            return True
+        try:
+            hint = template("share/base/not_auto.png")
+            roi = np.asarray(self.image.crop((0, 564, 168, 712)).convert("RGB"))
+            for scale in (2 / 3, 5 / 6, 1.0):
+                target = cv2.resize(hint, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                h, w = target.shape[:2]
+                if h > roi.shape[0] or w > roi.shape[1] or not np.any(np.ptp(target, axis=(0, 1))):
+                    continue
+                scores = cv2.matchTemplate(roi, target, cv2.TM_CCOEFF_NORMED)
+                if cv2.minMaxLoc(scores)[1] >= 0.92:
+                    return True
+        except (OSError, cv2.error) as error:
+            log.debug(f"触屏自动战斗提示识别失败：{error}")
+            return None
+        return original
+
     encounter_centers = (594, 1326)
     rechecked_exit = False
     active_exit_settle_area = recognition.EXIT_SETTLE.area

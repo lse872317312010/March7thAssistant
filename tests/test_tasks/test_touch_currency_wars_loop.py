@@ -671,3 +671,14 @@ def test_equipment_uses_the_slots_beside_the_compact_recommend_button():
     for x, y in frame.equipped_centers:
         draw.rectangle((x / 1.5, (y - 26) / 1.5, (x + 24) / 1.5, (y + 26) / 1.5), fill="white")
     assert touch.TouchFrame(image, compact).equipment_full()
+
+@pytest.mark.parametrize("scale", [2 / 3, 5 / 6, 1.0])
+def test_auto_hint_native_scale_and_position(scale):
+    import cv2
+    hint = touch.template("share/base/not_auto.png")
+    patch = Image.fromarray(cv2.resize(hint, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
+    image = Image.new("RGB", (1280, 720))
+    image.paste(patch, (600, 300))
+    assert not touch.TouchFrame(image.copy(), ()).auto_off
+    image.paste(patch, (10, 570))
+    assert touch.TouchFrame(image, ()).auto_off
