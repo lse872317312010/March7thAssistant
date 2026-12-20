@@ -27,11 +27,11 @@ class SharedRunResultTest {
 
     @Test fun currencyWarsKeepsConfirmedWinsWhenTheLoopStopsOrFails() {
         val summary = "货币战争已胜利 2 局"
-        val wars = TaskState(task = TaskId.CURRENCY_WARS)
+        val wars = TaskState(task = TaskId.CURRENCY_WARS_LOOP)
         for ((code, phase) in listOf("stopped" to TaskPhase.STOPPED, "task_failed" to TaskPhase.FAILED)) {
             val result = wars.withRunResult(code, false, summary)
             assertEquals(phase, result.phase)
-            assertEquals(TaskId.CURRENCY_WARS, result.copy(task = TaskId.POWER).runTask)
+            assertEquals(TaskId.CURRENCY_WARS_LOOP, result.copy(task = TaskId.POWER).runTask)
             assertEquals(summary, result.summary)
             assertEquals(null, TaskState(task = TaskId.POWER).withRunResult(code, false, summary).summary)
         }

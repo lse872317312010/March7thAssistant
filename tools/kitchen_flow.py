@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from utils import paths
 from utils.autoplot_config import Crop, Img, Threshold
 from utils.image_utils import ImageUtils
 from tools.kitchen_controls import CookingAction, production_action, send_desktop_action
@@ -166,6 +167,10 @@ def _shop_offers(image, maxed: set | None = None) -> list[tuple[int | None, Shop
 
 # 窗口和截图恢复后持续可用这么多秒，下一次恢复重新计时。
 GAME_STABLE_SECONDS = 15.0
+# 页面转场或场景加载期间等待可执行操作的上限（低速磁盘加载可能超过 1 分钟）。
+UNCERTAIN_PAGE_SECONDS = 120
+# 终局后前往「神的甜品店」的入口总时限（含传送加载、对话与进店加载）。
+THEME_ENTRY_MAX_SECONDS = 360
 
 
 def _known_goal(value: int | None) -> int | None:
@@ -323,7 +328,7 @@ def _finish_tofu_intro(snapshot, directory: Path) -> None:
         snapshot = read_after(
             "e", lambda image: _tofu_plate_state(image)[1] == index, f"未确认第 {index} 块油豆腐落盘",
         )
-        _save_sample(snapshot[1][0], directory / f"recipe-tofu-{index}.jpg")
+        _save_sample(snapshot[1][0], directory / f"recipe-tofu-{index}.jpg", progress=True)
     if send_desktop_action(_send_input, CookingAction.FINISH_PLATE, duration=.085) is False:
         raise _PageActionUnconfirmed("豆豆豆教学未能添加白巧片")
     time.sleep(.35)
@@ -340,7 +345,7 @@ def _finish_tofu_intro(snapshot, directory: Path) -> None:
         if other != hwnd:
             raise RuntimeError("游戏窗口已变化，已停止教学操作")
         if not _tofu_intro_order(image) and _tofu_plate_state(image)[1] == 0:
-            _save_sample(image, directory / "recipe-tofu-served.jpg")
+            _save_sample(image, directory / "recipe-tofu-served.jpg", progress=True)
             return
     raise _PageActionUnconfirmed("游戏未确认豆豆豆教学出餐")
 
@@ -357,7 +362,7 @@ def _upgrade_shop(log, directory: Path | None = None, status: dict | None = None
         nonlocal shots
         if directory is not None:
             shots += 1
-            _save_sample(image, directory / f"shop-{shots:02d}-{reason}.jpg")
+            _save_sample(image, directory / f"shop-{shots:02d}-{reason}.jpg", progress=reason == "prices")
 
     def shop_frame():
         snapshot = capture_game()
@@ -567,11 +572,7 @@ def identify_page(image) -> KitchenPage:
 
 @cache
 def _dialog_template(path: str):
-    if getattr(sys, "frozen", False):
-        root = Path(sys.executable).resolve().parent
-    else:
-        root = Path(__file__).resolve().parents[1]
-    return ImageUtils.read_image(root / path)
+    return ImageUtils.read_image(paths.resource_dir() / path)
 
 
 def _has_dialog_controls(image: Image.Image) -> bool:
@@ -792,7 +793,7 @@ def run_flow(directory: Path, *, max_minutes: int = 30, wait_for_game: int = 30,
             time.sleep(.35)
             continue
         if action is None:
-            if time.monotonic() - uncertain_since > (30 if opening else 20):
+            if time.monotonic() - uncertain_since > UNCERTAIN_PAGE_SECONDS:
                 _save_sample(image, directory / "unknown-page.jpg")
                 raise RuntimeError(f"当前页面：{page.description()}，等待可执行操作超时，已保存截图")
             time.sleep(.25 if opening else .4)
@@ -913,7 +914,12 @@ def run_flow(directory: Path, *, max_minutes: int = 30, wait_for_game: int = 30,
                     log("欢闹厨房终局已通过，前往「神的甜品店」和幻太子对话并营业一轮")
                     from tools.kitchen_entry import enter_kitchen
                     try:
-                        enter_kitchen(directory / "theme-entry", wait_for_game=wait_for_game, log=log, max_seconds=180)
+                        enter_kitchen(
+                            directory / "theme-entry",
+                            wait_for_game=wait_for_game,
+                            log=log,
+                            max_seconds=THEME_ENTRY_MAX_SECONDS,
+                        )
                     except RuntimeError as error:
                         log(f"未能自动进入神的甜品店：{error}。主线已完成，请手动和幻太子对话后营业一轮")
                         return False
@@ -933,7 +939,7 @@ def run_flow(directory: Path, *, max_minutes: int = 30, wait_for_game: int = 30,
             log(f"{error}，重新识别当前页面")
 
         if page.guide_page is not None and action != last_action:
-            _save_sample(image, directory / f"recipe-guide-{page.guide_page}.jpg")
+            _save_sample(image, directory / f"recipe-guide-{page.guide_page}.jpg", progress=True)
         attempts[action] += 1
         stalled_since = None
         uncertain_since = time.monotonic()

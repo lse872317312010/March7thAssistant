@@ -231,7 +231,9 @@ class TouchFrame(Frame):
         title = self.find("角色详情", area=(25, 800, 1895, 1060))
         if observed_point(self, title) is None:
             return None
-        role = self.find("前台", "后台", "前后台", area=(260, 88, 1690, 462))
+        # 站位前的黑白方块有时和文字合并，被识别为“日”。仍要求整行唯一。
+        role = self.find("前台", "后台", "前后台", "日前台", "日后台", "日前后台",
+                         area=(260, 88, 1690, 462))
         if observed_point(self, role) is None:
             return None
         x, y = role.point
@@ -273,7 +275,8 @@ class TouchFrame(Frame):
         point, best = None, 0.0
         for size in range(23, 41):
             target = cv2.resize(icon, (size, size), interpolation=cv2.INTER_AREA)
-            scores = cv2.matchTemplate(source, target, cv2.TM_CCOEFF_NORMED)
+            # 深色卡片上是白叉，浅色卡片上是黑叉。两种极性共同参与唯一性检查。
+            scores = np.abs(cv2.matchTemplate(source, target, cv2.TM_CCOEFF_NORMED))
             _, peak, _, (x, y) = cv2.minMaxLoc(scores)
             if peak < 0.93:
                 continue

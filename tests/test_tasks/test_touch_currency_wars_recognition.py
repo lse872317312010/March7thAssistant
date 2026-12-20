@@ -216,6 +216,26 @@ def test_touch_halo_detail_only_uses_one_visible_close_icon(size):
     assert not multiple.currency_wars_start_page()
 
 
+@pytest.mark.parametrize("role", ["前后台", "日前后台"])
+def test_halo_detail_white_close_on_dark_background(role):
+    from PIL import ImageOps
+
+    rows = (("试用", 759, 87), ("万敌", 827, 121), (role, 873, 170), ("输出", 1208, 170),
+            ("奇兽花园", 757, 226), ("80/160", 982, 338), ("角色详情", 962, 988))
+    detail, ambiguous = frame(rows), frame(rows, close=True)
+    with Image.open("assets/images/share/plot/close_phone.png") as icon:
+        white = ImageOps.invert(icon.convert("RGB")).resize((32, 32))
+        for candidate in (detail, ambiguous):
+            candidate.image.paste(white, (1216, 21))
+    assert detail.page == Page.HALO_DETAIL
+    assert detail.halo_detail_matches("万敌") is True
+    assert detail.halo_detail_matches("奇兽花园") is False
+    assert detail.currency_wars_start_page()
+    assert detail.halo_detail_close == (1848, 56)
+    assert ambiguous.halo_detail_close is None
+    assert not ambiguous.currency_wars_start_page()
+
+
 @pytest.mark.parametrize("outcome", ["matched", "different", "changed_face", "missing_close", "empty_again"])
 def test_mobile_halo_drag_detail_and_return_require_same_employee(monkeypatch, outcome):
     from types import SimpleNamespace
