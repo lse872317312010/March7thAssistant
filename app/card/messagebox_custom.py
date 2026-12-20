@@ -1,16 +1,20 @@
-from PySide6.QtCore import QEasingCurve, QEvent, Qt, QUrl, QSize, QVariantAnimation, Signal, Slot
+from PySide6.QtCore import QEasingCurve, QEvent, QRectF, Qt, QUrl, QSize, QVariantAnimation, Signal, Slot
 from PySide6.QtWidgets import QLabel, QHBoxLayout, QVBoxLayout, QToolButton, QCompleter, QSizePolicy, QWidget
-from PySide6.QtGui import QPixmap, QDesktopServices, QFont
+from PySide6.QtGui import QPainter, QPen, QPixmap, QDesktopServices, QFont
 from qfluentwidgets import (MessageBox, LineEdit, ComboBox, EditableComboBox, DateTimeEdit,
                             BodyLabel, FluentStyleSheet, TextEdit, Slider, FluentIcon, qconfig, StrongBodyLabel,
-                            isDarkTheme, PrimaryPushSettingCard, InfoBar, InfoBarPosition, PushButton, CheckBox, SimpleCardWidget,
-                            TextBrowser, setCustomStyleSheet)
+                            isDarkTheme, PrimaryPushSettingCard, InfoBar, InfoBarIcon, InfoBarPosition, PushButton,
+                            CheckBox, SimpleCardWidget, TextBrowser, TextWrap, setCustomStyleSheet)
 from app.components.ascii_spin_box import AsciiSpinBox
 from app.common.accent import accent_html
+from app.common.design_tokens import DARK, LIGHT
+from app.common.icon import NoticeIcon
 from app.common.mascot import Mascot
+from app.common.notice import NoticeEvent
 from app.components.mascot_dialog import add_mascot
 from app.components.update_banner import UpdateBanner
-from app.overview.style import primary_button_qss
+from app.components.update_notice import UpdateNoticeStrip
+from app.overview.style import notice_colors, primary_button_qss, with_alpha
 from app.pages.common import is_evernight
 from qfluentwidgets import FluentIcon as FIF
 from typing import Optional
@@ -19,13 +23,19 @@ from app.common.scroll_dialog import (SplitFadeDialogMixin, available_host_size,
 from module.config import cfg
 from module.search.setting_text import technique_labels
 from module.localization import tr, get_raw_instance_names, get_instance_names, instance_display_to_raw
+from module.instance_limits import ECHO
 import datetime
 import json
 import time
 import base64
 import html
-import markdown
-from module.update.changelog import VersionNote, changelog_url, clean_release_body
+import re
+import sys
+from module.update.changelog import (VersionNote, changelog_url, clean_release_body,
+                                     is_allowed_note_url, render_update_sections,
+                                     split_update_html_blocks)
+from module.update.version_check import OFFICIAL_DOWNLOAD_URL, supports_in_app_update
+from utils.paths import is_macos_app_bundle
 
 
 def _cleanup_infobars(widget):
@@ -278,7 +288,20 @@ class MessageBoxHtml(MessageBox):
         self.textLayout.addWidget(self.contentLabel, 0, Qt.AlignmentFlag.AlignTop)
 
     def open_url(self, url):
-        QDesktopServices.openUrl(QUrl(url))
+        if is_allowed_note_url(url):
+            QDesktopServices.openUrl(QUrl(url))
+
+
+def _ui_font_css():
+    if sys.platform == "darwin":
+        return "'PingFang SC', '.AppleSystemUIFont'"
+    return "'Segoe UI', 'Microsoft YaHei', 'PingFang SC'"
+
+
+def _mono_font_css(default="'Cascadia Mono', 'Consolas', 'Courier New', monospace"):
+    if sys.platform == "darwin":
+        return "'Menlo', 'PingFang SC'"
+    return default
 
 
 def style_card_button(card):
@@ -288,7 +311,7 @@ def style_card_button(card):
                 if isDarkTheme() else
                 "QPushButton:disabled { background-color: rgb(205, 205, 205); border: none; color: rgba(255, 255, 255, 0.9); }")
     card.button.setStyleSheet(
-        "QPushButton { border-radius: 5px; padding: 5px 18px; font: 14px 'Segoe UI', 'Microsoft YaHei', 'PingFang SC'; }"
+        f"QPushButton {{ border-radius: 5px; padding: 5px 18px; font: 14px {_ui_font_css()}; }}"
         + (dark if isDarkTheme() else light).replace("PrimaryPushButton", "QPushButton") + disabled)
 
 
@@ -304,12 +327,203 @@ def style_plain(button):
         "PrimaryPushButton:pressed { background: rgba(255, 255, 255, 0.033); color: rgba(255, 255, 255, 0.786); }")
 
 
+_MD_PRE_CODE_RE = re.compile(r"<pre><code(?:\s+[^>]*)?>(.*?)</code></pre>", re.DOTALL | re.IGNORECASE)
+_MD_INNER_QUOTE_RE = re.compile(
+    r'<blockquote(?:\s+data-alert="(note|tip|important|warning|caution)")?>((?:(?!<blockquote\b).)*?)</blockquote>',
+    re.DOTALL | re.IGNORECASE,
+)
+_MD_HR_RE = re.compile(r"<hr\s*/?>", re.IGNORECASE)
+_MD_TABLE_RE = re.compile(r"<table(?:\s+[^>]*)?>", re.IGNORECASE)
+_MD_TH_RE = re.compile(r"<th(\s+[^>]*)?>", re.IGNORECASE)
+_MD_TD_RE = re.compile(r"<td(\s+[^>]*)?>", re.IGNORECASE)
+
+_UPDATE_ALERT_TONES = {
+    "note": "info",
+    "tip": "success",
+    "important": "accent",
+    "warning": "warning",
+    "caution": "error",
+}
+
+
+def _nested_alert_colors(kind: str, *, dark: bool) -> tuple[str, str]:
+    """嵌套在列表等普通 HTML 里的 GFM Alert 回退配色（浅色底 + 语义色条）。"""
+    palette = DARK if dark else LIGHT
+    colors = {
+        "note": (palette.info, "#e5f1fb" if not dark else "#222d38"),
+        "tip": (palette.success, "#dff6dd" if not dark else "#202f23"),
+        "important": (palette.accent_ink, "#fcecf4" if not dark else "#382633"),
+        "warning": (palette.warning, "#fff4ce" if not dark else "#362f1d"),
+        "caution": (palette.error, "#fde7e9" if not dark else "#382428"),
+    }
+    return colors.get(kind, (palette.info, "#e5f1fb" if not dark else "#222d38"))
+
+
+def style_update_notes_html(body_html: str, *, dark: bool | None = None,
+                            compact_paragraphs: bool = False) -> str:
+    """为更新弹窗的语义 HTML 注入适配 Qt 富文本与当前主题的样式。"""
+    dark_mode = isDarkTheme() if dark is None else dark
+    code_bg = "#36323a" if dark_mode else "#f3edf0"
+    code_fg = "#f2edf4" if dark_mode else "#221a1e"
+    pre_bg = "#2b2730" if dark_mode else "#f7f3f5"
+    border = "#423c47" if dark_mode else "#e4dce0"
+    muted = "#b8aeb4" if dark_mode else "#5a4d54"
+    table_head_bg = "#322d37" if dark_mode else "#f5eff2"
+
+    # 先给 Markdown 表格加独立类名，避免后续的排版用布局表格继承边框和表头底色。
+    styled = _MD_TABLE_RE.sub('<table class="md-table" cellspacing="0" cellpadding="0">', body_html)
+    styled = _MD_TH_RE.sub(lambda m: f'<th class="md-th"{m.group(1) or ""}>', styled)
+    styled = _MD_TD_RE.sub(lambda m: f'<td class="md-td"{m.group(1) or ""}>', styled)
+
+    def _wrap_pre(match):
+        code = match.group(1)
+        if code.endswith("\n"):
+            code = code[:-1]
+        return (
+            f'<table width="100%" cellspacing="0" cellpadding="0" '
+            f'style="margin: 6px 0; border: 1px solid {border}; background-color: {pre_bg};">'
+            f'<tr><td style="padding: 8px 10px;">'
+            f"<pre style=\"margin: 0; font-family: {_mono_font_css()}; "
+            f'font-size: 12px; color: {code_fg};">{code}</pre>'
+            f'</td></tr></table>'
+        )
+
+    styled = _MD_PRE_CODE_RE.sub(_wrap_pre, styled)
+
+    def _wrap_quote(match):
+        alert_kind = match.group(1)
+        inner = match.group(2)
+        if alert_kind:
+            bar, bg = _nested_alert_colors(alert_kind.lower(), dark=dark_mode)
+            return (
+                f'<table width="100%" cellspacing="0" cellpadding="0" '
+                f'style="margin: 6px 0; background-color: {bg};">'
+                f'<tr>'
+                f'<td width="3" style="background-color: {bar};"></td>'
+                f'<td style="padding: 6px 10px;">{inner}</td>'
+                f'</tr></table>'
+            )
+        return (
+            f'<table width="100%" cellspacing="0" cellpadding="0" style="margin: 6px 0;">'
+            f'<tr>'
+            f'<td width="3" style="background-color: rgba(241, 140, 185, 0.65);"></td>'
+            f'<td style="padding: 2px 0 2px 10px; color: {muted};">{inner}</td>'
+            f'</tr></table>'
+        )
+
+    while _MD_INNER_QUOTE_RE.search(styled):
+        styled = _MD_INNER_QUOTE_RE.sub(_wrap_quote, styled)
+
+    # Qt 富文本里空 <td> 会按默认字高撑成色带，原生 <hr> 才是真正的 1px 分隔线。
+    styled = _MD_HR_RE.sub(
+        f'<hr style="border: 0; border-top: 1px solid {border}; background-color: {border}; margin: 10px 0;" />',
+        styled,
+    )
+
+    if compact_paragraphs:
+        first_p = True
+
+        def _space_later_p(match):
+            nonlocal first_p
+            if first_p:
+                first_p = False
+                return match.group(0)
+            return '<p style="margin-top: 6px;">'
+
+        styled = re.sub(r"<p>", _space_later_p, styled)
+
+    p_margin = "0" if compact_paragraphs else "4px 0 6px 0"
+    list_margin = "4px 0 0 0" if compact_paragraphs else "4px 0 6px 0"
+    css = (
+        "<style>"
+        "a { color: #f18cb9; font-weight: bold; }"
+        "h2.version { color: #f18cb9; font-size: 16px; font-weight: bold; margin: 14px 0 6px 0; }"
+        "h2.version-first { color: #f18cb9; font-size: 16px; font-weight: bold; margin: 0 0 6px 0; }"
+        "h3 { font-size: 14px; font-weight: bold; margin: 10px 0 4px 0; }"
+        "h4, h5, h6 { font-size: 13px; font-weight: bold; margin: 8px 0 4px 0; }"
+        f"p {{ margin: {p_margin}; }}"
+        f"ul, ol {{ margin: {list_margin}; }}"
+        "li { margin: 2px 0; }"
+        f"code {{ font-family: {_mono_font_css()}; "
+        f"background-color: {code_bg}; color: {code_fg}; }}"
+        "del { text-decoration: line-through; }"
+        "table.md-table { border-collapse: collapse; margin: 6px 0; }"
+        f"th.md-th {{ border: 1px solid {border}; background-color: {table_head_bg}; "
+        "padding: 5px 8px; font-weight: bold; text-align: left; }"
+        f"td.md-td {{ border: 1px solid {border}; padding: 5px 8px; }}"
+        "</style>"
+    )
+    return accent_html(css + styled, dark=dark_mode)
+
+
+class UpdateAlertCard(QWidget):
+    """更新日志内嵌的 GFM Alert 圆角提示条，与 UpdateNoticeStrip / NoticeStrip 保持同源视觉。"""
+
+    def __init__(self, kind: str, inner_html: str, open_url, parent=None):
+        super().__init__(parent)
+        self.alertKind = kind
+        self._tone = _UPDATE_ALERT_TONES.get(kind, "info")
+        self._evernight = is_evernight()
+
+        icon = {
+            "note": InfoBarIcon.INFORMATION,
+            "tip": InfoBarIcon.SUCCESS,
+            "important": InfoBarIcon.INFORMATION,
+            "warning": UpdateNoticeStrip.ICONS["warning"],
+            "caution": UpdateNoticeStrip.ICONS["error"],
+        }.get(kind, InfoBarIcon.INFORMATION)
+        use_accent = kind == "important"
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(10)
+
+        self.iconWidget = NoticeIcon(icon, self, evernight=self._evernight, accent=use_accent)
+        self.iconWidget.setFixedSize(16, 16)
+        icon_holder = QVBoxLayout()
+        icon_holder.setContentsMargins(0, 2, 0, 0)
+        icon_holder.addWidget(self.iconWidget)
+        icon_holder.addStretch(1)
+        layout.addLayout(icon_holder, 0)
+
+        self.textLabel = BodyLabel(style_update_notes_html(inner_html, compact_paragraphs=True), self)
+        self.textLabel.setWordWrap(True)
+        self.textLabel.setTextInteractionFlags(
+            Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+        )
+        self.textLabel.linkActivated.connect(open_url)
+        self.textLabel.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        FluentStyleSheet.DIALOG.apply(self.textLabel)
+        layout.addWidget(self.textLabel, 1)
+
+    def paintEvent(self, event):
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        background, foreground = notice_colors(self._tone, self._evernight, rect)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(with_alpha(foreground, 0.22), 1))
+        painter.setBrush(background)
+        painter.drawRoundedRect(rect, 6, 6)
+
+
 class MessageBoxHtmlUpdate(SplitFadeDialogMixin, MessageBox):
     historyCancelled = Signal()
 
-    def __init__(self, title: str, content: str, parent=None):
-        content = accent_html(content)
-        super().__init__(title, content, parent)
+    def __init__(
+        self,
+        title: str,
+        content: str,
+        parent=None,
+        *,
+        release_url: str = "",
+        has_macos_dmg: bool | None = None,
+        can_in_app_update: bool | None = None,
+    ):
+        self._release_url = (release_url or "").strip()
+        self._has_macos_dmg = None if has_macos_dmg is None else bool(has_macos_dmg)
+        raw_html = None if "<style>" in content else content
+        styled_content = accent_html(content) if "<style>" in content else style_update_notes_html(content)
+        super().__init__(title, styled_content, parent)
 
         self.buttonLayout.removeWidget(self.yesButton)
         self.buttonLayout.removeWidget(self.cancelButton)
@@ -326,7 +540,7 @@ class MessageBoxHtmlUpdate(SplitFadeDialogMixin, MessageBox):
         self.textLayout.setContentsMargins(24, 16, 24, 20)
         self.textLayout.setSpacing(10)
 
-        self.contentLabel = BodyLabel(content, parent)
+        self.contentLabel = BodyLabel(styled_content, parent)
         self.contentLabel.setObjectName("contentLabel")
         self.contentLabel.setOpenExternalLinks(True)
         self.contentLabel.linkActivated.connect(self.open_url)
@@ -338,6 +552,13 @@ class MessageBoxHtmlUpdate(SplitFadeDialogMixin, MessageBox):
         self.buttonLayout.addWidget(self.cancelButton, 1, Qt.AlignmentFlag.AlignVCenter)
         self.buttonLayout.addWidget(self.yesButton, 1, Qt.AlignmentFlag.AlignVCenter)
 
+        if can_in_app_update is None:
+            self._in_app_update = supports_in_app_update() and not (
+                sys.platform == "darwin" and self._has_macos_dmg is False
+            )
+        else:
+            self._in_app_update = bool(can_in_app_update)
+
         self.githubUpdateCard = PrimaryPushSettingCard(
             tr('立即更新'),
             FIF.GITHUB,
@@ -345,11 +566,16 @@ class MessageBoxHtmlUpdate(SplitFadeDialogMixin, MessageBox):
             tr("直接从 GitHub 下载并更新")
         )
 
+        mirror_desc = (
+            tr("Mirror酱 用户可以通过 CDK 高速下载并更新")
+            if sys.platform == "darwin"
+            else tr("Mirror酱 用户可以通过 CDK 高速更新（支持任意版本间增量更新）")
+        )
         self.mirrorchyanUpdateCard = PrimaryPushSettingCard(
             tr('立即更新'),
             FIF.CLOUD,
             tr('Mirror酱 服务 ⚡'),
-            tr("Mirror酱 用户可以通过 CDK 高速更新（支持任意版本间增量更新）")
+            mirror_desc,
         )
         for card in (self.githubUpdateCard, self.mirrorchyanUpdateCard):
             style_card_button(card)
@@ -362,38 +588,101 @@ class MessageBoxHtmlUpdate(SplitFadeDialogMixin, MessageBox):
         content_layout = QVBoxLayout(content_container)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.addWidget(self.contentLabel)
+        self._notesBlocksHost = QWidget(content_container)
+        self._notesBlocksHost.setMinimumWidth(500)
+        self._notesBlocksLayout = QVBoxLayout(self._notesBlocksHost)
+        self._notesBlocksLayout.setContentsMargins(0, 0, 0, 0)
+        self._notesBlocksLayout.setSpacing(6)
+        self._notesBlocksHost.hide()
+        content_layout.addWidget(self._notesBlocksHost)
+        if raw_html:
+            self._setNotesHtml(raw_html)
         self._history_closed = False
         self._history_sections = ()
         self._history_limit = 10
-        self.historyStatusLabel = BodyLabel("", content_container)
-        self.historyStatusLabel.setWordWrap(True)
-        self.historyStatusLabel.hide()
+        self.historyStatus = UpdateNoticeStrip(content_container)
+        self.historyStatusLabel = self.historyStatus.textLabel
+        self.historyStatus.hide()
         self.moreHistoryButton = PushButton(tr("显示更早的更新记录"), content_container)
         self.moreHistoryButton.hide()
         self.moreHistoryButton.clicked.connect(self._showMoreHistory)
         self.fullHistoryLabel = BodyLabel("", content_container)
         self.fullHistoryLabel.setOpenExternalLinks(True)
         self.fullHistoryLabel.hide()
-        content_layout.insertWidget(0, self.historyStatusLabel)
+        content_layout.insertWidget(0, self.historyStatus)
         content_layout.addWidget(self.moreHistoryButton)
         content_layout.addWidget(self.fullHistoryLabel)
         content_layout.addStretch(1)
 
         # 卡片先进布局并强制布局计算：PrimaryPushSettingCard 的 sizeHint 偏小
         # （约 34px，实际 70px），必须取布局后的真实高度才能算准非滚动部分。
-        self.textLayout.addWidget(self.githubUpdateCard, 0, Qt.AlignmentFlag.AlignTop)
-        self.textLayout.addWidget(self.mirrorchyanUpdateCard, 0, Qt.AlignmentFlag.AlignTop)
-        self.textLayout.activate()
+        if self._in_app_update:
+            self.officialDownloadCard = None
+            self.textLayout.addWidget(self.githubUpdateCard, 0, Qt.AlignmentFlag.AlignTop)
+            self.textLayout.addWidget(self.mirrorchyanUpdateCard, 0, Qt.AlignmentFlag.AlignTop)
+            self.textLayout.activate()
+            cards_height = self.githubUpdateCard.height() + self.mirrorchyanUpdateCard.height()
+            spacing_count = 4
+        else:
+            for card in (self.githubUpdateCard, self.mirrorchyanUpdateCard):
+                card.setParent(self.widget)
+                card.setEnabled(False)
+                card.hide()
+            is_macos_bundle = sys.platform == "darwin" and is_macos_app_bundle()
+            has_release_url = bool(self._release_url and is_allowed_note_url(self._release_url))
+            if is_macos_bundle and self._has_macos_dmg is True:
+                guide_text = tr("下载最新 macOS 安装包（.dmg），打开后拖入「应用程序」替换原应用即可，现有设置和数据不会丢失")
+                card_btn = tr("前往下载") if has_release_url else tr("前往官网")
+                card_title = tr("前往发布页下载新版") if has_release_url else tr("前往官网下载新版")
+            elif is_macos_bundle and self._has_macos_dmg is False:
+                guide_text = tr("当前新版本暂未提供兼容的 macOS 安装包，请前往发布页查看更新详情")
+                card_btn = tr("前往查看") if has_release_url else tr("前往官网")
+                card_title = tr("查看版本发布页") if has_release_url else tr("前往官网下载新版")
+            elif is_macos_bundle:
+                guide_text = (
+                    tr("发现新版本，请前往发布页查看安装包")
+                    if has_release_url
+                    else tr("发现新版本，请前往官网查看安装包")
+                )
+                card_btn = tr("前往查看") if has_release_url else tr("前往官网")
+                card_title = tr("查看版本发布页") if has_release_url else tr("前往官网下载新版")
+            else:
+                guide_text = (
+                    tr("当前平台暂不支持自动更新，请前往发布页查看最新版本")
+                    if has_release_url
+                    else tr("当前平台暂不支持自动更新，请前往官网下载最新版本")
+                )
+                card_btn = tr("前往查看") if has_release_url else tr("前往官网")
+                card_title = tr("查看版本发布页") if has_release_url else tr("前往官网下载新版")
+            wrapped_guide, _ = TextWrap.wrap(guide_text, 56, False)
+            self.officialDownloadCard = PrimaryPushSettingCard(
+                card_btn,
+                FIF.GLOBE,
+                card_title,
+                wrapped_guide,
+                self.widget,
+            )
+            style_card_button(self.officialDownloadCard)
+            card_height = (
+                self.officialDownloadCard.titleLabel.sizeHint().height()
+                + self.officialDownloadCard.contentLabel.sizeHint().height()
+                + 30
+            )
+            self.officialDownloadCard.setFixedHeight(max(70, card_height))
+            self.officialDownloadCard.clicked.connect(self._openOfficialDownload)
+            self.textLayout.addWidget(self.officialDownloadCard, 0, Qt.AlignmentFlag.AlignTop)
+            self.textLayout.activate()
+            cards_height = self.officialDownloadCard.height()
+            spacing_count = 3
 
-        # 非滚动部分的高度：横幅 + 布局边距 + 小标题 + 两张更新卡片 + 按钮区 + 间距 + 余量
+        # 非滚动部分的高度：横幅 + 布局边距 + 小标题 + 更新卡片 + 按钮区 + 间距 + 余量
         chrome = (self.banner.height()
                   + self.textLayout.contentsMargins().top()
                   + self.textLayout.contentsMargins().bottom()
                   + self.notesLabel.sizeHint().height()
-                  + self.githubUpdateCard.height()
-                  + self.mirrorchyanUpdateCard.height()
+                  + cards_height
                   + self.buttonGroup.height()
-                  + self.textLayout.spacing() * 4
+                  + self.textLayout.spacing() * spacing_count
                   + 24)
         self._scroll = build_scroll_area(content_container, host_width, host_height, chrome)
         self.textLayout.insertWidget(1, self._scroll)
@@ -404,12 +693,28 @@ class MessageBoxHtmlUpdate(SplitFadeDialogMixin, MessageBox):
         self._heightAnimation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._heightAnimation.valueChanged.connect(lambda value: self._scroll.setFixedHeight(int(value)))
 
+    def showMirrorUnavailable(self, message: str):
+        card = self.mirrorchyanUpdateCard
+        card.setContent(TextWrap.wrap(message, 46, False)[0])
+        card.vBoxLayout.removeWidget(card.contentLabel)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(NoticeIcon(UpdateNoticeStrip.ICONS[NoticeEvent.DEGRADED.level.value], card))
+        row.addWidget(card.contentLabel)
+        row.addStretch()
+        card.vBoxLayout.addLayout(row)
+        card.setEnabled(False)
+
+    def showMirrorMismatch(self):
+        self.showMirrorUnavailable(tr("该渠道版本与目标版本不一致，请稍后重试"))
+
     def prepareHistory(self, current: str, target: str, latest_note: str):
         self._history_target = target
         self.banner.setVersions(current, target)
         self._history_sections = (VersionNote(target, clean_release_body(latest_note)),)
-        self.historyStatusLabel.setText(tr("正在加载历史更新记录……"))
-        self.historyStatusLabel.show()
+        self.historyStatus.setKind(NoticeEvent.IN_PROGRESS.level.value)
+        self.historyStatus.setText(tr("正在加载历史更新记录……"))
+        self.historyStatus.show()
         self.fullHistoryLabel.setText(accent_html(
             '<style>a {color: #f18cb9; font-weight: bold;}</style>'
             '<a href="' + html.escape(changelog_url(target), quote=True) + '">'
@@ -433,16 +738,19 @@ class MessageBoxHtmlUpdate(SplitFadeDialogMixin, MessageBox):
             text = tr("已加载 {count} 份版本更新记录").format(count=len(result.sections))
         else:
             text = ""
-        self.historyStatusLabel.setText(text)
-        self.historyStatusLabel.setVisible(bool(text))
+        event = NoticeEvent.PARTIAL if result.partial else NoticeEvent.COMPLETED
+        self.historyStatus.setKind(event.level.value)
+        self.historyStatus.setText(text)
+        self.historyStatus.setVisible(bool(text))
         self._history_settled = True
         self._renderHistory()
 
     @Slot(str)
     def setHistoryError(self, message):
         if not self._history_closed:
-            self.historyStatusLabel.setText(message)
-            self.historyStatusLabel.show()
+            self.historyStatus.setKind(NoticeEvent.FAILED.level.value)
+            self.historyStatus.setText(message)
+            self.historyStatus.show()
             self._history_settled = True
             self._fitHistoryHeight()
 
@@ -450,19 +758,55 @@ class MessageBoxHtmlUpdate(SplitFadeDialogMixin, MessageBox):
         self._history_limit += 10
         self._renderHistory()
 
+    def _clearNotesBlocks(self):
+        while self._notesBlocksLayout.count():
+            item = self._notesBlocksLayout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                # 先隐藏并立即脱离父控件，避免重建期间旧卡片留在左上角闪现残影。
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def _setNotesHtml(self, body_html: str):
+        self.contentLabel.setText(style_update_notes_html(body_html))
+        blocks = split_update_html_blocks(body_html)
+        if not any(block.alert is not None for block in blocks):
+            self._clearNotesBlocks()
+            self._notesBlocksHost.hide()
+            self.contentLabel.show()
+            self.contentLabel.updateGeometry()
+            return
+
+        self._clearNotesBlocks()
+        self.contentLabel.hide()
+        for block in blocks:
+            if block.alert is None:
+                label = BodyLabel(style_update_notes_html(block.html), self._notesBlocksHost)
+                label.setWordWrap(True)
+                label.setMinimumWidth(500)
+                label.setTextInteractionFlags(
+                    Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+                )
+                label.linkActivated.connect(self.open_url)
+                label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                FluentStyleSheet.DIALOG.apply(label)
+                self._notesBlocksLayout.addWidget(label)
+            else:
+                card = UpdateAlertCard(block.alert, block.html, self.open_url, self._notesBlocksHost)
+                self._notesBlocksLayout.addWidget(card)
+        self._notesBlocksHost.show()
+        self._notesBlocksLayout.activate()
+        self._notesBlocksHost.updateGeometry()
+
     def _renderHistory(self):
         scroll_position = self._scroll.verticalScrollBar().value()
-        body = "\n\n".join(
-            f"### {section.version}\n\n{section.markdown}"
-            for section in self._history_sections[:self._history_limit]
-        )
-        self.contentLabel.setText(accent_html(
-            '<style>a {color: #f18cb9; font-weight: bold;}</style>' + markdown.markdown(body)))
+        body_html = render_update_sections(self._history_sections[:self._history_limit])
+        self._setNotesHtml(body_html)
         remaining = len(self._history_sections) - self._history_limit
         if remaining > 0:
             self.moreHistoryButton.setText(tr("继续显示更早的更新记录（还有 {count} 份）").format(count=remaining))
         self.moreHistoryButton.setVisible(remaining > 0)
-        self.contentLabel.updateGeometry()
         self._scroll.widget().layout().activate()
         self._scroll.verticalScrollBar().setValue(scroll_position)
         if self._history_settled:
@@ -498,8 +842,17 @@ class MessageBoxHtmlUpdate(SplitFadeDialogMixin, MessageBox):
         self.historyCancelled.emit()
         super().done(code)
 
+    def _download_target_url(self) -> str:
+        if self._release_url and is_allowed_note_url(self._release_url):
+            return self._release_url
+        return OFFICIAL_DOWNLOAD_URL
+
+    def _openOfficialDownload(self):
+        QDesktopServices.openUrl(QUrl(self._download_target_url()))
+
     def open_url(self, url):
-        QDesktopServices.openUrl(QUrl(url))
+        if is_allowed_note_url(url):
+            QDesktopServices.openUrl(QUrl(url))
 
 
 class MessageBoxTutorial(MessageBox):
@@ -570,6 +923,11 @@ class MessageBoxTutorial(MessageBox):
         </style>
         """
 
+        tutorial_style = tutorial_style.replace(
+            "font-family: Consolas, Monaco, monospace;",
+            f"font-family: {_mono_font_css('Consolas, Monaco, monospace')};",
+        )
+
         # 根据主题调整样式
         if isDarkTheme():
             tutorial_style = tutorial_style.replace("border-bottom: 1px solid #eee;", "border-bottom: 1px solid #444;")
@@ -620,10 +978,26 @@ class MessageBoxTutorial(MessageBox):
 
 
 class MessageBoxUpdate(MessageBoxHtmlUpdate):
-    def __init__(self, title: str, content: str, parent=None):
-        super().__init__(title, content, parent)
+    def __init__(
+        self,
+        title: str,
+        content: str,
+        parent=None,
+        *,
+        release_url: str = "",
+        has_macos_dmg: bool | None = None,
+        can_in_app_update: bool | None = None,
+    ):
+        super().__init__(
+            title,
+            content,
+            parent,
+            release_url=release_url,
+            has_macos_dmg=has_macos_dmg,
+            can_in_app_update=can_in_app_update,
+        )
 
-        self.yesButton.setText(tr('手动下载'))
+        self.yesButton.setText(tr('手动下载') if self._in_app_update else 'GitHub Releases')
         self.cancelButton.setText(tr('好的'))
 
 
@@ -791,7 +1165,8 @@ class MessageBoxInstance(MessageBox):
         font.setPointSize(11)
 
         # Load localized instance names (keys are raw Chinese, values' descriptions are localized)
-        self.template = get_instance_names()
+        # 历战余响在「任务 › 历战余响」单独选，这里不再列出。
+        self.template = {type: names for type, names in get_instance_names().items() if type != tr(ECHO)}
 
         self.comboBox_dict = {}
         for type, names in self.template.items():
@@ -827,6 +1202,9 @@ class MessageBoxInstance(MessageBox):
         self.titleLabelInfo = QLabel(tr("说明：清体力是根据选择的副本类型来判断，副本名称也会用于双倍活动"), parent)
         self.titleLabelInfo.setFont(font)
         self.textLayout.addWidget(self.titleLabelInfo, 0, Qt.AlignmentFlag.AlignTop)
+        self.echoHintLabel = QLabel(tr("历战余响在「任务 › 历战余响」里选"), parent)
+        self.echoHintLabel.setFont(font)
+        self.textLayout.addWidget(self.echoHintLabel, 0, Qt.AlignmentFlag.AlignTop)
 
     def validate_inputs(self):
         """验证所有输入是否匹配可选项"""

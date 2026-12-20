@@ -22,14 +22,67 @@ configure_dpi_awareness()
 from utils.runs import AFTER_FINISH_CHOICES
 
 
+def _run_ocr_self_check(image_path: str) -> dict:
+    """在当前进程内执行 OpenCC 与双引擎 OCR 自检，并返回结构化结果。"""
+    from PIL import Image
+    from opencc import OpenCC
+    from module.logger import log
+    from module.ocr.ocr import OCR
+
+    converted = OpenCC("t2s").convert("崩壞：星穹鐵道")
+    if converted != "崩坏：星穹铁道":
+        raise RuntimeError(f"OpenCC 自检异常：{converted!r}")
+
+    with Image.open(image_path) as img:
+        sample_img = img.convert("RGB")
+
+    engines = []
+    for label, force_cpu, force_onnx in (
+        ("default", False, False),
+        ("onnx_cpu", True, True),
+    ):
+        checker = OCR(logger=log)
+        try:
+            checker.instance_ocr(force_cpu=force_cpu, force_onnx=force_onnx)
+            result = checker.recognize_multi_lines(sample_img) or []
+            text = "".join(item[1][0] for item in result if item and len(item) >= 2 and item[1])
+            engines.append({
+                "label": label,
+                "resolved_mode": checker._resolved_mode,
+                "using_openvino": bool(checker._using_openvino),
+                "text": text,
+            })
+        finally:
+            checker.exit_ocr()
+
+    return {"opencc": converted, "engines": engines}
+
+
 def parse_args():
     """解析命令行参数"""
+    def _cli_example_command():
+        from utils import paths
+        if paths.is_macos_app_bundle():
+            return 'm7a'
+        if getattr(sys, 'frozen', False) and sys.platform != 'win32':
+            name = os.path.basename(sys.executable)
+            return f'"{name}"' if ' ' in name else name
+        if sys.platform != 'win32':
+            return 'python main.py'
+        return 'March7th Assistant.exe'
+
+    cli_cmd = _cli_example_command()
+    agent_hint = (
+        '脚本与 AI Agent 可直接调用 m7a，说明见 assets/agent/skills/march7th-assistant/SKILL.md\n'
+        if sys.platform != 'win32'
+        else '脚本与 AI Agent 请使用不需要管理员权限的 m7a.exe（参数相同），说明见 assets/agent/skills/march7th-assistant/SKILL.md\n'
+    )
     parser = argparse.ArgumentParser(
-        prog='March7th Assistant',
+        prog='m7a' if sys.platform == 'darwin' and getattr(sys, 'frozen', False) else 'March7th Assistant',
         description='三月七小助手 - 崩坏：星穹铁道自动化工具 (CLI)',
         epilog='更多信息请访问: https://m7a.top\n'
-               '运行自定义流程: March7th Assistant.exe --workflow-name "流程名称"\n'
-               '脚本与 AI Agent 请使用不需要管理员权限的 m7a.exe（参数相同），说明见 assets/agent/skills/march7th-assistant/SKILL.md\n'
+               f'运行自定义流程: {cli_cmd} --workflow-name "流程名称"\n'
+               + agent_hint +
                '退出码: 0 成功 / 1 失败 / 2 参数错误 / 3 需先在图形界面完成首次使用确认 / '
                '4 已有任务在运行 / 5 未获得管理员权限 / 6 任务被停止',
         add_help=False,
@@ -94,8 +147,12 @@ def parse_args():
     agent.add_argument(
         '--json',
         action='store_true',
-        help='以 JSON 输出结果（用于 --list、--list-workflows、--follow、--control 与任务运行）'
+        help='以 JSON 输出结果（用于 --list、--list-workflows、--follow、--control、--report 与任务运行）'
     )
+    agent.add_argument('--report', nargs='?', const='latest', metavar='RUN_ID',
+                       help='上报一次已结束的运行（省略 RUN_ID 或用 latest 选择最近一次，无需管理员权限）')
+    agent.add_argument('--report-note', default='', metavar='TEXT', help='上报问题时的补充说明')
+    agent.add_argument('--report-no-frames', action='store_true', help='上报问题时不附截图')
     agent.add_argument(
         '--non-interactive',
         action='store_true',
@@ -137,18 +194,22 @@ def parse_args():
 
     optional.add_argument("--data-dir", help="指定数据文件夹（直接使用，不迁移）")
     optional.add_argument("--data-session", help=argparse.SUPPRESS)
-    from module.overview.plan import STEPS
-    optional.add_argument('--retry-step', choices=sorted(STEPS.keys() - {'prepare'}), help=argparse.SUPPRESS)
+    from module.overview.plan import PAGE_RETRY_STEPS, STEPS, STEP_NAMES
+    optional.add_argument('--retry-step', choices=sorted(STEP_NAMES.keys() - {'prepare'}), help=argparse.SUPPRESS)
     optional.add_argument('--page-task', choices=('activity', 'reward', 'echo', 'assets', 'daily'), help=argparse.SUPPRESS)
     optional.add_argument('--startup-task', action='store_true', help=argparse.SUPPRESS)
     optional.add_argument('--scheduled', action='store_true', help=argparse.SUPPRESS)
+    optional.add_argument('--self-check-ocr', metavar='IMAGE_PATH', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.account is not None and (not args.account.strip() or any(ord(c) < 32 for c in args.account)):
         parser.error("--account 需要有效的 UID 或名称")
     if args.account_timeout <= 0:
         parser.error("--account-timeout 必须大于零")
-    if args.page_task and (args.task != "routine" or args.workflow_name or args.retry_step):
-        parser.error("--page-task 只能单独与 routine 一起使用")
+    if args.page_task and (args.task != "routine" or args.workflow_name):
+        parser.error("--page-task 只能与 routine 一起使用")
+    allowed_steps = PAGE_RETRY_STEPS.get(args.page_task, ()) if args.page_task else STEPS
+    if args.retry_step and args.retry_step not in allowed_steps:
+        parser.error("--retry-step 必须是当前任务支持重试的步骤")
     if args.retry_step and (args.task != "routine" or args.workflow_name):
         parser.error("--retry-step 只能与 routine 一起使用")
     from utils import paths
@@ -161,13 +222,19 @@ def parse_args():
         sync_installed_skills()
 
     # 查询类命令只读配置：可能由未提权的 m7a.exe 调用，安装目录不一定可写
-    if args.list or args.list_workflows:
+    if args.list or args.list_workflows or args.self_check_ocr:
         os.environ["MARCH7TH_CONFIG_READONLY"] = "1"
 
     # 处理 --version 参数
     if args.version:
         from utils.cli_entry import read_version
         print(read_version())
+        sys.exit(0)
+
+    # 内部自检：在当前进程内验证 OCR（OpenVINO + ONNX Runtime）与 OpenCC 初始化和离线推理
+    if args.self_check_ocr:
+        import json
+        print(json.dumps(_run_ocr_self_check(args.self_check_ocr), ensure_ascii=True))
         sys.exit(0)
 
     # 处理 --list 参数
@@ -187,8 +254,8 @@ def parse_args():
             print(f"  {task_id:<20} {task_name}")
         print("-" * 40)
         print("\n使用示例:")
-        print("  启动并执行完整运行:     March7th Assistant.exe main")
-        print("  执行每日实训:           March7th Assistant.exe daily")
+        print(f"  启动并执行完整运行:     {cli_cmd} main")
+        print(f"  执行每日实训:           {cli_cmd} daily")
         sys.exit(0)
 
     # 处理 --list-workflows 参数
@@ -215,11 +282,16 @@ def parse_args():
             print("  （暂无流程，请先在图形界面的流程编排中创建）")
         print("-" * 40)
         print("\n使用示例:")
-        print('  运行流程:       March7th Assistant.exe --workflow-name "流程名称"')
-        print('  运行指定步骤:   March7th Assistant.exe --workflow-name "流程名称" --workflow-step-path 0/1')
+        print(f'  运行流程:       {cli_cmd} --workflow-name "流程名称"')
+        print(f'  运行指定步骤:   {cli_cmd} --workflow-name "流程名称" --workflow-step-path 0/1')
         sys.exit(0)
 
     # 查询类命令：无需管理员权限，不运行任务
+    if args.report is not None:
+        from utils.cli_entry import report_command
+        sys.exit(report_command(args.report, note=args.report_note,
+                                include_frames=not args.report_no_frames, json_output=args.json))
+
     if args.status:
         from utils.cli_entry import print_status
         sys.exit(print_status())
@@ -363,7 +435,7 @@ if sys.platform == 'win32' and requires_admin and not is_user_admin():
 from module.config import cfg
 from module.config.platform import (
     InvalidGameConnection, ProfileAssetNotFoundError, TouchProfileInputError,
-    get_control_backend, get_ui_profile, pin_game_connection,
+    get_control_backend, get_ui_profile, is_touch_device, pin_game_connection,
 )
 
 
@@ -484,7 +556,7 @@ EXCLUSIVE_ACTIONS = PAUSABLE_TASKS | {
 def _force_stop():
     """收到停止指令后任务迟迟走不到卡点（例如长时间等待）：写入结果后强制结束进程。"""
     log.error(f"任务未能在 {STOP_GRACE_SECONDS} 秒内停在安全位置，强制结束进程")
-    run_session.note(status=STATUS_STOPPED, error="已按停止指令强制结束")
+    run_session.note(status=STATUS_STOPPED, reason="forced_stop", error="已按停止指令强制结束")
     restore_temporary_graphics(final=True, blocking=False)
     run_session.finish(EXIT_STOPPED)
     os._exit(EXIT_STOPPED)
@@ -514,7 +586,8 @@ def ensure_exclusive_run():
 
 def first_run():
     if not is_docker_started() and not cfg.get_value(base64.b64decode("YXV0b191cGRhdGU=").decode("utf-8")):
-        log.error("首次使用请先打开图形界面 March7th Launcher，阅读并确认免责声明")
+        gui_name = "March7th Assistant.app" if sys.platform == "darwin" else "March7th Launcher"
+        log.error(f"首次使用请先打开图形界面 {gui_name}，阅读并确认免责声明")
         pause_always()
         sys.exit(EXIT_FIRST_RUN_REQUIRED)
 
@@ -526,13 +599,14 @@ def _game_connection(task_id):
             raise GameStartupUnavailable(tr(UNSUPPORTED_TASK))
         if task_id not in HOST_TASKS:
             game.prepare_game_connection(backend, profile.name)
-        if backend == "adb" and task_id not in HOST_TASKS:
-            controller = game.get_game_controller("adb")
-            with publish_status(controller, run_session):
+        if is_touch_device(backend) and task_id not in HOST_TASKS:
+            controller = game.get_game_controller(backend)
+            # 设备状态面板只读取 ADB 设备端服务。
+            with publish_status(controller, run_session) if backend == "adb" else nullcontext():
                 try:
                     yield
                 finally:
-                    # 出错或被停止时也要关闭云·星穹铁道；官服只结束设备端会话。
+                    # 出错或被停止时也要关闭云·星穹铁道；官服和 PlayCover 只结束连接，保留游戏。
                     controller.finish_run()
         else:
             if "adb_status_endpoint" in run_session.record:
@@ -546,7 +620,7 @@ def _game_connection(task_id):
 
 
 def run_main_actions(no_run_immediately=False):
-    from utils.runs import effective_after_finish, publish_progress
+    from utils.runs import effective_after_finish, publish_progress, register_failure_screenshot
     is_first_run = no_run_immediately
     while True:
         if is_first_run:
@@ -560,7 +634,7 @@ def run_main_actions(no_run_immediately=False):
         with _game_connection("main"):
             try:
                 publish_progress(phase="prepare", current_step=None, steps=[], login_required=None,
-                                 screenshot=None, screenshot_step=None)
+                                 screenshot=None, screenshot_step=None, frames=[])
                 version.start()
                 publish_progress(phase="launch")
                 game.start()
@@ -580,6 +654,7 @@ def run_main_actions(no_run_immediately=False):
                         run_session.update_record(last_failed_round={
                             "error": run_session.last_error, "screenshot": run_session.record.get("screenshot"),
                             "screenshot_step": run_session.record.get("screenshot_step"),
+                            "frames": list(run_session.record.get("frames", ())),
                         })
                         game.after_finish_is_loop()
                         continue
@@ -596,6 +671,7 @@ def run_main_actions(no_run_immediately=False):
                     raise
             except GameRecoveryError as error:
                 telemetry.track_task_complete("main", False, time.time() - main_start_time)
+                register_failure_screenshot(error.screenshot, error=str(error), kind="recovery")
                 if effective_after_finish(cfg.after_finish) != "Loop" or is_gui_started():
                     notif.flush_batch()
                     raise
@@ -604,6 +680,7 @@ def run_main_actions(no_run_immediately=False):
                 log.error(message)
                 run_session.update_record(last_failed_round={
                     "reason": error.reason, "error": str(error), "screenshot": error.screenshot,
+                    "frames": list(run_session.record.get("frames", ())),
                 })
                 notif.notify(content=getattr(error, "notification_message", None) or message,
                              image=error.screenshot, level=NotificationLevel.ERROR)
@@ -770,12 +847,40 @@ def run_workflow_action(workflow_name: str, workflow_step_path=None):
 
 def main(action=None, no_run_immediately=False, workflow_name=None, workflow_step_path=None):
     task_id = "workflow" if workflow_name else action or "main"
-    if not task_is_supported(task_id, cfg):
-        title = workflow_name or tr((AVAILABLE_TASKS | CLI_ONLY_TASKS).get(task_id, task_id))
+    supported = task_is_supported(task_id, cfg)
+    step = run_session.record.get("retry_step") if task_id == "routine" else None
+    step_name = None
+    if isinstance(step, str):
+        # 设备可能在用户发起重试后改变。连接游戏前再校验一次具体步骤。
+        from module.overview.plan import STEP_NAMES, retry_step_supported
+        supported = supported and retry_step_supported(step, cfg)
+        step_name = STEP_NAMES.get(step)
+    if not supported:
+        title = workflow_name or tr(step_name or (AVAILABLE_TASKS | CLI_ONLY_TASKS).get(task_id, task_id))
         message = f"{tr(UNSUPPORTED_TASK)}（{title}）"
         run_session.note(status="blocked", reason="unsupported_backend", error=message)
         log.warning(message)
         return False
+
+    # A completed retry must not prepare a connection or trigger post-run actions.
+    if isinstance(step, str):
+        from module.overview import plan
+
+        try:
+            touch = get_ui_profile(cfg).name == "touch_720"
+        except InvalidGameConnection:
+            # Keep the existing error handling for an invalid connection.
+            pass
+        else:
+            state = plan.completed_retry_state(step, cfg, touch=touch, page=run_session.record.get("page_task"))
+            if state is not None:
+                from module.overview.cards import STATUS_TEXT
+
+                task, reason = step_name, STATUS_TEXT[state]
+                message = f"{tr('未执行')}「{tr(task)}」：{tr(reason)}"
+                run_session.note(status="blocked", reason="retry_already_completed", error=message)
+                log.info(f"未执行「{task}」：{reason}")
+                return False
 
     try:
         if task_id == "main":
@@ -817,6 +922,7 @@ def _run_action(action=None, no_run_immediately=False, workflow_name=None, workf
     if action == "kitchen":
         from pathlib import Path
 
+        from tools.kitchen import kitchen_samples
         from tools.kitchen_entry import enter_kitchen
         from tools.kitchen_flow import fast_input, game_screen_ready, run_flow
         from utils.paths import logs_dir
@@ -824,9 +930,10 @@ def _run_action(action=None, no_run_immediately=False, workflow_name=None, workf
         publish_progress(phase="launch")
         game.start(screen_ready=game_screen_ready, preserve_cloud_session=True)
         publish_progress(phase="execute")
-        sample_dir = Path(os.environ.get("M7A_KITCHEN_SAMPLE_DIR", Path(logs_dir()) / "kitchen"))
+        debug_dir = os.environ.get("M7A_KITCHEN_SAMPLE_DIR")
+        sample_dir = Path(debug_dir) if debug_dir else Path(logs_dir()) / "kitchen"
         # 进度经日志模块输出，图形界面才能显示时间和级别；只打印纯文本时两列都是空的。
-        with fast_input():
+        with kitchen_samples(progress=bool(debug_dir)), fast_input():
             enter_kitchen(sample_dir / "entry", wait_for_game=60, echo=log.info)
             completed = run_flow(sample_dir, max_minutes=120, wait_for_game=60, echo=log.info)
         if not completed:
@@ -844,14 +951,14 @@ def _run_action(action=None, no_run_immediately=False, workflow_name=None, workf
     # 子任务
     elif action in ["routine", "daily", "power", "currencywars", "currencywarsloop", "currencywarstemp", "divergent", "divergentloop", "divergenttemp", "unknowable", "unknowabletemp", "fight", "universe", "forgottenhall", "purefiction", "apocalyptic", "redemption", "screen_test", "character_export"]:
         page_task = run_session.record.get("page_task")
+        retry_step = run_session.record.get("retry_step")
         if action == "routine" and isinstance(page_task, str):
             from tasks.page_actions import run_page
             from module.task_catalog import BY_ID
             if touch and not BY_ID[page_task].touch:
                 log.warning("触屏模式不支持此项任务")
                 return False
-            return run_sub_task(action, task_override=lambda: run_page(page_task, cfg, touch=touch))
-        retry_step = run_session.record.get("retry_step")
+            return run_sub_task(action, task_override=lambda: run_page(page_task, cfg, touch=touch, retry_step=retry_step))
         if action == "routine" and isinstance(retry_step, str):
             if touch:
                 from tasks.touch import rewards
@@ -944,6 +1051,8 @@ if __name__ == "__main__":
             else:
                 result = main(no_run_immediately=args.no_run_immediately)
             if result is False:
+                # 任务链正常返回失败。异常退出也会返回 1，不能只靠退出码判断是否部分完成。
+                run_session.note(steps_finished=True)
                 sys.exit(1)
         except KeyboardInterrupt:
             release_input(close=True)
@@ -994,7 +1103,12 @@ if __name__ == "__main__":
             with pin_game_connection(cfg, connection=connection) if connection else nullcontext():
                 if terminal and get_control_backend(cfg) == "cloud":
                     cloud_game.preserve_running_browser()
-                screenshot_path = e.screenshot if terminal else save_error_screenshot(log)
+                if terminal:
+                    from utils.runs import register_failure_screenshot
+                    screenshot_path = e.screenshot
+                    register_failure_screenshot(screenshot_path, error=str(e), kind="recovery")
+                else:
+                    screenshot_path = save_error_screenshot(log, error=str(e), kind="exception")
             run_session.note(error=str(e), screenshot=screenshot_path, reason=e.reason if terminal else None)
             # 合并模式下先发送已收集的通知
             notif.flush_batch()

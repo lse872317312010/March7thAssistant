@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +33,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,11 +41,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,6 +117,11 @@ internal fun PanelCard(
 }
 
 @Composable
+internal fun StatusPill(result: RunNotice) {
+    StatusPill(tr(result.pill), result.level.tone, indicator = result.level.icon)
+}
+
+@Composable
 internal fun StatusPill(
     text: String, tone: Tone, modifier: Modifier = Modifier, container: Color? = null,
     indicator: ImageVector? = null,
@@ -152,7 +162,7 @@ internal fun IconBadge(icon: ImageVector, tone: Tone = Tone.ACTIVE, modifier: Mo
     }
 }
 
-/** 设置项和状态行：左侧图标，标题、当前取值加说明，右侧可放开关、状态或箭头。 */
+/** 设置项和状态行：左侧图标或头像，标题、当前取值加说明，右侧可放开关、状态或箭头。media 放在标题下面，例如一排队伍头像。 */
 @Composable
 internal fun SettingRow(
     title: String,
@@ -164,6 +174,9 @@ internal fun SettingRow(
     summaryMaxLines: Int = Int.MAX_VALUE,
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
+    leading: @Composable (() -> Unit)? = null,
+    titleBadge: @Composable (() -> Unit)? = null,
+    media: @Composable (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     Row(
@@ -175,12 +188,26 @@ internal fun SettingRow(
             .alpha(if (enabled) 1f else 0.5f),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) {
+        if (leading != null) {
+            leading()
+            Spacer(Modifier.width(14.dp))
+        } else if (icon != null) {
             IconBadge(icon, iconTone)
             Spacer(Modifier.width(14.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (titleBadge == null) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(title, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.titleMedium)
+                    Box(Modifier.align(Alignment.CenterVertically)) { titleBadge() }
+                }
+            }
+            media?.invoke()
             if (value != null) {
                 Text(
                     value,
@@ -332,18 +359,16 @@ internal fun ExpandableGroup(
 @Composable
 internal fun StepResultRow(step: StepResult, modifier: Modifier = Modifier, running: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
-    val brand = LocalBrand.current
-    val (icon, tint) = when (step.status) {
-        StepStatus.DONE -> M7Icons.Check to brand.success
-        StepStatus.FAILED -> M7Icons.Close to scheme.error
-        StepStatus.STOPPED -> M7Icons.Stop to brand.warning
-        StepStatus.RUNNING -> M7Icons.Play to scheme.primary
-        StepStatus.PENDING, StepStatus.DISABLED -> M7Icons.Remove to scheme.outline
+    val level = step.status.resultLevel
+    val tint = when {
+        level != null -> level.tone.colors().accent
+        step.status == StepStatus.RUNNING -> scheme.primary
+        else -> scheme.outline
     }
     val muted = step.status == StepStatus.PENDING || step.status == StepStatus.DISABLED
     val status = if (running && step.status == StepStatus.PENDING) R.string.step_waiting else step.status.label
     Row(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(vertical = 6.dp)) {
-        Icon(icon, tr(status), Modifier.padding(top = 1.dp).size(20.dp), tint = tint)
+        Icon(step.status.resultIcon, tr(status), Modifier.padding(top = 1.dp).size(20.dp), tint = tint)
         Spacer(Modifier.width(10.dp))
         Text(
             stepName(step), Modifier.widthIn(min = 72.dp),
@@ -354,8 +379,43 @@ internal fun StepResultRow(step: StepResult, modifier: Modifier = Modifier, runn
         Text(
             stepDetail(step, running), Modifier.weight(1f),
             style = MaterialTheme.typography.bodyMedium,
-            color = if (step.status == StepStatus.FAILED) scheme.error else scheme.onSurfaceVariant,
+            color = if (level == NoticeLevel.ERROR) tint else scheme.onSurfaceVariant,
         )
+    }
+}
+
+/** 步骤清单：没启用的步骤收成一行「另有 N 项未启用」，点开再看。running 同 StepResultRow。 */
+@Composable
+internal fun StepList(steps: List<StepResult>, running: Boolean = false) {
+    val scheme = MaterialTheme.colorScheme
+    var showHidden by rememberSaveable { mutableStateOf(false) }
+    val shown = steps.filter { it.listed }
+    val hidden = steps.filterNot { it.listed }
+    for (step in shown) StepResultRow(step, running = running)
+    if (hidden.isNotEmpty()) {
+        val action = tr(if (showHidden) R.string.task_collapse else R.string.task_expand)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.small)
+                .clickable(onClickLabel = action, role = Role.Button) { showHidden = !showHidden }
+                .heightIn(min = 40.dp)
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(M7Icons.Remove, null, Modifier.size(20.dp), tint = scheme.outline)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                tr(R.string.steps_disabled_more, hidden.size), Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+            )
+            Icon(M7Icons.ExpandMore, null, Modifier.rotate(if (showHidden) 180f else 0f), tint = scheme.onSurfaceVariant)
+        }
+        AnimatedVisibility(showHidden) {
+            Column {
+                for (step in hidden) StepResultRow(step, running = running)
+            }
+        }
     }
 }
 
@@ -414,17 +474,74 @@ private fun Modifier.evernightInfoBackground(): Modifier {
     return background(Brush.linearGradient(listOf(scheme.primary.copy(alpha = 0.16f), scheme.secondary.copy(alpha = 0.13f))))
 }
 
+// 长夜普通提示的图标统一使用淡紫色，警告等状态保留各自的颜色。
+internal fun ColorScheme.evernightNoticeTint(evernight: Boolean, tone: Tone): Color? =
+    if (evernight && tone == Tone.NEUTRAL) secondary else null
+
 @Composable
-internal fun Notice(text: String, modifier: Modifier = Modifier, tone: Tone = Tone.NEUTRAL, icon: ImageVector = M7Icons.Info) {
+internal fun Notice(
+    level: NoticeLevel,
+    text: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Notice(text, modifier, level.tone, level.icon, actionLabel, onAction)
+}
+
+@Composable
+internal fun NoticeContainer(
+    tone: Tone,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    padding: PaddingValues = PaddingValues(12.dp),
+    content: @Composable RowScope.(ToneColors) -> Unit,
+) {
     val colors = tone.colors()
-    val info = LocalEvernight.current && tone == Tone.NEUTRAL
-    val background = if (info) Modifier.evernightInfoBackground() else Modifier.background(colors.container)
+    val infoTint = MaterialTheme.colorScheme.evernightNoticeTint(LocalEvernight.current, tone)
+    val background = if (infoTint != null) Modifier.evernightInfoBackground() else Modifier.background(colors.container)
     Row(
-        modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).then(background).padding(12.dp),
+        modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).then(background).padding(padding),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(icon, null, Modifier.padding(top = 1.dp).size(18.dp), tint = if (info) MaterialTheme.colorScheme.primary else colors.accent)
-        Text(text, style = MaterialTheme.typography.bodySmall, color = colors.content)
+        Icon(icon, null, Modifier.padding(top = 1.dp).size(18.dp), tint = infoTint ?: colors.accent)
+        content(colors)
+    }
+}
+
+@Composable
+internal fun Notice(
+    text: String,
+    modifier: Modifier = Modifier,
+    tone: Tone = NoticeLevel.INFO.tone,
+    icon: ImageVector = tone.defaultNoticeIcon,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val hasAction = actionLabel != null && onAction != null
+    NoticeContainer(
+        tone = tone,
+        icon = icon,
+        modifier = modifier,
+        padding = PaddingValues(
+            start = 12.dp,
+            end = if (hasAction) 4.dp else 12.dp,
+            top = 12.dp,
+            bottom = if (hasAction) 6.dp else 12.dp,
+        ),
+    ) { colors ->
+        if (hasAction) {
+            Column(Modifier.weight(1f)) {
+                Text(text, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodySmall, color = colors.content)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                        Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        } else {
+            Text(text, style = MaterialTheme.typography.bodySmall, color = colors.content)
+        }
     }
 }
 
@@ -484,7 +601,7 @@ internal fun <T> Segmented(
 
 internal enum class ActionStyle { START, STOP, PLAIN }
 
-/** 首页底部的主按钮，拇指够得到的位置，够高够宽。 */
+/** 首页底部的主按钮，拇指够得到的位置，够高够宽。compact 用在两个按钮并排的时候。 */
 @Composable
 internal fun BigActionButton(
     text: String,
@@ -494,6 +611,7 @@ internal fun BigActionButton(
     style: ActionStyle = ActionStyle.START,
     enabled: Boolean = true,
     loading: Boolean = false,
+    compact: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val brand = LocalBrand.current
@@ -524,7 +642,7 @@ internal fun BigActionButton(
             .then(if (nightButton && style == ActionStyle.STOP) Modifier.border(1.dp, scheme.primary.copy(alpha = 0.35f), CircleShape) else Modifier)
             .clickable(interactionSource = interactions, indication = if (nightButton) null else androidx.compose.foundation.LocalIndication.current,
                 enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = if (compact) 12.dp else 24.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -532,16 +650,24 @@ internal fun BigActionButton(
             CircularProgressIndicator(Modifier.size(20.dp), color = content, strokeWidth = 2.5.dp)
             Spacer(Modifier.width(12.dp))
         } else if (icon != null) {
-            Icon(icon, null, Modifier.size(26.dp), tint = content)
-            Spacer(Modifier.width(8.dp))
+            Icon(icon, null, Modifier.size(if (compact) 22.dp else 26.dp), tint = content)
+            Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
         }
-        Text(text, style = MaterialTheme.typography.titleLarge, color = content, maxLines = 1)
+        Text(
+            text, style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+            color = content, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
-/** 二级页顶部：返回和标题。 */
+/** 二级页顶部：返回和标题，右侧可以放一个操作。 */
 @Composable
-internal fun SubPageBar(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun SubPageBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null,
+) {
     Row(
         modifier.fillMaxWidth().height(56.dp).evernightBackground().padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -552,7 +678,11 @@ internal fun SubPageBar(title: String, onBack: () -> Unit, modifier: Modifier = 
         ) {
             Icon(M7Icons.ArrowBack, tr(R.string.back))
         }
-        Text(title, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleLarge)
+        Text(
+            title, Modifier.padding(start = 4.dp).weight(1f), style = MaterialTheme.typography.titleLarge,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        if (action != null) action()
     }
 }
 
@@ -567,7 +697,12 @@ internal fun ScreenTitle(title: String, modifier: Modifier = Modifier, subtitle:
     }
 }
 
-internal enum class StepState { DONE, CURRENT, PENDING, FAILED }
+internal sealed interface StepState {
+    object DONE : StepState
+    object CURRENT : StepState
+    object PENDING : StepState
+    class Result(val level: NoticeLevel) : StepState
+}
 
 /** 竖排步骤：左侧序号和连接线，右侧标题与内容。 */
 @Composable
@@ -585,14 +720,14 @@ internal fun StepItem(
         StepState.DONE -> brand.success to scheme.surface
         StepState.CURRENT -> scheme.primary to scheme.onPrimary
         StepState.PENDING -> scheme.surfaceContainerHighest to scheme.onSurfaceVariant
-        StepState.FAILED -> scheme.error to scheme.onError
+        is StepState.Result -> state.level.tone.colors().let { it.container to it.accent }
     }
     Row(modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(28.dp).clip(CircleShape).background(fill), contentAlignment = Alignment.Center) {
                 when (state) {
                     StepState.DONE -> Icon(M7Icons.Check, null, Modifier.size(18.dp), tint = onFill)
-                    StepState.FAILED -> Icon(M7Icons.Warning, null, Modifier.size(16.dp), tint = onFill)
+                    is StepState.Result -> Icon(state.level.icon, null, Modifier.size(20.dp), tint = onFill)
                     else -> Text(number.toString(), style = MaterialTheme.typography.labelLarge, color = onFill)
                 }
             }
@@ -624,14 +759,11 @@ internal fun BodyText(text: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun TipRow(icon: ImageVector, text: String, modifier: Modifier = Modifier, tone: Tone = Tone.NEUTRAL) {
     val scheme = MaterialTheme.colorScheme
-    val info = LocalEvernight.current && tone == Tone.NEUTRAL
-    val row = if (info) Modifier.padding(vertical = 2.dp).clip(MaterialTheme.shapes.medium)
+    val infoTint = scheme.evernightNoticeTint(LocalEvernight.current, tone)
+    val row = if (infoTint != null) Modifier.padding(vertical = 2.dp).clip(MaterialTheme.shapes.medium)
         .evernightInfoBackground().padding(horizontal = 8.dp, vertical = 6.dp) else Modifier.padding(vertical = 8.dp)
     Row(modifier.fillMaxWidth().then(row), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        val tint = when {
-            tone == Tone.NEUTRAL -> scheme.primary
-            else -> tone.colors().accent
-        }
+        val tint = infoTint ?: if (tone == Tone.NEUTRAL) scheme.primary else tone.colors().accent
         Icon(icon, null, Modifier.padding(top = 2.dp).size(20.dp), tint = tint)
         Text(text, style = MaterialTheme.typography.bodyMedium)
     }

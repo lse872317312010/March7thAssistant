@@ -149,6 +149,8 @@
 
 会新建真实主窗口的测试带有 `full_window` 标记，单个就要几秒。改动不涉及主窗口时，可以先用 `uv run pytest -m "not full_window"` 跑其余部分。
 
+新增桌面端或 Android 端的界面提示时，按[界面提示分级](docs/ui-notice-levels.md)选择级别。两端的边界用例和测试入口也收在这份说明里。
+
 CI 会设置 `PYTHONWARNDEFAULTENCODING=1`，读写文本时漏写 `encoding` 会直接报错：中文 Windows 默认按 GBK 读写，CI 的英文 Windows 默认按 cp1252，同一段代码在两边结果不同。想在本机提前发现，在 PowerShell 里先执行 `$env:PYTHONWARNDEFAULTENCODING=1`，再运行测试。
 
 ---
@@ -172,6 +174,15 @@ CI 会设置 `PYTHONWARNDEFAULTENCODING=1`，读写文本时漏写 `encoding` �
 * `refactor`：重构（无功能变化）
 * `docs`：文档更新
 * `chore`：构建 / 工具链相关
+
+---
+
+### 3. 仓库文件与资源规范
+
+* 提交前检查完整的变更文件清单（包括图片等二进制文件），只提交实现本 PR 目标所必需的文件。
+* **仅用于 PR 功能展示、临时调试或开发验收的截图、录屏、日志、临时报告、构建产物等，不要提交至源码仓库**；需要提供验证材料时，请直接上传至 PR 正文或评论区。
+* 正式文档图片、运行时素材和确有必要的测试资源可以提交。请检查实际用途、引用关系、体积和是否存在重复资源，并沿用项目已有目录结构（例如正式用户文档 `assets/docs/`、README 展示图片 `assets/screenshot/`）；确需新建目录时，请说明用途。
+* PR 中误提交的无用文件或临时材料应在合并前移除。二进制文件即使随后删除，也会保留在 Git 历史中，长期积累会增加仓库体积。
 
 ---
 

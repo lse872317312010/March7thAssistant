@@ -44,20 +44,44 @@ WINDOWS_TARGETS = {
 }
 # 兑换码沿用 Windows 的 main.py redemption 子任务。
 WINDOWS_REDEEM = "tasks.daily.redemption.Redemption.start"
-APP_TASKS = {"ROUTINE": "routine", "DAILY": "daily", "POWER": "power", "REDEEM": "redemption"}
-# 界面契约里设置对照表的 41 个键。
+APP_TASKS = {"ROUTINE": "routine", "DAILY": "daily", "POWER": "power", "REDEEM": "redemption", "CURRENCY_WARS_LOOP": "currencywarsloop"}
+# 界面契约里设置对照表的 108 个键（ADB 与网页版共用同一份校验集合）。
 SETTING_KEYS = {
     "power_enable", "power_plan", "power_plan_keep", "power_plan_continue", "instance_type", "instance_names",
-    "use_reserved_trailblaze_power", "use_fuel", "build_target_enable", "build_target_scheme",
+    "use_reserved_trailblaze_power", "use_fuel", "prefer_fuel_tickets", "build_target_enable", "build_target_scheme",
     "build_target_ornament_weekly_count", "build_target_use_user_instance_when_only_erosion_and_ornament",
     "instance_team_enable", "instance_team_number", "instance_teams",
     "borrow_enable", "borrow_character_enable", "borrow_friends", "borrow_scroll_times", "echo_of_war_enable",
     "echo_of_war_start_day_of_week", "tp_before_instance", "relic_bag_cleanup_enable",
+    "break_down_level_four_relicset", "weekly_relic_smart_discard_enable", "weekly_relic_cleanup_day_of_week",
     "instance_names_challenge_count", "auto_battle_detect_enable", "reward_enable", "reward_dispatch_enable",
     "reward_mail_enable", "reward_assist_enable", "reward_quest_enable", "reward_srpass_enable",
-    "reward_redemption_code_enable", "reward_message_enable", "redemption_code", "already_used_codes",
-    "daily_enable", "daily_material_enable",
+    "reward_redemption_code_enable", "reward_message_enable", "reward_achievement_enable",
+    "redemption_code", "already_used_codes", "daily_enable", "daily_material_enable",
+    "daily_memory_one_enable", "daily_memory_one_team",
     "adb_game_client", "cloud_game_use_paid_time", "cloud_game_max_queue_time", "cloud_game_use_mobile_data",
+    "cloud_game_compatible_mode",
+    "activity_enable", "activity_dailycheckin_enable", "activity_gardenofplenty_enable",
+    "activity_gardenofplenty_instance_type", "activity_realmofthestrange_enable", "activity_planarfissure_enable",
+    "asset_manager_enable", "asset_self_molding_resin_enable",
+    "asset_ember_special_pass_enable", "asset_ember_regular_pass_enable", "asset_ember_tracks_of_destiny_enable",
+    "currencywars_enable", "currencywars_type", "currencywars_time_limit",
+    "currencywars_rank_difficulty", "currencywars_unfinished_match",
+    "currencywars_bonus_enable", "currencywars_fast_mode", "currencywars_inmatch_guide",
+    "currencywars_strategy", "currencywars_investment_priority", "currencywars_remembrance_trailblazer_name",
+    "weekly_divergent_enable", "weekly_divergent_type", "weekly_divergent_level",
+    "weekly_divergent_bonus_enable", "divergent_auto_save_enable",
+    "divergent_station_priority_enable", "divergent_station_priority", "divergent_station_disabled",
+    "forgottenhall_enable", "forgottenhall_stellar_enable", "forgottenhall_level",
+    "forgottenhall_team1", "forgottenhall_team2", "forgottenhall_team3",
+    "purefiction_enable", "purefiction_stellar_enable", "purefiction_level",
+    "purefiction_team1", "purefiction_team2", "purefiction_team3",
+    "apocalyptic_enable", "apocalyptic_stellar_enable", "apocalyptic_level",
+    "apocalyptic_team1", "apocalyptic_team2", "apocalyptic_team3",
+    "unknowable_mode", "unknowable_tendency", "unknowable_difficulty",
+    "unknowable_team_number", "unknowable_fourth_plane", "unknowable_workbench",
+    "unknowable_rewrite_limit", "unknowable_count", "unknowable_retry_defeat",
+    "unknowable_time_limit", "unknowable_max_restarts",
 }
 
 
@@ -98,6 +122,7 @@ def payload(**changes):
 
 def test_targets_are_the_windows_entries(entry):
     targets = {APP_TASKS[task]: ".".join(target) for task, target in entry.TASK_TARGETS.items()}
+    assert targets.pop("currencywarsloop") == "tasks.touch.currency_wars.run_loop"
     assert targets.pop("redemption") == WINDOWS_REDEEM
     assert WINDOWS_REDEEM.endswith("." + main_sub_task("redemption"))
     assert targets == WINDOWS_TARGETS
@@ -112,16 +137,24 @@ def test_single_steps_use_the_routine_step_names(entry):
     from module.overview.plan import STEP_NAMES
 
     assert entry.SINGLE_STEPS.keys() == entry.TASK_TARGETS.keys() - {"ROUTINE"}
-    assert set(entry.SINGLE_STEPS.values()) <= set(STEP_NAMES.values())
+    assert set(entry.SINGLE_STEPS.values()) <= set(STEP_NAMES.values()) | {"货币战争"}
 
 
 def test_setting_keys_match_the_contract_and_exist_in_the_template(entry):
     assert entry.SETTING_KEYS == SETTING_KEYS
-    assert len(SETTING_KEYS) == 41
+    assert len(SETTING_KEYS) == 108
     template = YAML(typ="safe").load((ROOT / "assets" / "config" / "config.example.yaml").read_text(encoding="utf-8"))
     assert SETTING_KEYS <= template.keys()
     assert entry.FIXED_SETTINGS.keys() <= template.keys()
     assert not SETTING_KEYS & entry.FIXED_SETTINGS.keys()
+
+
+def test_touch_loop_preserves_save_and_does_not_spend_webcloud_immersifiers(entry):
+    raw = payload(currencywars_unfinished_match="restart", currencywars_bonus_enable=True)
+    adb = entry.build_settings(raw)
+    web = entry.build_settings(raw, run_mode="WEBVIEW_CLOUD")
+    assert (adb["currencywars_unfinished_match"], adb["currencywars_bonus_enable"]) == ("resume", False)
+    assert (web["currencywars_unfinished_match"], web["currencywars_bonus_enable"]) == ("restart", True)
 
 
 def test_build_settings_adds_the_fixed_values(entry):
@@ -129,6 +162,7 @@ def test_build_settings_adds_the_fixed_values(entry):
     settings = entry.build_settings(payload(power_plan=plan, instance_team_number="6"))
 
     assert settings.keys() == SETTING_KEYS | entry.FIXED_SETTINGS.keys()
+    assert settings["currencywars_unfinished_match"] == "resume"
     assert settings["power_plan"] == plan
     assert settings["instance_team_number"] == "6"
     assert {key: settings[key] for key in entry.FIXED_SETTINGS} == entry.FIXED_SETTINGS
@@ -210,6 +244,61 @@ def test_cloud_progress_goes_to_the_app_without_a_watchdog_log(entry):
     assert bridge.calls == [("cloudState", "queue", "预计等待时间，10～20分钟")]
 
 
+@pytest.mark.parametrize("final", [False, True])
+def test_move_back_notice_distinguishes_retry_from_final_failure(entry, final):
+    bridge = Bridge()
+    session = entry._AppSession(Mock(closed=False), bridge)
+    event = {"event": "move_back_failed", "final": final, "attempt": 2}
+    session.record_event(event)
+
+    expected = "move_back_failed" if final else "move_back_retrying"
+    assert ("gameEvent", expected, -1) in bridge.calls
+    assert event["event"] == "move_back_failed"
+    assert bridge.calls[0][:2] == ("log", "ERROR" if final else "WARNING")
+    assert "move_back_failed" in bridge.calls[0][2]
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_login_retry_notice_preserves_result(entry, device, monkeypatch, exhausted):
+    bridge = Bridge()
+
+    def retry(*args, on_login_retry, **kwargs):
+        on_login_retry()
+        if exhausted:
+            raise module.game.adb_transport.AdbError("login_network_error", "network")
+
+    monkeypatch.setattr(module.game.adb_ready, "wait_for_game", retry)
+    monkeypatch.setattr(rewards, "run_daily_training", Mock(return_value=True))
+    assert start(entry, "DAILY", bridge) == ("login_network_error" if exhausted else "success")
+    assert bridge.calls.count(("gameEvent", "login_network_retrying", -1)) == 1
+
+
+@pytest.mark.parametrize("action", ["login", "exit_dialog", None])
+def test_manual_action_uses_structured_reason_and_keeps_original_result(entry, device, action):
+    bridge = Bridge()
+    # 同一条文案在三种情况下不能影响 UI 判定。
+    error = module.game.adb_transport.AdbError("manual_action_required", "请手动登录", manual_action=action)
+    module.game.get_game_controller.return_value.start_game_process.side_effect = error
+    assert start(entry, "DAILY", bridge) == "manual_action_required"
+    details = [c[1] for c in bridge.calls if c[0] == "gameEvent" and c[1].startswith("manual_")]
+    assert details == (["manual_" + action] if action else [])
+    assert any(c[0] == "log" and "请手动登录" in c[2] for c in bridge.calls)
+
+
+def test_startup_display_degraded_event_forwards_compact_json_to_app(entry):
+    bridge = Bridge()
+    session = entry._AppSession(Mock(closed=False), bridge)
+
+    session.record_event({
+        "event": "startup_display_degraded",
+        "details": {"template": "click_enter", "score": 0.676, "buffer_size": "960x540"},
+    })
+
+    assert len(bridge.calls) == 1
+    assert bridge.calls[0][0] == "startupDisplayDegraded"
+    assert json.loads(bridge.calls[0][1]) == {"template": "click_enter", "score": 0.676, "buffer_size": "960x540"}
+
+
 def test_game_exit_evidence_is_written_to_report_diagnostics_and_keeps_the_error_event(entry):
     bridge = Bridge()
     session = entry._AppSession(Mock(closed=False), bridge)
@@ -226,6 +315,52 @@ def test_game_exit_evidence_is_written_to_report_diagnostics_and_keeps_the_error
     assert any("native crash detail" in line for line in diagnostics)
     assert any("process_checks" in line and "not found" in line for line in diagnostics)
     assert ("gameEvent", "game_exited", -1) in bridge.calls
+    exit_details = [json.loads(call[1]) for call in bridge.calls if call[0] == "gameExitDetails"]
+    assert exit_details == [{"category": "crash"}]
+
+
+def test_game_exit_and_move_back_breaker_forward_structured_summary_to_app(entry):
+    bridge = Bridge()
+    session = entry._AppSession(Mock(closed=False), bridge)
+
+    session.record_event({
+        "event": "game_exited",
+        "pid": 14131,
+        "observation": {"exit_context": "pulled_to_primary_display", "pulled_to_primary_without_sdk": True},
+        "diagnostics": {
+            "status": "ok",
+            "assessment": {
+                "category": "system_force_stop",
+                "basis": "near_last_seen_exit_record",
+                "reason": 10,
+                "status": 0,
+                "caller_hint": "vivo_abe",
+            },
+        },
+    })
+    session.record_event({
+        "event": "move_back_failed",
+        "reason": "game_exited_after_move_back",
+        "final": True,
+        "pulled_to_primary": True,
+    })
+
+    summaries = [json.loads(call[1]) for call in bridge.calls if call[0] == "gameExitDetails"]
+    assert summaries == [
+        {
+            "category": "system_force_stop",
+            "basis": "near_last_seen_exit_record",
+            "caller_hint": "vivo_abe",
+            "reason": 10,
+            "status": 0,
+            "exit_context": "pulled_to_primary_display",
+            "pulled_to_primary": True,
+        },
+        {
+            "exit_context": "after_move_back",
+            "pulled_to_primary": True,
+        },
+    ]
 
 
 def record(level, message, **extra):
@@ -260,6 +395,7 @@ def device(monkeypatch, entry):
     monkeypatch.setattr(module.localization, "load_language", Mock())
     monkeypatch.setattr(module.ocr, "ocr", Mock())
     monkeypatch.setattr(entry, "_ocr_parameters", Mock(return_value={}))
+    monkeypatch.setattr(entry, "_ncnn_ocr_parameters", Mock(return_value=None))
     controller = Mock()
     controller.prepare_display.return_value = 65
     monkeypatch.setattr(module.game, "get_game_controller", Mock(return_value=controller))
@@ -425,6 +561,7 @@ def test_keep_awake_is_requested_before_launch_only_if_supported(entry, device, 
     assert start(entry, "DAILY", bridge) == "success"
     controller.start_game_process.assert_called_once_with(recover_startup=True)
     warnings = [call[2] for call in bridge.calls if call[:2] == ("log", "WARNING")]
+    assert (("gameEvent", "keep_awake_unavailable", -1) in bridge.calls) == (support != "supported")
     assert warnings == {
         "supported": [],
         "missing": ["设备端服务不支持保持系统唤醒"],
@@ -460,6 +597,7 @@ def test_mute_warning_allows_start_and_cleans_up_when_the_socket_survives(entry,
 
     assert start(entry, "DAILY", bridge) == ("disconnected" if disconnect else "success")
     assert ("log", "WARNING", "未能设置游戏静音：device rejected mute") in bridge.calls
+    assert ("gameEvent", "mute_unavailable", -1) in bridge.calls
     assert run_task.call_count == (0 if disconnect else 1)
     recovery_states = [args[1] for args in bridge.calls if args[0] == "audioRecoveryPending"]
     assert recovery_states == ([True] if disconnect else [True, False])
@@ -478,7 +616,8 @@ def test_mute_warning_allows_start_and_cleans_up_when_the_socket_survives(entry,
     ("stopped", "stopped", 0),
     ("cold", "success", 0),
 ])
-def test_app_startup_recovers_only_after_confirmed_task_loss(entry, device, monkeypatch, scenario, outcome, retry_requests):
+def test_app_startup_recovers_only_after_confirmed_task_loss(
+        entry, device, monkeypatch, monthly_startup_frames, scenario, outcome, retry_requests):
     from module.game import adb as adb_backend
     from module.game import adb_ready
 
@@ -503,7 +642,8 @@ def test_app_startup_recovers_only_after_confirmed_task_loss(entry, device, monk
 
     monkeypatch.setattr(adb_ready.screen, "get_current_screen", ready)
     controller = AdbGameController(SimpleNamespace(ui_profile="touch_720", adb_tap_ms=None), logger=log)
-    monkeypatch.setattr(controller, "_capture_virtual", lambda pixels, fresh: (9, object()))
+    image = Image.frombytes("RGB", (1280, 720), monthly_startup_frames["main"])
+    monkeypatch.setattr(controller, "_capture_virtual", lambda pixels, fresh: (9, image))
     monkeypatch.setattr(module.game, "get_game_controller", lambda backend: controller)
 
     bridge = Bridge()
@@ -1496,6 +1636,24 @@ def test_cleanup_closes_the_cloud_app_even_after_stop(entry, device, monkeypatch
     controller.close.assert_not_called()
 
 
+def test_session_waits_for_late_replies_during_the_task_but_not_in_cleanup(entry, device, monkeypatch):
+    client = module.game.adb_transport.ServiceClient.return_value
+    controller = module.game.get_game_controller.return_value
+    graces = []
+
+    def run_task(**_):
+        graces.append(("task", client.late_reply_grace))
+        return True
+
+    controller.finish_run.side_effect = lambda *, graceful: graces.append(("cleanup", client.late_reply_grace))
+    monkeypatch.setattr(rewards, "run_daily_training", run_task)
+
+    assert start(entry, "DAILY", Bridge()) == "success"
+    # 运行中设备端晚几秒回包也接着等，收尾只按原时限尽力而为。
+    assert graces == [("task", entry._AppSession._LATE_REPLY_GRACE), ("cleanup", 0.0)]
+    assert entry._AppSession._LATE_REPLY_GRACE >= 8
+
+
 
 def test_task_log_hides_uid_before_it_reaches_the_app(entry):
     bridge = Bridge()
@@ -1512,6 +1670,65 @@ def test_task_log_hides_uid_before_it_reaches_the_app(entry):
 
 def full_screen(color="white"):
     return Image.new("RGB", (1280, 720), color)
+
+
+def test_repeated_production_sequence_keeps_first_arrival_time_and_is_saved(entry, monkeypatch, tmp_path):
+    now = 100.0
+    monkeypatch.setattr(entry, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    bridge = Bridge()
+    handler = entry._TaskLog(bridge)
+    controller = SimpleNamespace(frame_sequence=1, capture_frame=Mock(side_effect=lambda: (full_screen(), (), 1)))
+    original = controller.capture_frame
+    restore = entry._remember_screens(handler, controller)
+    try:
+        controller.capture_frame()
+        assert handler.screen_time == 100000
+        now += 76.2
+        controller.capture_frame()
+        assert handler.screen_time == 100000
+        assert handler.screen_seq == 1
+        handler.capture_error_screen = Mock(return_value=False)
+        handler.keep_frame(int(now * 1000), "生产端停帧")
+    finally:
+        restore()
+    assert controller.capture_frame is original
+    assert any(call[:2] == ("log", "WARNING") and "76.2 秒" in call[2] and "seq=1" in call[2]
+               for call in bridge.calls)
+    saved = handler.save_frames(tmp_path)
+    assert saved[0]["frame_time"] == 100000
+    assert saved[0]["frame_seq"] == 1
+    assert json.loads((tmp_path / "frames.json").read_text(encoding="utf-8")) == saved
+
+
+def test_new_sequence_and_legacy_calls_refresh_cached_time(entry, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(entry, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    handler = entry._TaskLog(Bridge())
+    image = full_screen()
+    handler.remember_screen(image, seq=1)
+    now += 10
+    handler.remember_screen(image, seq=2)
+    assert handler.screen_time == 110000 and handler.screen_seq == 2
+    now += 10
+    handler.remember_screen(image)
+    assert handler.screen_time == 120000 and handler.screen_seq is None
+    now += 10
+    handler.remember_screen(image)
+    assert handler.screen_time == 130000
+
+
+@pytest.mark.parametrize("seq", [None, 0, -1, True, "1"])
+def test_invalid_sequence_preserves_legacy_cache_timestamp_behavior(entry, monkeypatch, tmp_path, seq):
+    now = 100.0
+    monkeypatch.setattr(entry, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    handler = entry._TaskLog(Bridge())
+    image = full_screen()
+    handler.remember_screen(image, seq=seq)
+    now += 10
+    handler.remember_screen(image, seq=seq)
+    assert handler.screen_time == 110000 and handler.screen_seq is None
+    handler.keep_frame(111000, "缓存截图")
+    assert "frame_seq" not in handler.save_frames(tmp_path)[0]
 
 
 @pytest.mark.parametrize("scenario", ["fresh", "timeout", "exception", "bad_frame", "late", "stopped",
@@ -1860,6 +2077,43 @@ def test_close_still_shuts_down_when_restoring_audio_fails(entry, monkeypatch):
     assert ("audioRecoveryPending", False) not in bridge.calls
 
 
+def test_currency_wars_startup_keeps_page_recognition_and_login_retry_notice(entry, device, monkeypatch):
+    from tasks.touch import currency_wars
+
+    bridge = Bridge()
+    recognize = Mock(return_value="主角光环")
+
+    def wait(*args, recognize_task_page, on_login_retry, **kwargs):
+        on_login_retry()
+        return recognize_task_page("frame")
+
+    monkeypatch.setattr(module.game.adb_ready, "wait_for_game", wait)
+    monkeypatch.setattr(currency_wars, "recognize_start_page", recognize)
+    monkeypatch.setattr(currency_wars, "run_loop", Mock(return_value=True))
+    assert start(entry, "CURRENCY_WARS_LOOP", bridge) == "success"
+    recognize.assert_called_once_with("frame")
+    assert bridge.calls.count(("gameEvent", "login_network_retrying", -1)) == 1
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_currency_wins_reported_before_a_later_stop_or_failure(entry, device, monkeypatch, stopped):
+    from tasks.touch import currency_wars
+    from utils.pause import RunStopRequested
+
+    bridge = Bridge()
+    def run(*, on_summary):
+        on_summary("货币战争已胜利 1 局")
+        assert bridge.summary == "货币战争已胜利 1 局"
+        on_summary("货币战争已胜利 2 局")
+        if stopped:
+            raise RunStopRequested()
+        return False
+
+    monkeypatch.setattr(currency_wars, "run_loop", run)
+    assert start(entry, "CURRENCY_WARS_LOOP", bridge) == ("stopped" if stopped else "task_failed")
+    assert bridge.summary == "货币战争已胜利 2 局"
+
+
 def test_proguard_keeps_every_bridge_method_called_from_python():
     source = (ROOT / "Android/app/src/main/python/android_task.py").read_text(encoding="utf-8")
     proguard = (ROOT / "Android/app/proguard-rules.pro").read_text(encoding="utf-8")
@@ -1994,6 +2248,8 @@ def test_keep_awake_and_mute_transport_failure_aborts_before_launch(
     result = start(entry, "DAILY", bridge)
 
     assert result == error_code
+    assert ("gameEvent", "keep_awake_unavailable", -1) not in bridge.calls
+    assert ("gameEvent", "mute_unavailable", -1) not in bridge.calls
     controller.start_game_process.assert_not_called()
     run_task.assert_not_called()
     if error_code == "disconnected":
@@ -2134,5 +2390,35 @@ def test_runtime_frame_timeout_collects_evidence_once_on_exit(entry, device, mon
     )
 
 
+def test_privacy_scrubs_email_and_skips_saving_sensitive_login_frames(entry, tmp_path):
+    from utils.privacy import is_sensitive_login_screen, scrub_text
 
+    assert scrub_text("account user.name@example.com phone 13800138000 UID:100937547") == (
+        "account ***@*** phone *********** UID:***"
+    )
+    login_lines = [
+        [[[300, 200], [600, 200], [600, 240], [300, 240]], ("账号密码登录", 0.99)],
+        [[[300, 260], [600, 260], [600, 290], [300, 290]], ("请输入短信验证码", 0.98)],
+    ]
+    assert is_sensitive_login_screen(login_lines) is True
+    assert is_sensitive_login_screen([[[[10, 10], [80, 10], [80, 30], [10, 30]], ("自动登录中", 0.99)]]) is False
 
+    handler = entry._TaskLog(Bridge())
+    handler.remember_screen(full_screen("white"))
+    handler.emit(record(logging.ERROR, "检测到游戏弹出登录或安全验证页面，需要手动处理"))
+    ocr = Mock()
+    ocr.recognize_multi_lines.return_value = login_lines
+
+    saved = handler.save_frames(tmp_path / "sensitive", ocr)
+    assert saved == []
+    assert handler.skipped_sensitive_frames == 1
+    assert not (tmp_path / "sensitive").exists()
+
+    # OCR 不可用但错误信息明确指向手动登录时同样 fail-closed 跳过落盘。
+    handler2 = entry._TaskLog(Bridge())
+    handler2.remember_screen(full_screen("white"))
+    handler2.emit(record(logging.ERROR, "游戏需要手动登录，请在设备上完成后重试"))
+    saved2 = handler2.save_frames(tmp_path / "fail_closed", ocr=None)
+    assert saved2 == []
+    assert handler2.skipped_sensitive_frames == 1
+    assert not (tmp_path / "fail_closed").exists()

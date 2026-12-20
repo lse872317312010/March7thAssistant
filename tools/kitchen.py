@@ -9,6 +9,8 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -16,6 +18,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from tools.kitchen_controls import CookingAction, desktop_key, production_action, refill_action, send_desktop_action
 from tools.kitchen_recipes import FISH, SCOOP, TOFU, stacked_ingredients
 from utils.autoplot_config import Crop, Img, Threshold
 
@@ -778,7 +781,22 @@ def enter_first_shift() -> None:
     raise RuntimeError("未确认 1-2 关卡的经营目标页，已停止输入")
 
 
-def _save_sample(image: Image.Image, file: Path) -> None:
+# 源码采样工具默认保存完整过程，助手入口仅在指定采样目录时开启。
+_progress_samples = ContextVar("kitchen_progress_samples", default=True)
+
+
+@contextmanager
+def kitchen_samples(*, progress: bool):
+    token = _progress_samples.set(progress)
+    try:
+        yield
+    finally:
+        _progress_samples.reset(token)
+
+
+def _save_sample(image: Image.Image, file: Path, *, progress: bool = False) -> None:
+    if progress and not _progress_samples.get():
+        return
     from PIL import ImageDraw
 
     redacted = image.copy()
@@ -889,6 +907,11 @@ def _story_subtitles(image: Image.Image) -> np.ndarray:
     return np.asarray(_crop(image, (.18, .80, .82, .93)).convert("L").resize((160, 30)), dtype=np.int16)
 
 
+# 剧情推进与转场加载时限（低速磁盘跳过剧情后加载场景可能超过 1 分钟）。
+STORY_MAX_SECONDS = 300
+STORY_TRANSITION_SECONDS = 120
+
+
 def advance_story(directory: Path, *, final_shift_cleared: bool = False, recover=None) -> bool:
     """逐帧推进剧情。终局尾声返回 True，进入活动或营业页面时将控制交回流程。
 
@@ -919,7 +942,7 @@ def advance_story(directory: Path, *, final_shift_cleared: bool = False, recover
         last_dialog = time.monotonic()
 
     # 暂停和窗口恢复的时长不计入剧情的总时限和「多久没有可用操作」的等待。
-    while time.monotonic() - started - lost - (paused_seconds() - pause_mark) < 180:
+    while time.monotonic() - started - lost - (paused_seconds() - pause_mark) < STORY_MAX_SECONDS:
         if _wait_out_pause():
             last_dialog = time.monotonic()
             continue
@@ -954,14 +977,14 @@ def advance_story(directory: Path, *, final_shift_cleared: bool = False, recover
                 continue
         else:
             if final_shift_cleared and _is_kitchen_epilogue(image):
-                _save_sample(image, directory / "after-story.jpg")
+                _save_sample(image, directory / "after-story.jpg", progress=True)
                 return True
             page = _current_page(image)
             kitchen_page = page.name != "未识别画面" and page.action != "story"
             if kitchen_page or "友人来访" in _read_label(image, (.556, .445, .729, .527)):
-                _save_sample(image, directory / "after-story.jpg")
+                _save_sample(image, directory / "after-story.jpg", progress=True)
                 return False
-            if time.monotonic() - last_dialog > 25:
+            if time.monotonic() - last_dialog > STORY_TRANSITION_SECONDS:
                 _save_sample(image, directory / "unknown-after-story.jpg")
                 raise RuntimeError("剧情转场后仍未识别到活动或教学页面，已保存截图")
             time.sleep(.15)
@@ -1336,7 +1359,7 @@ def finish_fish_intro(snapshot) -> None:
         if inspect_frame(image).serving and TIMER_TEXT.fullmatch(_read_label(image, TIMER_LABEL)):
             return
         if not filled and "烤盘" in _read_label(image, (.32, .60, .55, .68)):
-            filled = _send_input("press_key", "q", wait_time=.08) is not False
+            filled = send_desktop_action(_send_input, CookingAction.FISH_STATION, duration=.08) is not False
         prompt = _read_label(image, (.40, .52, .64, .61))
         states = grill_states(image)
         if "ready" in states and ("趁热" in prompt or "熟了" in prompt or ("起来" in prompt and "尝" in prompt)):
@@ -1479,7 +1502,8 @@ def run_shift(
     def record(step, image, detail=""):
         nonlocal sequence
         sequence += 1
-        _save_sample(image, directory / f"{sequence:03d}-{step}.jpg")
+        diagnostic = step in {"failed", "unconfirmed-result", "service-interrupted", "exit-prompt"}
+        _save_sample(image, directory / f"{sequence:03d}-{step}.jpg", progress=not diagnostic)
         log_progress(step, detail)
 
     latest_snapshot = None
@@ -1575,7 +1599,7 @@ def run_shift(
         orders_image, orders_stations, orders_read = image, stations, orders
         return orders
 
-    def keys(*names, duration=.05, interval=.04, grill_fill=True, independent=False):
+    def keys(*names, duration=.05, interval=.04, grill_fill=True, independent=False, restock_transition=None):
         if cooking_assisted:
             raise StepUnconfirmed("刃已接管制作")
         if latest_supply_orders and any(name != "r" for name in names):
@@ -1583,7 +1607,8 @@ def run_shift(
         for index, name in enumerate(names):
             if index:
                 time.sleep(interval)
-            if _send_input("press_key", name, wait_time=duration) is False:
+            action = restock_transition if name == "r" else production_action(name)
+            if send_desktop_action(_send_input, action, duration=duration) is False:
                 if independent:
                     log_progress("key-unconfirmed", f"按键 {name} 未发送")
                     continue
@@ -1637,7 +1662,7 @@ def run_shift(
         refill_started = time.monotonic()
         nonlocal restock_switch_failures, restock_leave_refused_at
         if not _is_restock_mode(latest_rgb):
-            keys("r")
+            keys("r", restock_transition=CookingAction.ENTER_RESTOCK)
             try:
                 image = wait_for_pixels(_is_restock_mode, "没有切换到补货模式", 1)
             except StepUnconfirmed:
@@ -1708,20 +1733,20 @@ def run_shift(
                     if index:
                         time.sleep(.06)
                     try:
-                        if _send_input("press_key_down", name, pause=False) is False:
+                        if send_desktop_action(_send_input, refill_action(name), phase="down", pause=False) is False:
                             raise StepUnconfirmed(f"补货键 {name.upper()} 未发送，将重新识别库存")
                         time.sleep(.05)
                     except OSError as error:
                         raise StepUnconfirmed(f"未能按下补货键 {name.upper()}，将重新识别库存") from error
                     finally:
-                        auto.input_handler.press_key_up(name)
+                        auto.input_handler.press_key_up(desktop_key(refill_action(name)))
                     pressed_at[name] = time.monotonic()
             elif panel and not lit and now - max(last_rise.values(), default=-1.) > .4:
                 # 补货页里没有缺货、进度条也没在走，游戏却没有自动切回：按一次 R 离开。
                 # 刚按过 R 却没切回，说明游戏仍锁着补货页，冷却期内只等它自动切回，不再按。
                 idle_since = idle_since or now
                 if now - idle_since >= .8 and now - restock_leave_refused_at >= RESTOCK_LEAVE_COOLDOWN:
-                    keys("r")
+                    keys("r", restock_transition=CookingAction.LEAVE_RESTOCK)
                     try:
                         image = wait_for_pixels(lambda rgb: not _is_restock_mode(rgb), "暂时无法回到制作模式", 1)
                     except StepUnconfirmed:
@@ -2264,7 +2289,7 @@ def run_shift(
                 if pause_ctl.is_paused() or pause_ctl.stop_requested:
                     return
                 pressed = True
-                if _send_input("press_key_down", "1", pause=False) is False:
+                if send_desktop_action(_send_input, CookingAction.MIX, phase="down", pause=False) is False:
                     raise StepUnconfirmed("搅拌按键未发送")
                 log_progress("mixer-start")
                 while time.monotonic() - mixer_started_at < MAX_MIXER_HOLD and not mixer_stop.wait(.05):
@@ -2275,7 +2300,7 @@ def run_shift(
             finally:
                 if pressed:
                     try:
-                        auto.input_handler.press_key_up("1")
+                        auto.input_handler.press_key_up(desktop_key(CookingAction.MIX))
                         log_progress("mixer-release")
                     except Exception as error:
                         mixer_errors.append(error)

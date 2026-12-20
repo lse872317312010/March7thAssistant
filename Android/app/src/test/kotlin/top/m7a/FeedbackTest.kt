@@ -50,6 +50,27 @@ class FeedbackTest {
     }
 
     @Test
+    fun runRecordKeepsWhyTheRunFailedAndStillReadsOldRecords() {
+        val record = RunRecord(
+            "id", TaskId.ROUTINE, Privilege.SHIZUKU, GameClient.CN, 1_000, "2026.12.9", "v2026.12.9 · 测试机",
+            finishedAt = 2_000, result = "disconnected",
+            failure = "ADB 设备或设备端服务已断开，请重新连接后再运行 (launch/receive, EOFError)",
+            disconnect = "Shizuku 首次断连，exit=未知（DeadObjectException: null），stdout=EOF，stderr=EOF，授权状态=NOT_RUNNING",
+            cleanup = "android.os.DeadObjectException", shizukuStopped = true,
+        )
+        assertEquals(record, RunRecord.decode(record.encode()))
+        assertEquals(true, record.toMap()["shizuku_stopped"])
+        // 旧版本写的记录没有这几项，照样读得出来。
+        val old = """{"id":"id","task":"ROUTINE","privilege":"SHIZUKU","client":"cn","started_at":1000,"version":"2026.12.9",""" +
+            """"environment":"env","finished_at":2000,"result":"disconnected","summary":null,"steps":[]}"""
+        val decoded = checkNotNull(RunRecord.decode(old))
+        assertEquals("disconnected", decoded.result)
+        assertNull(decoded.failure)
+        assertNull(decoded.disconnect)
+        assertFalse(decoded.shizukuStopped)
+    }
+
+    @Test
     fun readsOnlyTheFramesThatPythonSaved() {
         val directory = folder.newFolder("frames")
         File(directory, "error-1.png").writeBytes(byteArrayOf(1))
@@ -67,7 +88,32 @@ class FeedbackTest {
         assertEquals("邮件失败", frames.single().message)
         assertTrue(frames.single().ocr)
         assertFalse(frames.single().cached)
-        assertEquals(emptyList<FeedbackFrame>(), readFeedbackFrames(folder.newFolder("empty")))
+        val attachments = readFeedbackAttachments(directory)
+        assertTrue(attachments.unavailable)
+        assertEquals(FeedbackFrameStatus.PARTIAL, attachments.status)
+    }
+
+    @Test
+    fun absentScreenshotsDifferFromAnUnreadableIndexOrMissingFiles() {
+        val directory = folder.newFolder("empty")
+        assertEquals(FeedbackAttachments(), readFeedbackAttachments(directory))
+        val index = File(directory, "frames.json")
+        index.writeText("[]")
+        assertEquals(FeedbackAttachments(), readFeedbackAttachments(directory))
+        for (contents in listOf("broken", """[{"file":"error-1.png"}]""")) {
+            index.writeText(contents)
+            val attachments = readFeedbackAttachments(directory)
+            assertTrue(attachments.unavailable)
+            assertTrue(attachments.frames.isEmpty())
+            assertEquals(FeedbackFrameStatus.UNAVAILABLE, attachments.status)
+        }
+        File(directory, "error-1.png").writeBytes(byteArrayOf(1))
+        val available = readFeedbackAttachments(directory)
+        assertFalse(available.unavailable)
+        assertEquals(FeedbackFrameStatus.AVAILABLE, available.status)
+        // 在选择附图和写文件之间，整份索引也可能已被清理。
+        index.delete()
+        assertEquals(FeedbackFrameStatus.NONE, readFeedbackAttachments(directory).status)
     }
 
     @Test
@@ -94,9 +140,15 @@ class FeedbackTest {
 
     @Test
     fun settingsHideFriendNamesButKeepTheCharacters() {
-        val config = TaskConfig(supports = listOf(Support("1001", "好友甲"), Support("1002")))
+        val config = TaskConfig(
+            supports = listOf(Support("1001", "好友甲"), Support("1002")),
+            currencyWarsTrailblazerName = "星穹玩家",
+        )
         val settings = config.feedbackSettings()
         assertTrue(settings.contains("1001") && settings.contains("1002"))
+        assertFalse(settings.contains("好友甲"))
+        assertFalse(settings.contains("星穹玩家"))
+        assertTrue(settings.contains("\"currencyWarsTrailblazerName\":\"***\""))
         assertFalse(settings.contains("好友甲"))
         assertEquals(listOf(Support("1001", "***"), Support("1002")), decodeTaskConfig(settings).supports)
     }
@@ -261,5 +313,95 @@ class FeedbackTest {
         assertTrue(text.contains("OPPO/一加/真我禁止权限监控：尚未确认开启"))
         assertTrue(text.contains("persist.sys.permission.enable：true"))
         assertTrue(summaryFor(mapOf("oplus_permission_monitoring_confirmed" to true)).contains("OPPO/一加/真我禁止权限监控：已确认开启"))
+    }
+
+    @Test
+    fun feedbackSummaryIncludesPowerSaveAndDisplayScaleDiagnosisWhenPresent() {
+        val log = folder.newFile("display.log").apply { writeText("[12:00:00 INFO APP -] test\n") }
+        fun summaryFor(env: Map<String, Any?>): String {
+            val out = ByteArrayOutputStream()
+            writeFeedbackZip(out, FeedbackSources(null, log, emptyList(), emptyList(), env, "{}"), false, now = 0)
+            return unzip(out.toByteArray()).getValue("summary.txt").decodeToString()
+        }
+
+        val plain = summaryFor(mapOf("screen" to mapOf("power_save_mode" to false)))
+        assertFalse(plain.contains("系统省电模式"))
+        assertFalse(plain.contains("启动画面缩放/清晰度诊断"))
+
+        val rich = summaryFor(
+            mapOf(
+                "screen" to mapOf("power_save_mode" to true, "color_inversion" to true, "color_correction" to false),
+                "display_scale_diagnosis" to mapOf("template" to "click_enter", "score" to 0.676, "buffer_size" to "960x540"),
+            )
+        )
+        assertTrue(rich.contains("系统省电模式：已开启"))
+        assertTrue(rich.contains("无障碍色彩调整：色彩反转=true，色彩校正=false"))
+        assertTrue(rich.contains("启动画面缩放/清晰度诊断："))
+        assertTrue(rich.contains("960x540"))
+    }
+
+    @Test
+    fun webViewCloudRecordEnvironmentLineAndSummaryCarryDiagnostics() {
+        val wv = WebViewDiagnostics(
+            provider = "com.android.webview",
+            version = "101.0.4951.61",
+            minVersion = 82,
+            bridgeVersion = "2026.12.1",
+            checkResult = "ready",
+            firstConnectResult = "ok",
+            lastLaunchResult = "webview_disconnected",
+            lastLaunchErrorCode = "webview_disconnected",
+        )
+        assertEquals(
+            "v2026.12.12 · MuMu · Android 12（API 32）· 网页云游戏 · WebView com.android.webview 101.0.4951.61 · bridge 2026.12.1",
+            environmentLine("v2026.12.12", "MuMu", "12", 32, Privilege.SHIZUKU, "官服", RunMode.WEBVIEW_CLOUD, wv),
+        )
+
+        val record = RunRecord(
+            id = "wv-run-1",
+            task = TaskId.DAILY,
+            privilege = Privilege.SHIZUKU,
+            client = GameClient.CLOUD,
+            startedAt = 1_000,
+            version = "v2026.12.12",
+            environment = environmentLine("v2026.12.12", "MuMu", "12", 32, Privilege.SHIZUKU, "官服", RunMode.WEBVIEW_CLOUD, wv),
+            finishedAt = 2_000,
+            result = "webview_disconnected",
+            runMode = RunMode.WEBVIEW_CLOUD,
+            webViewProvider = wv.provider,
+            webViewVersion = wv.version,
+            bridgeVersion = wv.bridgeVersion,
+            webViewCheckResult = wv.checkResult,
+            webViewFirstConnectResult = wv.firstConnectResult,
+            webViewLastLaunchResult = wv.lastLaunchResult,
+            webViewLastLaunchErrorCode = wv.lastLaunchErrorCode,
+        )
+        assertEquals("webview_cloud", record.toMap()["run_mode"])
+        assertEquals("NONE", record.toMap()["privilege"])
+        assertEquals("com.android.webview", record.toMap()["webview_provider"])
+        assertEquals("2026.12.1", record.toMap()["bridge_version"])
+        assertEquals(record, RunRecord.decode(record.encode()))
+
+        val log = folder.newFile("wv.log").apply { writeText("[12:00:00 INFO APP -] 网页云游戏诊断\n") }
+        val env = linkedMapOf<String, Any?>(
+            "run_mode" to "webview_cloud",
+            "device" to linkedMapOf("manufacturer" to "Xiaomi", "model" to "M2007J17C"),
+            "system" to linkedMapOf("release" to "12", "sdk" to 32),
+            "permission" to linkedMapOf("privilege" to "none", "state" to "not_required"),
+            "game" to linkedMapOf("client" to "cloud"),
+            "webview" to wv.toMap(),
+            "last_exit" to "上次退出：暂无记录",
+        )
+        val out = ByteArrayOutputStream()
+        writeFeedbackZip(out, FeedbackSources(record, log, emptyList(), emptyList(), env, "{}"), false, now = 0)
+        val summary = unzip(out.toByteArray()).getValue("summary.txt").decodeToString()
+        assertTrue(summary.contains("运行方式：网页云游戏（webview_cloud）"))
+        assertTrue(summary.contains("提供方=com.android.webview"))
+        assertTrue(summary.contains("版本=101.0.4951.61"))
+        assertTrue(summary.contains("bridge=2026.12.1"))
+        assertTrue(summary.contains("预检=ready"))
+        assertTrue(summary.contains("首连=ok"))
+        assertTrue(summary.contains("最近开局=webview_disconnected"))
+        assertTrue(summary.contains("开局错误码=webview_disconnected"))
     }
 }

@@ -143,6 +143,18 @@ def effective_status(record) -> str:
     return status
 
 
+def record_stop_reason(run_id, cause):
+    """仅在子进程退出后补记停止来源。不能覆盖已完成、启动受阻或独立失败的结果。"""
+    record = load_run(run_id)
+    if not record or record.get("run_id") != run_id or effective_status(record) not in (STATUS_STOPPED, STATUS_ABORTED):
+        return
+    record["stop_reason"] = cause
+    try:
+        _atomic_write_json(run_file(run_id, ".json"), record)
+    except (OSError, ValueError) as exc:
+        logging.getLogger("March7thAssistant").warning("运行 %s 的停止原因未能写入：%s", run_id, exc)
+
+
 def list_run_ids() -> list:
     """全部运行编号，按时间升序。"""
     try:
@@ -198,6 +210,30 @@ def cleanup_old_runs(keep: int = KEEP_RUNS):
                 os.remove(run_file(run_id, suffix))
             except OSError:
                 pass
+
+
+_screenshots_cleaned = False
+
+
+def cleanup_old_screenshots():
+    """每进程清理一次，只删除小助手生成且超过 30 天的诊断图。"""
+    global _screenshots_cleaned
+    if _screenshots_cleaned or paths.readonly_role():
+        return
+    _screenshots_cleaned = True
+    cutoff = time.time() - 30 * 24 * 60 * 60
+    try:
+        with os.scandir(paths.error_screenshots_dir()) as entries:
+            for entry in entries:
+                if not re.fullmatch(r"(?:error_.*|adb-check-.*|unknowable_.*)\.png", entry.name):
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        os.remove(entry.path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
 
 
 # ---------- 运行锁 ----------
@@ -402,6 +438,7 @@ def exit_code_of(exc: SystemExit) -> int:
 
 
 _current_session = None
+_failure_screenshot_count = 0
 
 
 def publish_progress(**fields):
@@ -415,10 +452,42 @@ def publish_progress(**fields):
             logging.getLogger("March7thAssistant").warning("本次运行进度未能保存", exc_info=True)
 
 
-def register_failure_screenshot(path):
-    """截图保存成功后立即绑定所在运行和步骤，兼顾返回 False 而不抛异常的任务。"""
+def failure_screenshot_marker():
+    """步骤开始前记下截图，避免重复取帧；成功重试撤回图片后标记也随之恢复。"""
     if _current_session:
-        publish_progress(screenshot=path, screenshot_step=_current_session.record.get("current_step"))
+        return _current_session, _current_session.record.get("screenshot")
+    return None, _failure_screenshot_count
+
+
+def register_failure_screenshot(path, *, error=None, kind="task"):
+    """截图保存成功后立即绑定所在运行和步骤，兼顾返回 False 而不抛异常的任务。"""
+    if not path:
+        return
+    global _failure_screenshot_count
+    _failure_screenshot_count += 1
+    if _current_session:
+        session = _current_session
+        frames = list(session.record.get("frames", ()))
+        step = session.record.get("current_step")
+        frame = next((frame for frame in frames if frame["file"] == path), None)
+        if frame is None:
+            frame = {"file": path, "step": step, "time": _now_iso(),
+                     "error": str(error if error is not None else session.last_error or "")[:300], "kind": kind}
+            frames.append(frame)
+        else:
+            # 恢复异常沿用任务刚保存的同一张图，补充原因，不重复占用名额。
+            step = frame["step"]
+            frames[frames.index(frame)] = dict(frame, kind=kind,
+                                               error=str(error if error is not None else frame["error"])[:300])
+        if len(frames) > 3:
+            frames = [frames[0], *frames[-2:]]
+        publish_progress(screenshot=path, screenshot_step=step, frames=frames)
+
+
+def note_run_error(error):
+    """显式保存运行失败原因，优先于收尾时从日志提取的错误。"""
+    if _current_session is not None:
+        _current_session.note(error=error)
 
 
 DETAIL_TEXT = {"instance": "{name} 第 {index} / {total} 次", "challenge": "第 {level} 层"}
@@ -472,6 +541,11 @@ def observe_step(key, action, skipped=None):
     def observed():
         started = time.monotonic()
         previous_image = session.record.get("screenshot"), session.record.get("screenshot_step")
+        previous_frames = list(session.record.get("frames", ()))
+        screenshot_marker = failure_screenshot_marker()
+        previous_error = session.last_error
+        error = None
+        failure_image = None
         item = {"id": key, "status": "running"}
         items = list(session.record.get("steps", ()))
         items.append(item)
@@ -486,15 +560,26 @@ def observe_step(key, action, skipped=None):
                     logging.getLogger("March7thAssistant").debug("无法判断步骤跳过原因", exc_info=True)
             result = action()
             state = "failed" if result is False else "skipped" if skip else "success"
+            if state == "failed":
+                error = session.last_error if session.last_error != previous_error else f"{key}未完成"
             return result
-        except Exception:
+        except Exception as exc:
             state = "failed"
+            error = str(exc)
+            failure_image = getattr(exc, "screenshot", None)
+            if failure_image:
+                register_failure_screenshot(failure_image, error=error, kind="recovery")
             raise
         finally:
             item.update(status=state, seconds=round(time.monotonic() - started, 2), ended_at=_now_iso())
-            if state in ("success", "skipped") and session.record.get("screenshot_step") == key:
+            if state == "failed" and not failure_image:
+                from utils.screenshot_util import save_error_screenshot
+                save_error_screenshot(logging.getLogger("March7thAssistant"), error=error,
+                                      kind="step", since=screenshot_marker)
+            elif state in ("success", "skipped"):
                 # 步骤内部重试成功后，不要把已恢复的画面归给后续失败。
                 session.record["screenshot"], session.record["screenshot_step"] = previous_image
+                session.record["frames"] = previous_frames
             publish_progress(current_step=None, steps=items)
 
     return observed
@@ -532,6 +617,7 @@ class RunSession:
         try:
             os.makedirs(runs_dir(), exist_ok=True)
             cleanup_old_runs()
+            cleanup_old_screenshots()
         except Exception:
             pass
         log_path = run_file(run_id, ".log")
@@ -568,6 +654,7 @@ class RunSession:
             "reason": None,
             "error": None,
             "screenshot": None,
+            "frames": [],
             "lock": None,
             "lock_error": None,
             "log_file": log_path,
@@ -616,7 +703,7 @@ class RunSession:
             self._save()
 
     def note(self, **fields):
-        """登记收尾时要写入的字段（status / error / reason / screenshot），以 finish 时为准。"""
+        """登记收尾时要写入的字段（status / error / reason / screenshot / steps_finished）。"""
         self._pending.update({key: value for key, value in fields.items() if value is not None})
 
     def error_log_handler(self) -> logging.Handler:
@@ -677,7 +764,11 @@ class RunSession:
         if self._finished:
             return
         self._finished = True
-        status, reason = _status_for_exit_code(exit_code)
+        if self.record.get("task") == "external":
+            # 外部程序的非零退出码没有助手的「未执行」「已停止」等特殊含义。
+            status, reason = (STATUS_SUCCESS if exit_code == EXIT_OK else STATUS_FAILED), None
+        else:
+            status, reason = _status_for_exit_code(exit_code)
         status = self._pending.get("status", status)
         error = self._pending.get("error")
         if error is None and status != STATUS_SUCCESS:
@@ -687,6 +778,8 @@ class RunSession:
             screenshot = self.record.get("screenshot")
         if not screenshot or screenshot != self.record.get("screenshot"):
             self.record.pop("screenshot_step", None)
+        if status == STATUS_FAILED and self.record.get("steps"):
+            self.record["steps_finished"] = self._pending.get("steps_finished", False)
         self.record.update({
             "phase": "finish",
             "detail": None,

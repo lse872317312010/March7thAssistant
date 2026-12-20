@@ -19,7 +19,7 @@
 
 | 现象 | 处理 |
 |---|---|
-| 退出码 3 / `reason: first_run_required` | 打开 `March7th Launcher.exe`，请用户本人阅读并确认免责声明 |
+| 退出码 3 / `reason: first_run_required` | 打开 `March7th Launcher.exe`（macOS 打开「三月七小助手」），请用户本人阅读并确认免责声明 |
 | 退出码 4 / `reason: busy` | 已有任务在操控游戏（`--status` 的 `active_run`）。等它结束，或询问用户后用 `--control current stop` 停止 |
 | 退出码 5 | 看输出里的原因。UAC 被取消或无法弹出：请用户在电脑前点「是」；用户需要远程运行时，说明「免 UAC 运行」及其风险，由用户本人决定是否开启（见 SKILL.md 第 5 节）。免 UAC 运行没能启动任务：请用户在图形界面「设置 → 高级」把开关关掉再打开，仍失败时检查是否被安全软件拦截 |
 | 已开启免 UAC 运行，仍然弹出 UAC | 看 `--status` 的 `uac_free`：`other` 表示开关是在另一个安装目录开启的（或移动过安装目录），`disabled` 表示计划任务在任务计划程序中被禁用，`off` 表示没有开启。请用户在当前目录的图形界面中重新打开开关 |
@@ -34,7 +34,7 @@
 
 ## 安卓设备（ADB）
 
-「设置 → 运行方式」选「安卓设备」时，小助手通过 ADB 操作手机或模拟器。Windows 和 macOS 的设置、行为和报错都相同，只有找 adb 不一样：Windows 上可以在「Android 设备」里点「下载 adb」，也会自动找 MuMu 等模拟器自带的 adb；macOS 上要自己安装 Android Platform-Tools 并加入 PATH，或在「设置 → 运行方式 → 安卓设备 → adb 路径」里选择。
+「设置 → 运行方式」选「安卓设备」时，小助手通过 ADB 操作手机或模拟器。Windows 和 macOS 的设置、行为和报错都相同，都支持在「Android 设备」里点「下载 adb」自动安装，以及自动查找本机 Android SDK 等常见位置（Windows 还会额外查找 MuMu 等模拟器自带的 adb，macOS 还会查找 Homebrew 安装的 adb），也可以在「设置 → 运行方式 → 安卓设备 → adb 路径」里手动选择。
 
 - **设备要求**：Android 10 及以上，装好《崩坏：星穹铁道》（官服、B 服、国际服或云·星穹铁道），游戏语言设为简体中文，并且已经在设备上手动登录过一次游戏。
 - **自检**：`.\m7a.exe adb_check --after-finish None` 不需要管理员权限。它会连接设备、启动游戏进到主界面、打开手机菜单，最后保存一张遮住 UID 的截图（路径在输出里），可以直接查看。图形界面的「环境检查 → 开始检查」只检查环境，不启动游戏。

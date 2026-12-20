@@ -10,6 +10,7 @@ from app.content import backend
 from app.content.settings_state import config_events
 from app.tools.adb_service import backend_changes
 from module.config import cfg
+from module.game.cloud_webkit import is_webkit_supported_platform
 from module.localization import tr
 from module.overview.labels import post_action_label
 from module.overview.run_data import Outcome
@@ -257,7 +258,15 @@ class SetupModel(QObject):
         return result
 
     def cloud(self) -> CloudView:
-        browsers = (("integrated", tr("集成浏览器")), ("chrome", tr("Chrome")), ("edge", tr("Edge")))
+        if is_webkit_supported_platform():
+            browsers = (
+                ("webkit", tr("系统内置（WebKit）")),
+                ("integrated", tr("集成浏览器")),
+                ("chrome", tr("Chrome")),
+                ("edge", tr("Edge")),
+            )
+        else:
+            browsers = (("integrated", tr("集成浏览器")), ("chrome", tr("Chrome")), ("edge", tr("Edge")))
         view = CloudView(self.config.get_value("browser_type"), browsers, bool(self.config.get_value("browser_headless_enable")))
         if self._cloud_before is None:
             self._cloud_before = view
@@ -383,10 +392,14 @@ class SetupModel(QObject):
 
     def step_text(self, step):
         if step == "run_mode":
-            return {option.value: option.name for option in self.backends()}[self.backend()], "success"
+            value = self.backend()
+            return backend.names().get(value, value), "success"
         if step == "game":
             if self.backend() == "adb":
                 return self.device_text(), "neutral"
+            if self.backend() == "playcover":
+                from app.tools.playcover_service import client_text
+                return client_text(), "neutral"
             if self.backend() == "cloud":
                 cloud = self.cloud()
                 mode = tr("无窗口") if cloud.headless else tr("有窗口")

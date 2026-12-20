@@ -112,6 +112,8 @@ class TestUpdateStatus:
 
 @pytest.mark.parametrize("recovered", [True, False])
 def test_public_beta_empty_response_reports_correct_gui_status(monkeypatch, recovered):
+    monkeypatch.setattr(version_check, "supports_in_app_update", lambda platform=None: True)
+    monkeypatch.setattr(check_update, "supports_in_app_update", lambda platform=None: True)
     config = Mock(update_source="MirrorChyan", mirrorchyan_cdk="test",
                   update_prerelease_enable=True, update_full_enable=True, version="v2026.10.16")
     monkeypatch.setattr(check_update, "cfg", config)
@@ -144,7 +146,7 @@ def test_public_beta_empty_response_reports_correct_gui_status(monkeypatch, reco
         mirror.assert_called_once()
     else:
         assert statuses == [UpdateStatus.FAILURE]
-        assert "更新接口未返回有效版本信息" in thread.error_msg
+        assert thread.error_msg == check_update.tr("更新接口未返回有效版本信息")
         mirror.assert_not_called()
 
 

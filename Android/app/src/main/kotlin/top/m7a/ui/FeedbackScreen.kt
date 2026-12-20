@@ -1,6 +1,7 @@
 package top.m7a.ui
 
 import android.graphics.BitmapFactory
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -53,15 +55,20 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import top.m7a.FeedbackAttachments
+import top.m7a.FeedbackFiles
 import top.m7a.FeedbackFrame
+import top.m7a.FeedbackFrameStatus
+import top.m7a.PendingReport
 import top.m7a.R
 import top.m7a.REPORT_NOTE_LIMIT
 import top.m7a.ReportEntry
 import top.m7a.ReportProblem
 import top.m7a.ReportState
+import top.m7a.RunMode
 import top.m7a.RunRecord
-import top.m7a.StepStatus
 import top.m7a.TaskState
+import top.m7a.reportFrameParts
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -74,31 +81,108 @@ private val frameFormat = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
 
 private fun Long.format(pattern: DateTimeFormatter): String = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).format(pattern)
 
+/** 没有预览时不能附图，但只有主动关闭开关才表示用户不需要截图。 */
+internal class FeedbackFrameSelection(private val selected: Boolean, private val hasPreview: Boolean) {
+    val withFrames = selected && hasPreview
+
+    // 系统文件选择器返回时 Activity 可能已重建，不能根据返回时的文件反推当时的选择。
+    fun savedState() = booleanArrayOf(selected, hasPreview)
+
+    companion object {
+        fun restore(state: BooleanArray?) = if (state?.size == 2) {
+            FeedbackFrameSelection(selected = state[0], hasPreview = state[1])
+        } else {
+            FeedbackFrameSelection(selected = true, hasPreview = false)
+        }
+    }
+
+    fun missingFromPackage(status: FeedbackFrameStatus): Boolean {
+        if (!selected) return false
+        return when (status) {
+            FeedbackFrameStatus.NONE -> withFrames // 有过预览，但打包前索引已消失
+            FeedbackFrameStatus.AVAILABLE -> !withFrames // 预览尚未就绪，打包不会附图
+            FeedbackFrameStatus.PARTIAL, FeedbackFrameStatus.UNAVAILABLE -> true
+        }
+    }
+}
+
+/** 在 I/O 线程一次读完附件索引和上传限制，再允许提交这一轮。 */
+internal class FeedbackPreview(val attachments: FeedbackAttachments, allow1080p: Boolean = false) {
+    val uploadLimited = reportFrameParts(attachments.frames, allow1080p = allow1080p).size < attachments.frames.size
+
+    fun showRetryNotice(pending: PendingReport?, record: String, selection: FeedbackFrameSelection, note: String) =
+        selection.withFrames && (attachments.status == FeedbackFrameStatus.PARTIAL || uploadLimited) &&
+            pending?.matches(record, selection.withFrames, note.trim(), System.currentTimeMillis()) == true
+}
+
+/** 由系统文件选择器、分享面板和剪贴板回调产生的提示。 */
+internal enum class FeedbackNotice(val level: NoticeLevel, @param:StringRes val text: Int) {
+    CANCELED(NoticeEvent.USER_STOPPED.level, R.string.feedback_save_canceled),
+    SAVED(NoticeEvent.COMPLETED.level, R.string.feedback_saved),
+    SAVED_PARTIAL(NoticeEvent.PARTIAL.level, R.string.feedback_saved_partial),
+    SAVE_FAILED(NoticeEvent.FAILED.level, R.string.feedback_save_failed),
+    PICKER_FAILED(NoticeEvent.FAILED.level, R.string.feedback_picker_failed),
+    PACKED_PARTIAL(NoticeEvent.PARTIAL.level, R.string.feedback_pack_partial),
+    SHARE_FAILED(NoticeEvent.FAILED.level, R.string.feedback_failed),
+    COPIED(NoticeEvent.COMPLETED.level, R.string.feedback_code_copied),
+    COPY_FAILED(NoticeEvent.FAILED.level, R.string.feedback_code_copy_failed);
+
+    companion object {
+        // 打开分享面板只确认打包完成，无法确认分享结果。
+        fun packed(missingFrames: Boolean) = PACKED_PARTIAL.takeIf { missingFrames }
+
+        fun saved(result: Result<Boolean>) = result.fold(
+            onSuccess = { missingFrames -> if (missingFrames) SAVED_PARTIAL else SAVED },
+            onFailure = { SAVE_FAILED },
+        )
+
+        fun copied(success: Boolean, sdk: Int) = when {
+            !success -> COPY_FAILED
+            sdk >= 33 -> null // Android 13 起由系统提示复制成功。
+            else -> COPIED
+        }
+    }
+}
+
 /** 把最近一轮发给开发者：一键上报换一个编号，也可以打成文件自己分享或保存。 */
 @Composable
 internal fun FeedbackScreen(
     state: TaskState,
     record: RunRecord?,
     hasLogs: Boolean,
-    loadFrames: () -> List<FeedbackFrame>,
+    loadFrames: () -> FeedbackAttachments,
     packing: Boolean,
     report: ReportState,
     history: List<ReportEntry>,
     actions: AppActions,
     navigator: Navigator,
 ) {
-    val frames by produceState(emptyList<FeedbackFrame>(), record?.id, record?.finishedAt) {
-        value = withContext(Dispatchers.IO) { runCatching(loadFrames).getOrDefault(emptyList()) }
+    val files = record?.feedbackFiles ?: FeedbackFiles.READY
+    val ready = !state.busy && files == FeedbackFiles.READY && (record != null || hasLogs)
+    val allow1080p = (record?.runMode ?: state.config.runMode) == RunMode.WEBVIEW_CLOUD
+    // 缩略图和缺图提示读取同一份索引，换轮时一起清空。
+    val preview by key(record?.id, record?.finishedAt, ready, allow1080p) {
+        produceState<FeedbackPreview?>(null) {
+            if (ready) value = withContext(Dispatchers.IO) {
+                runCatching { FeedbackPreview(loadFrames(), allow1080p = allow1080p) }.getOrElse {
+                    FeedbackPreview(FeedbackAttachments(unavailable = true), allow1080p = allow1080p)
+                }
+            }
+        }
     }
+    val attachments = preview?.attachments
+    val frames = attachments?.frames.orEmpty()
+    val frameStatus = attachments?.status
     var includeFrames by rememberSaveable { mutableStateOf(true) }
-    var note by rememberSaveable { mutableStateOf("") }
-    var opened by remember { mutableStateOf<FeedbackFrame?>(null) }
-    val ready = !state.busy && (record != null || hasLogs)
+    var note by rememberSaveable(record?.id) { mutableStateOf("") }
+    var opened by remember(record?.id) { mutableStateOf<FeedbackFrame?>(null) }
     // 同一轮只报一次，报过的直接显示编号。
     val sentCode = record?.let { run -> history.firstOrNull { it.record == run.id }?.code }
     val sending = (report as? ReportState.Sending)?.takeIf { it.record == record?.id }
     val failed = (report as? ReportState.Failed)?.takeIf { it.record == record?.id }
-    val withFrames = includeFrames && frames.isNotEmpty()
+    val pending = remember(record?.id, failed) { actions.pendingReport() }
+    val selection = FeedbackFrameSelection(includeFrames, frames.isNotEmpty())
+    val canReport = ready && record != null && sentCode == null
     Column(Modifier.fillMaxSize()) {
         SubPageBar(tr(R.string.feedback_title), navigator.back)
         Column(
@@ -108,13 +192,16 @@ internal fun FeedbackScreen(
         ) {
             BodyText(tr(R.string.feedback_intro), Modifier.padding(horizontal = 4.dp))
             when {
-                state.busy -> Notice(tr(R.string.feedback_busy), tone = Tone.WARNING, icon = M7Icons.Hourglass)
+                state.runActive -> Notice(tr(R.string.feedback_busy), tone = NoticeEvent.IN_PROGRESS.level.tone, icon = M7Icons.Hourglass)
+                state.busy -> Notice(tr(R.string.service_recovering_detail))
+                files == FeedbackFiles.PREPARING -> Notice(tr(R.string.feedback_preparing))
+                files == FeedbackFiles.UNAVAILABLE -> Notice(NoticeEvent.FAILED.level, tr(R.string.feedback_unavailable))
                 !ready -> Notice(tr(R.string.feedback_empty))
-                record == null -> Notice(tr(R.string.feedback_old_logs))
+                record == null -> Notice(NoticeEvent.DEGRADED.level, tr(R.string.feedback_old_logs))
             }
             if (record != null) {
-                SectionLabel(tr(R.string.feedback_run))
-                RunCard(record, state.busy, sentCode, actions.copyReportCode)
+                SectionLabel(tr(if (state.runTask == null) R.string.feedback_unmatched_run else R.string.feedback_run))
+                RunCard(record, state.runActive, sentCode, actions.copyReportCode)
             }
 
             SectionLabel(tr(R.string.feedback_contents))
@@ -123,15 +210,17 @@ internal fun FeedbackScreen(
                 RowDivider()
                 SettingRow(
                     tr(R.string.feedback_device), icon = M7Icons.Phone,
-                    summary = record?.environment ?: tr(R.string.feedback_device_detail),
+                    summary = record?.environment?.takeIf { it.isNotEmpty() } ?: tr(R.string.feedback_device_detail),
                 )
                 RowDivider()
-                if (frames.isEmpty()) {
+                if (ready && attachments == null) {
+                    Notice(NoticeEvent.IN_PROGRESS.level, tr(R.string.feedback_frames_loading), Modifier.padding(16.dp))
+                } else if (frames.isEmpty() && frameStatus == FeedbackFrameStatus.NONE) {
                     SettingRow(
-                        tr(R.string.feedback_frames_none), icon = M7Icons.Display, iconTone = Tone.NEUTRAL,
+                        tr(R.string.feedback_frames_none), icon = M7Icons.Display, iconTone = NoticeLevel.INFO.tone,
                         summary = tr(R.string.feedback_frames_none_detail),
                     )
-                } else {
+                } else if (frames.isNotEmpty()) {
                     SwitchRow(
                         tr(R.string.feedback_frames, frames.size), includeFrames, { includeFrames = it },
                         icon = M7Icons.Display, summary = tr(R.string.feedback_frames_detail),
@@ -146,11 +235,23 @@ internal fun FeedbackScreen(
                     val unchecked = frames.count { !it.ocr }
                     if (unchecked > 0 && includeFrames) {
                         Notice(
-                            tr(R.string.feedback_frames_unchecked, unchecked),
+                            NoticeEvent.DEGRADED.level, tr(R.string.feedback_frames_unchecked, unchecked),
                             Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                            tone = Tone.WARNING, icon = M7Icons.Warning,
                         )
                     }
+                    if (preview?.uploadLimited == true && includeFrames && canReport) {
+                        Notice(
+                            NoticeEvent.DEGRADED.level, tr(R.string.feedback_frames_upload_limited),
+                            Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                        )
+                    }
+                }
+                if (ready && includeFrames && (frameStatus == FeedbackFrameStatus.PARTIAL || frameStatus == FeedbackFrameStatus.UNAVAILABLE)) {
+                    Notice(
+                        NoticeEvent.DEGRADED.level,
+                        tr(if (frameStatus == FeedbackFrameStatus.UNAVAILABLE) R.string.feedback_frames_unavailable else R.string.feedback_frames_partial),
+                        Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp, top = if (frames.isEmpty()) 16.dp else 0.dp),
+                    )
                 }
                 RowDivider()
                 OutlinedTextField(
@@ -168,8 +269,11 @@ internal fun FeedbackScreen(
                     minLines = 3, maxLines = 6,
                 )
             }
-            Notice(tr(R.string.feedback_privacy), icon = M7Icons.Shield)
-            if (failed != null) Notice(failureText(failed), tone = Tone.ERROR, icon = M7Icons.Warning)
+            Notice(tr(R.string.feedback_privacy), tone = NoticeLevel.INFO.tone, icon = M7Icons.Shield)
+            if (canReport && sending == null && preview?.showRetryNotice(pending, record.id, selection, note) == true) {
+                Notice(NoticeEvent.DEGRADED.level, tr(R.string.feedback_frames_retry))
+            }
+            if (failed != null) Notice(NoticeEvent.FAILED.level, failureText(failed))
 
             Spacer(Modifier.height(4.dp))
             BigActionButton(
@@ -180,27 +284,28 @@ internal fun FeedbackScreen(
                     failed != null -> tr(R.string.feedback_retry)
                     else -> tr(R.string.feedback_upload)
                 },
-                { actions.uploadReport(withFrames, note) },
-                icon = if (sentCode != null) M7Icons.Check else M7Icons.Upload,
-                enabled = ready && record != null && sentCode == null && report !is ReportState.Sending && !packing,
+                { actions.uploadReport(selection.withFrames, note) },
+                icon = if (sentCode != null) NoticeEvent.COMPLETED.level.icon else M7Icons.Upload,
+                enabled = canReport && preview != null && report !is ReportState.Sending && !packing,
                 loading = sending != null,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
-                    { actions.shareFeedback(withFrames) }, Modifier.weight(1f).heightIn(min = 48.dp), enabled = ready && !packing,
+                    { actions.shareFeedback(selection) }, Modifier.weight(1f).heightIn(min = 48.dp), enabled = ready && !packing,
                 ) {
                     Icon(M7Icons.Share, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(tr(R.string.feedback_share), maxLines = 1)
                 }
                 OutlinedButton(
-                    { actions.saveFeedback(withFrames) }, Modifier.weight(1f).heightIn(min = 48.dp), enabled = ready && !packing,
+                    { actions.saveFeedback(selection) }, Modifier.weight(1f).heightIn(min = 48.dp), enabled = ready && !packing,
                 ) {
                     Icon(M7Icons.Download, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(tr(R.string.feedback_save), maxLines = 1)
                 }
             }
+            if (packing) Notice(NoticeEvent.IN_PROGRESS.level, tr(R.string.feedback_packing))
             BodyText(tr(R.string.feedback_where), Modifier.padding(horizontal = 4.dp))
 
             if (history.isNotEmpty()) {
@@ -215,7 +320,7 @@ internal fun FeedbackScreen(
         }
     }
     opened?.let { frame -> FrameDialog(frame) { opened = null } }
-    (report as? ReportState.Sent)?.let { sent ->
+    (report as? ReportState.Sent)?.takeIf { it.record == record?.id }?.let { sent ->
         SentDialog(
             sent,
             onCopy = {
@@ -229,15 +334,7 @@ internal fun FeedbackScreen(
 
 @Composable
 private fun RunCard(record: RunRecord, busy: Boolean, sentCode: String?, onCopy: (String) -> Unit) {
-    val failed = record.result != null && record.result != "success" && record.result != "stopped"
-    val (label, tone) = when {
-        record.result == null && busy -> R.string.pill_running to Tone.ACTIVE
-        record.result == null -> R.string.feedback_run_unfinished to Tone.WARNING
-        record.result == "success" -> R.string.pill_done to Tone.SUCCESS
-        record.result == "stopped" -> R.string.pill_stopped to Tone.NEUTRAL
-        record.result == "task_failed" && record.steps.any { it.status == StepStatus.DONE } -> R.string.pill_partial to Tone.WARNING
-        else -> R.string.pill_failed to Tone.ERROR
-    }
+    val result = record.runNotice(busy)
     PanelCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBadge(record.task.icon)
@@ -249,13 +346,18 @@ private fun RunCard(record: RunRecord, busy: Boolean, sentCode: String?, onCopy:
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            StatusPill(tr(label), tone)
+            if (result == null) StatusPill(tr(R.string.pill_running), Tone.ACTIVE) else StatusPill(result)
         }
-        val error = errorInfo(record.result.takeIf { failed }, client = record.client)
-        if (error != null) {
+        if (result == RunNotice.PARTIAL || result == RunNotice.FAILED) {
+            val detail = if (result == RunNotice.PARTIAL) {
+                tr(R.string.home_partial, record.failedStepCount)
+            } else {
+                val error = errorInfo(record.noticeCode, client = record.client, shizukuStopped = record.shizukuStopped)
+                tr(error?.title ?: R.string.phase_failed)
+            }
             Text(
-                tr(error.title), Modifier.padding(top = 10.dp),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+                detail, Modifier.padding(top = 10.dp),
+                style = MaterialTheme.typography.bodyMedium, color = result.level.tone.colors().accent,
             )
         }
         if (sentCode != null) {
@@ -307,12 +409,13 @@ private fun HistoryRow(entry: ReportEntry, onCopy: () -> Unit) {
     }
 }
 
-/** 上报成功后的弹窗：大字编号，复制后去群里发。 */
+/** 上报成功后的弹窗：大字编号，用户反馈时带上它。 */
 @Composable
 private fun SentDialog(sent: ReportState.Sent, onCopy: () -> Unit, onDismiss: () -> Unit) {
+    val level = NoticeEvent.COMPLETED.level
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(M7Icons.CheckCircle, null, tint = LocalBrand.current.success) },
+        icon = { Icon(level.icon, null, tint = level.tone.colors().accent) },
         title = { Text(tr(R.string.feedback_sent_title)) },
         text = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -324,10 +427,7 @@ private fun SentDialog(sent: ReportState.Sent, onCopy: () -> Unit, onDismiss: ()
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (sent.framesSkipped) {
-                    Text(
-                        tr(R.string.feedback_sent_frames_skipped), Modifier.padding(top = 8.dp),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Notice(NoticeEvent.PARTIAL.level, tr(R.string.feedback_sent_frames_skipped), Modifier.padding(top = 8.dp))
                 }
             }
         },
@@ -390,10 +490,7 @@ private fun FrameDialog(frame: FeedbackFrame, onDismiss: () -> Unit) {
                 }
                 Text(frameCaption(frame), Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
                 if (!frame.ocr) {
-                    Text(
-                        tr(R.string.feedback_frame_partial), Modifier.padding(top = 4.dp),
-                        style = MaterialTheme.typography.bodySmall, color = LocalBrand.current.warning,
-                    )
+                    Notice(NoticeEvent.DEGRADED.level, tr(R.string.feedback_frame_partial), Modifier.padding(top = 4.dp))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onDismiss) { Text(tr(R.string.done)) }

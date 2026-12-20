@@ -41,9 +41,10 @@ STATUS_LABELS = {
 }
 
 REASON_LABELS = {
-    "first_run_required": "首次使用需要先打开图形界面 March7th Launcher，由用户本人阅读并确认免责声明",
+    "first_run_required": "首次使用需要先打开小助手图形界面（Windows：March7th Launcher，macOS：March7th Assistant.app），由用户本人阅读并确认免责声明",
     "busy": "已有任务正在运行",
     "unsupported_backend": UNSUPPORTED_TASK,
+    "retry_already_completed": "本周期已完成",
 }
 
 _SKILL_PATH = os.path.join("assets", "agent", "skills", "march7th-assistant", "SKILL.md")
@@ -81,6 +82,56 @@ def read_version() -> str:
             return f.read().strip()
     except OSError:
         return "unknown"
+
+
+def report_command(run_id="latest", *, note="", include_frames=True, json_output=False, out=None):
+    """上报已有运行，不提权、不占用任务锁、不生成新的运行记录。"""
+    from contextlib import redirect_stdout
+    from math import ceil
+    from utils import issue_report
+
+    out = out or sys.stdout
+    try:
+        # 配置、OCR 等组件的输出不能混进唯一一行 JSON 结果。
+        with redirect_stdout(sys.stderr):
+            draft = issue_report.prepare(run_id)
+            result = issue_report.submit(draft, include_frames=include_frames, note=note)
+    except issue_report.ReportProblem as exc:
+        if json_output:
+            _print_json(out, {"ok": False, "error": exc.kind, "retry_after": exc.retry_after, "detail": exc.detail})
+        else:
+            messages = {
+                "network": "没连上服务器，检查网络后再试。也可以在「设置 → 数据与备份」导出排查包，上传到 GitHub Issues。",
+                "busy": "请求太频繁了，过一分钟再试。",
+                "clock": "电脑时间不准，打开系统设置里的「自动设置时间」后再试。",
+                "closed": "上报通道暂时关闭了，请先导出排查包，上传到 GitHub Issues。",
+                "identity": "上报身份校验没通过，请先导出排查包，上传到 GitHub Issues。",
+                "running": "这次运行还没结束，结束后再上报。",
+                "missing": "找不到这次运行的记录。",
+                "other": f"上报失败（{exc.detail}），稍后再试。也可以先导出排查包，上传到 GitHub Issues。",
+            }
+            if exc.kind == "limit":
+                if exc.retry_after is None:
+                    message = "上报次数到上限了，晚点再试。"
+                else:
+                    wait = (f"约 {max(1, ceil(exc.retry_after / 60))} 分钟" if exc.retry_after < 3600 else
+                            f"约 {ceil(exc.retry_after / 3600)} 小时")
+                    message = f"上报次数到上限了，{wait}后再试。"
+            else:
+                message = messages[exc.kind]
+            out.write(message + "\n")
+        return EXIT_FAILED
+    if json_output:
+        _print_json(out, {"ok": True, "code": result.code, "report_id": result.report_id,
+                          "run_id": draft.run_id, "frames_skipped": result.frames_skipped, "already": result.already})
+    else:
+        if result.already:
+            out.write(f"这次运行之前已经上报过，诊断编号 {result.code}。\n")
+        else:
+            out.write(f"已上报，诊断编号 {result.code}。如需反馈，带上这个编号。\n")
+        if result.frames_skipped:
+            out.write("这次只需要日志和电脑信息，截图没有上传。\n")
+    return EXIT_OK
 
 
 # ---------- 状态 ----------
@@ -129,6 +180,13 @@ def _dir_writable(path: str, *, probe: bool = True) -> bool:
 
 def _entrypoints(install_dir: str) -> dict:
     if getattr(sys, "frozen", False):
+        if paths.is_macos_app_bundle():
+            candidates = {
+                "gui": paths.gui_executable_path(),
+                "cli": paths.cli_executable_path(),
+                "agent_cli": paths.cli_executable_path(),
+            }
+            return {key: path for key, path in candidates.items() if os.path.exists(path)}
         names = {"gui": "March7th Launcher.exe", "cli": "March7th Assistant.exe", "agent_cli": "m7a.exe"}
         return {key: os.path.join(install_dir, name) for key, name in names.items()
                 if os.path.exists(os.path.join(install_dir, name))}
@@ -307,7 +365,11 @@ def worker_command(argv, run_id: str) -> list:
     """管理员进程的完整命令行。"""
     args = worker_args(argv, run_id)
     if getattr(sys, "frozen", False):
-        worker = os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "March7th Assistant.exe")
+        if paths.is_macos_app_bundle() or sys.platform == "win32":
+            worker = paths.cli_executable_path()
+        else:
+            candidate = os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "March7th Assistant.exe")
+            worker = candidate if os.path.exists(candidate) else paths.cli_executable_path()
         if not os.path.exists(worker):
             worker = os.path.abspath(sys.executable)
         return [worker, *args]

@@ -1,7 +1,10 @@
+import ast
 import os
 import sys
 import time
+from time import monotonic as _real_monotonic
 import json
+import re
 import threading
 from collections import deque
 from functools import cached_property
@@ -15,16 +18,36 @@ from utils.image_utils import ImageUtils
 from utils.logger.logger import Logger
 from typing import Optional
 from module.automation import auto
-from module.automation.automation import screenshot_retry_timeout
-from module.automation.input_base import input_deadline, limit_input_deadline
-from module.game.adb_cloud import raise_if_cloud_floating_ball
+from module.automation.automation import _STALE_CLICK_SCREENSHOT_AGE, screenshot_retry_timeout
+from module.automation.input_base import input_deadline, limit_input_deadline, observe_input_dispatch
+from module.game.adb_cloud import (
+    dismiss_exit_confirm_on_screen, handle_unknown_cloud_screen, raise_if_cloud_floating_ball,
+)
 from module.game.adb_transport import AdbError
+from module.game.cloud_errors import WebCloudError
 from module.automation.background_input import GameWindowLost, InputInterrupted
 from module.config import cfg
-from module.config.platform import ProfileAssetNotFoundError, TouchProfileInputError, get_control_backend, get_ui_profile
+from module.config.platform import (
+    ProfileAssetNotFoundError, TouchProfileInputError, get_control_backend, get_ui_profile, is_touch_device,
+)
 from module.localization import get_raw_instance_names, tr
 from module.ocr import ocr
 from utils.pause import pause_ctl
+
+
+_FATAL_SCREEN_ERRORS = (AdbError, WebCloudError, InputInterrupted, GameWindowLost, ProfileAssetNotFoundError)
+
+
+TOUCH_POPUPS = {
+    "item_reward": {
+        "point": (960 / 1920, 854 / 1080, 0, 0), "timeout": 12,
+        "max_attempts": 3, "cooldown": 2, "label": "获得物品弹窗",
+    },
+    "lightcone_reward": {
+        "point": (1080 / 1280, 360 / 720, 0, 0), "timeout": 15,
+        "max_attempts": 4, "cooldown": 2, "label": "光锥展示",
+    },
+}
 
 
 class Screen(metaclass=SingletonMeta):
@@ -118,6 +141,8 @@ class Screen(metaclass=SingletonMeta):
                         matched.add(label)
 
             return sorted(matched)
+        except _FATAL_SCREEN_ERRORS:
+            raise
         except Exception as e:
             self.logger.debug(f"检测监控悬浮窗文本失败：{e}")
             return []
@@ -164,12 +189,22 @@ class Screen(metaclass=SingletonMeta):
             auto.click_element("./assets/images/zh_CN/base/confirm.png", "image", 0.9, take_screenshot=False)
             time.sleep(20)
 
-    def get_current_screen(self, autotry=True, max_retries=10, *, take_screenshot=True):
+    def get_current_screen(
+        self,
+        autotry=True,
+        max_retries=10,
+        *,
+        take_screenshot=True,
+        allow_text_fallback=True,
+        candidate_screens=None,
+    ):
         """
         通过多次尝试来识别并获取当前界面。
         :param autotry: 未识别时是否重试；桌面模式同时尝试按ESC键恢复。
         :param max_retries: 最多识别次数，触屏模式每次重新截图。
         :param take_screenshot: False 时只识别调用方提供的完整帧，不额外截图或恢复。
+        :param allow_text_fallback: False 时跳过本轮文字回退 OCR，仅做模板匹配。
+        :param candidate_screens: 可选的候选界面 ID 集合；提供时仅扫描这部分界面，用于启动期轻量热路径。
         :return: 如果成功识别到界面则返回True，否则返回False。
         """
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -184,6 +219,11 @@ class Screen(metaclass=SingletonMeta):
                 return False
         auto_recover = autotry and not touch
         screen_map = self.screen_map
+        if candidate_screens is not None:
+            candidate_set = set(candidate_screens)
+            target_map = {name: definition for name, definition in screen_map.items() if name in candidate_set}
+        else:
+            target_map = screen_map
         found_event = threading.Event()
 
         def recognition_allowed():
@@ -209,14 +249,14 @@ class Screen(metaclass=SingletonMeta):
                             self.current_screen_threshold = result
                     found_event.set()
                     return screen_name
-            except ProfileAssetNotFoundError:
+            except _FATAL_SCREEN_ERRORS:
                 raise
             except Exception as e:
                 self.logger.debug(f"识别界面出错：{e}")
             return None
 
-        if not touch and self.current_screen is not None and self._find_screen_image(
-            screen_map[self.current_screen],
+        if not touch and self.current_screen is not None and self.current_screen in target_map and self._find_screen_image(
+            target_map[self.current_screen],
             "image_threshold",
             self.SCREEN_MATCH_THRESHOLD,
             take_screenshot=take_screenshot,
@@ -233,8 +273,8 @@ class Screen(metaclass=SingletonMeta):
                 self._reset_screen_state()
                 break
             # 缓存页面也使用本轮截图，避免额外消耗一次触屏识别预算。
-            if touch and self.current_screen is not None and self._find_screen_image(
-                screen_map[self.current_screen],
+            if touch and self.current_screen is not None and self.current_screen in target_map and self._find_screen_image(
+                target_map[self.current_screen],
                 "image_threshold",
                 self.SCREEN_MATCH_THRESHOLD,
                 take_screenshot=False,
@@ -248,10 +288,10 @@ class Screen(metaclass=SingletonMeta):
 
             import psutil
             mem = psutil.virtual_memory()
-            if mem.available > 2 * 1024**3:
-                executor = ThreadPoolExecutor(max_workers=min(len(screen_map), os.cpu_count() or 4, 8))
+            if len(target_map) > 1 and mem.available > 2 * 1024**3:
+                executor = ThreadPoolExecutor(max_workers=min(len(target_map), os.cpu_count() or 4, 8))
                 try:
-                    futures = [executor.submit(find_screen, name, screen) for name, screen in screen_map.items()]
+                    futures = [executor.submit(find_screen, name, screen) for name, screen in target_map.items()]
                     for future in as_completed(futures):
                         if future.result() is not None:
                             break
@@ -259,7 +299,7 @@ class Screen(metaclass=SingletonMeta):
                     # 后续导航会替换 auto.screenshot；等待已开始的识别结束，避免它们读到下一步的局部截图。
                     executor.shutdown(wait=True, cancel_futures=True)
             else:
-                for name, screen in screen_map.items():
+                for name, screen in target_map.items():
                     find_screen(name, screen)
                     if self.current_screen:
                         break
@@ -270,17 +310,19 @@ class Screen(metaclass=SingletonMeta):
             if self.current_screen:
                 return True
 
-            # 图像匹配可能并发执行，OCR 回退统一在当前线程读取这一帧。
-            for screen_name, definition in screen_map.items():
-                if not recognition_allowed():
-                    self._reset_screen_state()
-                    return False
-                if self._matches_text_fallback(definition):
+            if allow_text_fallback:
+                # 图像匹配可能并发执行，OCR 回退统一在当前线程读取这一帧，并按区域复用同帧 OCR 结果。
+                ocr_cache = {}
+                for screen_name, definition in target_map.items():
                     if not recognition_allowed():
                         self._reset_screen_state()
                         return False
-                    self.current_screen = screen_name
-                    return True
+                    if self._matches_text_fallback(definition, ocr_cache=ocr_cache):
+                        if not recognition_allowed():
+                            self._reset_screen_state()
+                            return False
+                        self.current_screen = screen_name
+                        return True
 
             if not recognition_allowed():
                 self._reset_screen_state()
@@ -292,7 +334,12 @@ class Screen(metaclass=SingletonMeta):
                 if not autotry:
                     break
                 if touch and i == 1:
-                    raise_if_cloud_floating_ball(cfg, auto, logger=self.logger)
+                    # 退出确认弹窗盖住界面时同样识别不出任何页面：整屏只识别一次，
+                    # 先试着点「继续游戏」，能取消就当这一轮白跑接着重新识别；
+                    # 没这个弹窗再按悬浮球面板那条路判。
+                    if handle_unknown_cloud_screen(cfg, auto, logger=self.logger):
+                        self._reset_screen_state()
+                        continue
                 if i + 1 < max_retries:
                     delay = 0.5
                     if (deadline := input_deadline.get()) is not None:
@@ -300,7 +347,7 @@ class Screen(metaclass=SingletonMeta):
                     time.sleep(delay)
 
         # autotry=False 仅作只读探测（例如启动等待或恢复前检查），不应提前输出错误日志。
-        if not autotry or get_control_backend(cfg) == "adb":
+        if not autotry or is_touch_device(get_control_backend(cfg)):
             self.logger.debug("当前界面：未知")
         else:
             self.logger.error("当前界面：未知")
@@ -342,7 +389,7 @@ class Screen(metaclass=SingletonMeta):
         """
         if start_screen not in self.screen_map or target_screen not in self.screen_map:
             return False
-        if start_screen == "item_reward" and get_ui_profile(cfg).name == "touch_720":
+        if start_screen in TOUCH_POPUPS and get_ui_profile(cfg).name == "touch_720":
             # 启动恢复也会查询可达性；弹窗由 change_to 关闭后按实际落点重新规划。
             return target_screen == start_screen or self.find_shortest_path("main", target_screen) is not None
         return self.find_shortest_path(start_screen, target_screen) is not None
@@ -464,7 +511,7 @@ class Screen(metaclass=SingletonMeta):
             return False
         return auto.mouse_click(*point)
 
-    def _matches_text_fallback(self, definition):
+    def _matches_text_fallback(self, definition, *, ocr_cache=None):
         regions = definition.get("text_fallback")
         if not regions:
             return False
@@ -474,24 +521,38 @@ class Screen(metaclass=SingletonMeta):
 
         try:
             for region in regions:
-                pixels = np.asarray(frame.crop(tuple(region["crop"])))
-                lines = ocr.recognize_multi_lines(pixels) or ()
-                pause_ctl.check_stop()
+                crop_key = tuple(region["crop"])
+                if ocr_cache is not None and crop_key in ocr_cache:
+                    lines = ocr_cache[crop_key]
+                else:
+                    pixels = np.asarray(frame.crop(crop_key))
+                    if pixels.size == 0 or int(pixels.max()) <= 16:
+                        lines = ()
+                    else:
+                        lines = ocr.recognize_multi_lines(pixels) or ()
+                        pause_ctl.check_stop()
+                    if ocr_cache is not None:
+                        ocr_cache[crop_key] = lines
                 if "instance_types" in region:
                     # 与副本入口使用同一份名称目录；赤萼页面显示花蕾名，其他类型显示副本名。
+                    from tasks.power.policy import normalize_instance_name
+
                     catalog = get_raw_instance_names()
                     targets = tuple(
-                        name.replace("2", "")
+                        normalize_instance_name(name.replace("2", ""))
                         for kind in region["instance_types"]
                         for name in (catalog[kind].values() if kind == "拟造花萼（赤）" else catalog[kind])
                         if name not in ("无", "跳过")
                     )
+                    texts = (normalize_instance_name(text) for _, (text, _) in lines)
                 else:
                     targets = (region["text"],)
-                texts = ("".join(text.split()) for _, (text, _) in lines)
+                    texts = ("".join(text.split()) for _, (text, _) in lines)
                 if not any(target in text if region.get("include") else text == target
                            for text in texts for target in targets):
                     return False
+        except _FATAL_SCREEN_ERRORS:
+            raise
         except Exception as error:
             self.logger.debug(f"识别{definition['name']}的界面文字失败：{error}")
             return False
@@ -513,7 +574,7 @@ class Screen(metaclass=SingletonMeta):
                 for p in image_path:
                     try:
                         r = auto.find_element(p, find_type, threshold, **kwargs)
-                    except (AdbError, InputInterrupted, GameWindowLost, ProfileAssetNotFoundError):
+                    except _FATAL_SCREEN_ERRORS:
                         raise
                     except Exception as e:
                         self.logger.debug(f"查找图片 {p} 出错: {e}")
@@ -527,7 +588,7 @@ class Screen(metaclass=SingletonMeta):
                 return best
             else:
                 return auto.find_element(image_path, find_type, threshold, **kwargs)
-        except (AdbError, InputInterrupted, GameWindowLost, ProfileAssetNotFoundError):
+        except _FATAL_SCREEN_ERRORS:
             # 窗口不可用或素材缺失应向上报告，不能当作未匹配反复重试。
             raise
         except Exception as e:
@@ -550,41 +611,63 @@ class Screen(metaclass=SingletonMeta):
 
     def close_item_reward(self):
         """有界关闭触屏奖励弹窗，识别实际返回的页面后再交还导航。"""
+        return self._close_touch_popup("item_reward")
+
+    def close_lightcone_reward(self):
+        """关闭光锥展示；多张光锥沿用同一时限与点按预算。"""
+        return self._close_touch_popup("lightcone_reward")
+
+    def _close_touch_popup(self, popup):
+        config = TOUCH_POPUPS[popup]
+        label, max_attempts = config["label"], config["max_attempts"]
         attempts, retry_after = 0, 0.0
-        with limit_input_deadline(time.monotonic() + 12), screenshot_retry_timeout(2):
+        sent = False
+
+        def dispatched(sent_at):
+            nonlocal attempts, retry_after, sent
+            if sent:
+                return
+            sent = True
+            attempts += 1
+            retry_after = sent_at + config["cooldown"]
+
+        with limit_input_deadline(time.monotonic() + config["timeout"]), screenshot_retry_timeout(2):
             deadline = input_deadline.get()
             while True:
                 pause_ctl.checkpoint()
                 if time.monotonic() >= deadline:
                     break
                 try:
-                    if self.check_screen("item_reward"):
-                        if attempts < 3 and time.monotonic() >= retry_after:
+                    if self.check_screen(popup):
+                        if attempts < max_attempts and time.monotonic() >= retry_after:
                             pause_ctl.checkpoint()
                             if time.monotonic() >= deadline:
                                 break
-                            attempts += 1
-                            try:
-                                delivered = auto.click_element((960 / 1920, 854 / 1080, 0, 0), "crop",
-                                                               take_screenshot=False)
-                                self.logger.debug(f"关闭获得物品弹窗 {attempts}/3：点按回执={delivered}")
-                            finally:
-                                retry_after = time.monotonic() + 2
+                            age = getattr(auto, "screenshot_age", None)
+                            if isinstance(age, (int, float)) and age >= _STALE_CLICK_SCREENSHOT_AGE:
+                                self.logger.debug(f"{label}画面已过期，等待新画面确认后关闭")
+                            else:
+                                sent = False
+                                with observe_input_dispatch(dispatched):
+                                    if getattr(getattr(auto, "input_handler", None), "reports_dispatch", False) is not True:
+                                        dispatched(time.monotonic())
+                                    delivered = auto.click_element(config["point"], "crop", take_screenshot=False)
+                                self.logger.debug(f"关闭{label} {attempts}/{max_attempts}：点按回执={delivered}")
                     elif self.get_current_screen(autotry=False, max_retries=1, take_screenshot=False):
                         pause_ctl.checkpoint()
-                        if self.current_screen != "item_reward" and time.monotonic() < deadline:
+                        if self.current_screen != popup and time.monotonic() < deadline:
                             self.logger.info(f"当前界面：{green(self.get_name(self.current_screen))}")
                             return True
                 except Exception as error:
-                    if isinstance(error, (AdbError, GameWindowLost, InputInterrupted,
+                    if isinstance(error, (AdbError, WebCloudError, GameWindowLost, InputInterrupted,
                                           ProfileAssetNotFoundError, TouchProfileInputError)) and not (
                         getattr(error, "frame_only", False)
                         or getattr(error, "code", None) in ("frame_timeout", "frame_clock_unavailable")
                     ):
                         raise
-                    self.logger.debug(f"获得物品弹窗关闭暂未确认：{error}")
+                    self.logger.debug(f"{label}关闭暂未确认：{error}")
                 time.sleep(min(0.3, max(0, deadline - time.monotonic())))
-        self.logger.warning("获得物品弹窗未能确认关闭，已停止本次收尾")
+        self.logger.warning(f"{label}未能确认关闭，已停止本次收尾")
         return False
 
     def ensure_current_screen_is_clean(self, *, autotry=True):
@@ -609,46 +692,116 @@ class Screen(metaclass=SingletonMeta):
                 return action.get("actions_list_on_timeout", [])
         return []
 
-    def perform_operations(self, operations):
+    def perform_operations(self, operations, *, require_confirmation=False):
+        """Execute graph operations; strict callers require confirmed input.
+
+        Legacy callers retain best-effort execution. In strict mode a literal
+        sleep is neutral. A terminal find-and-click may also be skipped after
+        confirmed input; callers must still verify the destination page.
         """
-        执行一系列操作，每个操作是一个可执行的函数调用字符串
-        :param operations: 包含可执行函数调用的字符串列表
-        """
-        for operation_str in operations:
+        succeeded = True
+        confirmed = False
+        if require_confirmation:
+            operations = list(operations)
+        for index, operation_str in enumerate(operations, 1):
             try:
-                # 使用eval执行字符串表示的函数调用，提供配置变量的访问
-                eval(
-                    operation_str,
-                    {
-                        "__builtins__": __builtins__,
-                        "auto": auto,
-                        "screen": self,
-                        "time": time,
-                        "cfg": cfg,
-                    },
+                scope = {
+                    "__builtins__": __builtins__,
+                    "auto": auto,
+                    "screen": self,
+                    "time": time,
+                    "cfg": cfg,
+                }
+                if require_confirmation and confirmed and index == len(operations):
+                    # The touch graph uses a final conditional click to close an
+                    # intermediate page. Distinguish an absent target from a
+                    # dispatched click that failed (e.g. device auto-wake).
+                    node = ast.parse(operation_str.strip(), mode="eval").body
+                    if (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And)
+                            and len(node.values) == 2
+                            and all(isinstance(call, ast.Call)
+                                    and isinstance(call.func, ast.Attribute)
+                                    and isinstance(call.func.value, ast.Name)
+                                    and call.func.value.id == "auto"
+                                    for call in node.values)
+                            and [call.func.attr for call in node.values]
+                            == ["find_element", "click_element"]):
+                        guard, action = node.values
+                        if not eval(compile(ast.Expression(guard), "<screen guard>", "eval"), scope):
+                            return True
+                        result = eval(compile(ast.Expression(action), "<screen action>", "eval"), scope)
+                    else:
+                        result = eval(operation_str, scope)
+                else:
+                    result = eval(operation_str, scope)
+                if require_confirmation:
+                    if result is True:
+                        confirmed = True
+                    elif not (result is None and re.fullmatch(
+                            r"time\.sleep\(\s*\d+(?:\.\d+)?\s*\)", operation_str.strip())):
+                        return False
+                result = bool(result) if result is not None else None
+                self.logger.debug(
+                    f"导航操作 {index}：result={result} last_click_status={getattr(auto, 'last_click_status', None)}"
                 )
-                self.logger.debug("执行了一个操作")
-            except (AdbError, InputInterrupted, TouchProfileInputError, ProfileAssetNotFoundError):
-                # 用户需处理的输入中断、触屏不支持的操作和缺少素材都直接报告。
+                if result is False:
+                    succeeded = False
+                elif result is None and succeeded is True:
+                    succeeded = None
+            except (AdbError, WebCloudError, GameWindowLost, InputInterrupted, TouchProfileInputError, ProfileAssetNotFoundError):
+                # 用户需处理的输入中断、云游戏断线、触屏不支持的操作和缺少素材都直接报告。
                 raise
             except Exception as e:
-                self.logger.debug(f"未知的操作: {e}")
+                succeeded = False
+                self.logger.debug(
+                    f"导航操作 {index}：result=False last_click_status={getattr(auto, 'last_click_status', None)} 未知的操作: {e}"
+                )
+                if require_confirmation:
+                    return False
+        return confirmed if require_confirmation else succeeded
 
     def wait_for_screen_change(self, next_screen, max_recursion=2, timeout_operations=None, *,
-                               autotry=True, on_timeout=None):
+                               autotry=True, on_timeout=None, current_screen=None, operations=None,
+                               operations_succeeded=None):
         """
         等待界面切换，如果未成功则根据重试次数决定是否重试
         :param timeout_operations: 超时后执行的可选操作列表，执行后会再次检测界面
         :param on_timeout: 超时操作和重试均未到达目标时调用，恢复到目标后返回 True
+        :param current_screen: 本跳原界面；触屏新帧确认仍在原页时，允许补发一次 operations
         """
-        for _ in range(20):
+        def check_deadline():
+            deadline = input_deadline.get()
+            if deadline is not None and getattr(time, "monotonic", _real_monotonic)() >= deadline:
+                self.log_and_raise(f"切换到 {self.get_name(next_screen)} 等待超时", "无法切换到指定游戏界面")
+
+        can_resend = (get_ui_profile(cfg).name == "touch_720" and current_screen is not None and bool(operations))
+        for attempt in range(20):
             self.logger.debug(f"等待：{self.get_name(next_screen)}")
             if self.check_screen(next_screen):
                 self.logger.info(f"切换到：{green(self.get_name(next_screen))}")
                 time.sleep(self.wait_screen_change_time)
                 break
+            check_deadline()
+            if attempt in (2, 8):
+                # 退出确认弹窗会把整块画面盖住，任何界面都识别不出来。按几秒一帧的节奏试着
+                # 点掉它，不占别的重试额度；万一真是别的弹窗就照原样继续等。
+                if dismiss_exit_confirm_on_screen(cfg, auto, logger=self.logger):
+                    check_deadline()
+                    continue
+            if can_resend and attempt < 19 and (operations_succeeded is False or attempt >= 5):
+                # 复用刚检测目标时取得的新帧；未知界面或转场期间不能重发旧坐标。
+                on_origin = self.check_screen(current_screen, take_screenshot=False)
+                check_deadline()
+                if on_origin is True:
+                    pause_ctl.checkpoint()
+                    check_deadline()
+                    can_resend = False
+                    self.logger.debug(f"仍在 {self.get_name(current_screen)}，补发一次切换到 {self.get_name(next_screen)} 的操作")
+                    self.perform_operations(operations)
+                    check_deadline()
             time.sleep(0.5)
         else:
+            check_deadline()
             if timeout_operations:
                 self.logger.warning(f"切换到 {self.get_name(next_screen)} 超时，执行超时操作后重新检测")
                 self.perform_operations(timeout_operations)
@@ -658,7 +811,9 @@ class Screen(metaclass=SingletonMeta):
                         self.logger.info(f"切换到：{green(self.get_name(next_screen))}")
                         time.sleep(self.wait_screen_change_time)
                         return
+                    check_deadline()
                     time.sleep(0.5)
+            check_deadline()
             self.wait_screen_change_time = 1
             if max_recursion > 0:
                 self.logger.warning(f"切换到 {self.get_name(next_screen)} 超时，准备重试")
@@ -678,9 +833,10 @@ class Screen(metaclass=SingletonMeta):
         """
         operations = self.get_operations(current_screen, next_screen)
         timeout_operations = self.get_timeout_operations(current_screen, next_screen)
-        self.perform_operations(operations)
+        succeeded = self.perform_operations(operations)
         self.wait_for_screen_change(next_screen, max_recursion, timeout_operations or None,
-                                    autotry=autotry, on_timeout=on_timeout)
+                                    autotry=autotry, on_timeout=on_timeout, current_screen=current_screen,
+                                    operations=operations, operations_succeeded=succeeded)
 
     def _navigate_through_path(self, path, max_recursion, *, autotry, on_timeout):
         """
@@ -704,10 +860,22 @@ class Screen(metaclass=SingletonMeta):
 
         self.ensure_current_screen_is_clean(autotry=autotry)
 
-        if (get_ui_profile(cfg).name == "touch_720" and self.current_screen == "item_reward"
-                and target_screen != "item_reward"):
-            if not self.close_item_reward():
-                self.log_and_raise("获得物品弹窗未能关闭，无法继续导航", "无法关闭获得物品弹窗")
+        if get_ui_profile(cfg).name == "touch_720":
+            for _ in range(4):
+                popup = self.current_screen
+                if popup == target_screen:
+                    return
+                if popup not in TOUCH_POPUPS:
+                    break
+                close = self.close_item_reward if popup == "item_reward" else self.close_lightcone_reward
+                if not close():
+                    label = TOUCH_POPUPS[popup]["label"]
+                    self.log_and_raise(f"{label}未能关闭，无法继续导航", f"无法关闭{label}")
+            if self.current_screen == target_screen:
+                return
+            if self.current_screen in TOUCH_POPUPS:
+                label = TOUCH_POPUPS[self.current_screen]["label"]
+                self.log_and_raise(f"{label}未能关闭，无法继续导航", f"无法关闭{label}")
 
         path = self.find_shortest_path(self.current_screen, target_screen)
         if not path:
