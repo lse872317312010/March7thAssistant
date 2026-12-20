@@ -1,0 +1,6 @@
+March7thAssistant S2 Android r26
+APK: March7thAssistant-S2-OneClick-r26-arm64.apk
+Source: https://github.com/lse872317312010/March7thAssistant/commit/1a4ddbdc4cb3f4e9bf852976ac44c2f92dc39c13
+Upstream: https://github.com/moesnow/March7thAssistant/commit/d6dc741f7d7192fde75a6547e813a269893108c6
+Android: min API 29, arm64-v8a, versionCode 26, versionName v2026.12.20
+Signing certificate SHA-256: fcf8ae5cc5ea3ba6f211573a6af8e56b9b020ae5d58e9648ac1618ec935913e0
