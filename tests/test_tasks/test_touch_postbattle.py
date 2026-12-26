@@ -2,7 +2,6 @@
 import importlib
 import json
 from pathlib import Path
-from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -230,14 +229,9 @@ def postbattle(monkeypatch):
             return matches[key]
 
         engine.find_image_element = match
-        controller = object.__new__(AdbGameController)
-        controller._lock = RLock()
-        controller._pointer_down = False
-        controller._failure = None
-        controller._interactive = True
-        controller._display_id, controller._tap_ms = 87, 50
-        controller._frame_seq = controller._min_seq = 0
-        controller._poll_events = lambda: None
+        controller = AdbGameController(config)
+        controller._display_id = 87
+        controller._poll_events = lambda *, force=False: None
         controller._display_available = lambda: True
         controller._call = game.dispatch
         engine.input_handler = AdbInput(controller)

@@ -1,7 +1,6 @@
 """从兑换和邮件入口注入故障，保留实际导航、模板匹配、文字定位及 ADB 输入。"""
 import importlib
 from pathlib import Path
-from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -181,14 +180,9 @@ def receipt_game(monkeypatch):
             return result
 
         engine.find_image_element = match
-        controller = object.__new__(AdbGameController)
-        controller._lock = RLock()
-        controller._pointer_down = False
-        controller._failure = None
-        controller._interactive = True
-        controller._display_id, controller._tap_ms = 87, 50
-        controller._frame_seq = controller._min_seq = 0
-        controller._poll_events = lambda: None
+        controller = AdbGameController(cfg)
+        controller._display_id = 87
+        controller._poll_events = lambda *, force=False: None
 
         def available():
             state.disrupt("dispatch")
