@@ -6793,6 +6793,13 @@ class CurrencyWars:
             self.screenshot = frame.image
             self._on_match_result(frame)
 
+    @staticmethod
+    def _distinct_result_heading(before, after):
+        # A missing or partially read title is not a different result section.
+        old = set((before.result_heading or "").split("|")) - {""}
+        new = set((after.result_heading or "").split("|")) - {""}
+        return bool(old and new and old.isdisjoint(new))
+
     def _result_page(self, frame, *, ending_saved_match=False):
         if not self._supports_board_and_result_frame(frame):
             raise CurrencyWarsActionUnready("触屏对局结算及转场控件尚未验证")
@@ -6800,6 +6807,14 @@ class CurrencyWars:
         button_area = (520, 735, 1900, 1055) if page == Page.MATCH_RESULT else ui.RESULT_BUTTON
         later = {Page.MATCH_RESULT, Page.HOME, Page.MODES} if ending_saved_match else PLAY_PAGES | {Page.HOME}
         actions = RESULT_ACTIONS if page == Page.MATCH_RESULT else (*RESULT_ACTIONS, "继续挑战")
+        touch = self.ui_profile == "touch_720"
+
+        def accepted(f):
+            # Only an observed result returned by the actual transition predicate
+            # can renew the outer settlement deadline; raw OCR frames cannot.
+            if touch and not ending_saved_match and f.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
+                self._confirmed_touch_result = f
+            return f
 
         def result_button(f):
             options = f.matching(actions, button_area)
@@ -6842,10 +6857,9 @@ class CurrencyWars:
                     raise CurrencyWarsUnavailable(f"{page.value}持续没有可确认的操作按钮，已保留现场")
                 raise CurrencyWarsReadTimeout("结算操作按钮未显示")
             if frame.page != page:
-                return frame
+                return accepted(frame)
         before = frame
         before_buttons = before.result_buttons(button_area).intersection(actions)
-        touch = self.ui_profile == "touch_720"
         before_action = result_button(before).text
         pending_step = None
 
@@ -6866,8 +6880,7 @@ class CurrencyWars:
             if touch:
                 button = result_button(f)
                 if button and (button.text not in before_buttons or
-                               f.page == Page.MATCH_RESULT and before.result_heading and f.result_heading
-                               and f.result_heading != before.result_heading):
+                               f.page == Page.MATCH_RESULT and self._distinct_result_heading(before, f)):
                     return True
                 if button is None or button.text == before_action:
                     pending_step = None
@@ -6884,14 +6897,14 @@ class CurrencyWars:
                     and f.result_heading and f.result_heading != before.result_heading)
 
         try:
-            return self._click_to(frame, target, next_result,
-                                  "结算页未确认转场", seconds=16, attempts=2, retry_after=5)
+            return accepted(self._click_to(frame, target, next_result,
+                                           "结算页未确认转场", seconds=16, attempts=2, retry_after=5))
         except CurrencyWarsRecoverable as error:
             if self.ui_profile != "touch_720" or ending_saved_match:
                 raise
             advanced = self._wait(next_result, 10)
             if advanced is not None:
-                return advanced
+                return accepted(advanced)
             self.weekly_reward_pending = True
             raise CurrencyWarsUnavailable(f"{page.value}未确认翻页，已保留现场和已识别的胜负") from error
 
@@ -6907,8 +6920,12 @@ class CurrencyWars:
                 if before.page != Page.MATCH_RESULT:
                     return True
                 buttons = f.result_buttons(result_area)
+                prior_buttons = before.result_buttons(result_area)
+                if self.ui_profile == "touch_720":
+                    return (self._distinct_result_heading(before, f)
+                            or bool(prior_buttons and buttons - prior_buttons))
                 return bool(f.result_heading and f.result_heading != before.result_heading
-                            or buttons and buttons != before.result_buttons(result_area))
+                            or buttons and buttons != prior_buttons)
             if f.page == Page.BOARD:
                 confirmed_board = f.stage is not None and not f.halo_preview()
                 if not confirmed_board:
@@ -6922,6 +6939,9 @@ class CurrencyWars:
         current = self._wait(advanced, 10)
         if current is not None:
             log.warning(f"操作回执延迟，已确认转到{current.page.value}：{error}")
+            if (self.ui_profile == "touch_720" and before.page in (Page.NODE_RESULT, Page.MATCH_RESULT)
+                    and current.page == Page.MATCH_RESULT):
+                self._confirmed_touch_result = current
             if before.page == Page.HALO:
                 return self._settle_halo_confirmation(current)
         return current
@@ -7204,6 +7224,7 @@ class CurrencyWars:
         resumed_from_world = False
         result_sections = set()
         result_deadline = None
+        self._confirmed_touch_result = None
         while True:
             if tried_conflict is not None and frame.page != Page.BOARD:
                 same_stage = prepare_failures = preparation_fallbacks = 0
@@ -7218,17 +7239,21 @@ class CurrencyWars:
                 return frame
             self._check_budget()
             if self.ui_profile == "touch_720":
+                confirmed = self._confirmed_touch_result is frame
+                self._confirmed_touch_result = None
                 if frame.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
-                    section = (frame.page, frame.result_heading,
-                               frame.result_buttons((520, 735, 1900, 1055)))
-                    if section not in result_sections:
+                    button_area = (520, 735, 1900, 1055) if frame.page == Page.MATCH_RESULT else ui.RESULT_BUTTON
+                    section = (frame.page, frame.result_heading, frame.result_buttons(button_area))
+                    active_now = time.monotonic() - pause_ctl.paused_seconds
+                    if result_deadline is None or (confirmed and section not in result_sections):
                         result_sections.add(section)
-                        result_deadline = time.monotonic() - pause_ctl.paused_seconds + 90
-                    elif time.monotonic() - pause_ctl.paused_seconds >= result_deadline:
+                        result_deadline = active_now + 90
+                    elif active_now >= result_deadline:
                         self.weekly_reward_pending = True
                         raise CurrencyWarsUnavailable("结算持续停留在已核对的页面，已保留现场和已识别的胜负")
                 elif frame.page not in (Page.UNKNOWN, Page.CONFLICT):
                     result_sections.clear()
+                    result_deadline = None
             progress = self.preparation_progress
             before = frame
             try:

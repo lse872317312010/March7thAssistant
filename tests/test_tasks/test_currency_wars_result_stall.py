@@ -1,6 +1,5 @@
 """Deterministic result-page stall replay, no game input or device."""
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from tasks.weekly import currency_wars as shared
@@ -23,12 +22,19 @@ class Clock:
         self.paused_seconds += paused
 
 
-def frame(page=None, heading="结算", buttons=("下一页",)):
+def frame(page=None, heading="对局评价", buttons=("下一页",)):
+    # Cache page/stage so a synthetic frame never invokes screenshot recognition.
+    # Result headings, actions, and action_context use the production OCR model.
     page = shared.Page.MATCH_RESULT if page is None else page
-    return SimpleNamespace(
-        page=page, stage="1-1", result_heading=heading,
-        result_buttons=lambda _: buttons, action_context=(page, "1-1", heading),
-    )
+    labels = [shared.ui.Label(title, (960, 180 + i * 30))
+              for i, title in enumerate((heading or "").split("|")) if title]
+    if heading == "职级提升":
+        labels.append(shared.ui.Label("黑铁", (960, 770)))
+    labels += [shared.ui.Label(button, (960 + i * 140, 950))
+               for i, button in enumerate(buttons)]
+    f = shared.ui.Frame(None, tuple(labels))
+    f.page, f.stage = page, "1-1"
+    return f
 
 
 class Replay:
@@ -80,6 +86,56 @@ class Replay:
             return shared.CurrencyWars._play(self, first, resume_current=True)
 
 
+class ConfirmedReplay(Replay):
+    """Exercise the actual result-page receipt predicate with synthetic OCR rows."""
+
+    _result_page = shared.CurrencyWars._result_page
+    _recover_transit = shared.CurrencyWars._recover_transit
+    if hasattr(shared.CurrencyWars, "_distinct_result_heading"):
+        _distinct_result_heading = staticmethod(shared.CurrencyWars._distinct_result_heading)
+
+    def __init__(self, clock, steps, touch=True):
+        super().__init__(clock, steps, touch)
+        self.observations = []
+        self.clicks = 0
+        self.confirmed_calls = {0}
+
+    def _supports_board_and_result_frame(self, current):
+        return True
+
+    def _record_match_result(self, current):
+        # The timer fixture starts with a previously recorded win.
+        pass
+
+    def _wait(self, predicate, seconds):
+        for active, paused, current, error in self.steps:
+            self.clock.advance(active, paused)
+            self.observed = current
+            if error:
+                raise error("Synthetic observation failure")
+            accepted = predicate(current)
+            self.observations.append((current, accepted))
+            if accepted:
+                return current
+        return None
+
+    def _click_to(self, current, target, after, message, **kwargs):
+        self.clicks += 1
+        assert target(current) is not None
+        advanced = self._wait(after, kwargs["seconds"])
+        if advanced is None:
+            raise shared.CurrencyWarsReceiptTimeout(message)
+        return advanced
+
+    def _play_step(self, current):
+        # First call obtains a real receipt, then subsequent reobservations use
+        # the outer replay so the renewed deadline is tested past second 90.
+        if self.calls in self.confirmed_calls:
+            self.calls += 1
+            return self._result_page(current)
+        return super()._play_step(current)
+
+
 class ResultStallTest(unittest.TestCase):
     def test_touch_paused_wall_time_is_not_stall(self):
         clock = Clock()
@@ -100,12 +156,84 @@ class ResultStallTest(unittest.TestCase):
         self.assertTrue(run.weekly_reward_pending)
         self.assertTrue(run.result)
 
+    def test_touch_missing_heading_does_not_renew_deadline(self):
+        clock = Clock()
+        first, missed, home = frame(), frame(heading=None), frame(shared.Page.HOME)
+        self.assertEqual(first.result_heading, "对局评价")
+        self.assertIsNone(missed.result_heading)
+        self.assertEqual(first.action_context, missed.action_context)
+        run = Replay(clock, [(89, 0, missed, None), (1, 0, first, None), (1, 0, home, None)], True)
+        with self.assertRaisesRegex(shared.CurrencyWarsUnavailable, "已保留现场"):
+            run.run(first)
+        self.assertEqual(clock.wall, 90)
+        self.assertEqual(run.calls, 2)
+        self.assertTrue(run.weekly_reward_pending)
+        self.assertTrue(run.result)
+
+    def test_touch_unconfirmed_new_heading_does_not_renew_deadline(self):
+        clock = Clock()
+        first, second, home = frame(), frame(heading="职级提升"), frame(shared.Page.HOME)
+        self.assertEqual(second.result_heading, "职级提升")
+        run = Replay(clock, [(89, 0, second, None), (1, 0, second, None), (1, 0, home, None)], True)
+        with self.assertRaisesRegex(shared.CurrencyWarsUnavailable, "已保留现场"):
+            run.run(first)
+        self.assertEqual(clock.wall, 90)
+        self.assertTrue(run.weekly_reward_pending)
+
     def test_touch_new_verified_section_gets_fresh_window(self):
         clock = Clock()
-        first, second, home = frame(), frame(heading="奖励"), frame(shared.Page.HOME)
-        run = Replay(clock, [(89, 0, second, None), (89, 0, home, None)], True)
+        first = frame(heading="对局评价|对局胜利")
+        partial = frame(heading="对局胜利")
+        missed = frame(heading=None)
+        second, home = frame(heading="职级提升"), frame(shared.Page.HOME)
+        self.assertEqual(first.action_context, second.action_context)
+        self.assertEqual(second.result_heading, "职级提升")
+        run = ConfirmedReplay(clock, [
+            (20, 0, partial, None), (20, 0, missed, None),
+            (49, 0, second, None), (11, 0, second, None), (78, 0, home, None),
+        ])
         self.assertIs(run.run(first), home)
-        self.assertEqual(run.calls, 2)
+        self.assertEqual([accepted for _, accepted in run.observations], [False, False, True])
+        self.assertEqual(run.calls, 3)
+        self.assertEqual(clock.wall, 178)
+        self.assertFalse(run.weekly_reward_pending)
+
+    def test_touch_recovery_heading_restoration_is_not_receipt(self):
+        clock = Clock()
+        first, missed = frame(), frame(heading=None)
+        run = ConfirmedReplay(clock, [(1, 0, first, None)])
+        self.assertIsNone(run._recover_transit(missed, "OCR heading restoration"))
+        self.assertEqual([accepted for _, accepted in run.observations], [False])
+
+    def test_touch_confirmed_recovery_with_new_control_is_receipt(self):
+        clock = Clock()
+        first = frame(heading=None)
+        second = frame(heading=None, buttons=("前往结算",))
+        run = ConfirmedReplay(clock, [(1, 0, second, None)])
+        self.assertIs(run._recover_transit(first, "Delayed next-page receipt"), second)
+        self.assertIs(getattr(run, "_confirmed_touch_result", None), second)
+
+    def test_touch_revisited_confirmed_section_does_not_renew_again(self):
+        clock = Clock()
+        first, second = frame(), frame(heading="职级提升")
+        run = ConfirmedReplay(clock, [
+            (89, 0, second, None), (89, 0, first, None), (1, 0, first, None),
+        ])
+        run.confirmed_calls = {0, 1}
+        with self.assertRaisesRegex(shared.CurrencyWarsUnavailable, "已保留现场"):
+            run.run(first)
+        self.assertEqual(clock.wall, 179)
+        self.assertEqual(run.calls, 3)
+        self.assertTrue(run.weekly_reward_pending)
+
+    def test_touch_missing_buttons_preserves_result_without_clicking(self):
+        current = frame(buttons=())
+        run = ConfirmedReplay(Clock(), [])
+        with self.assertRaisesRegex(shared.CurrencyWarsUnavailable, "周奖励待核对"):
+            run._result_page(current)
+        self.assertEqual(run.clicks, 0)
+        self.assertTrue(run.result)
+        self.assertTrue(run.weekly_reward_pending)
 
     def test_desktop_repeated_failed_result_stops_after_180_active_seconds(self):
         clock, current = Clock(), frame()
