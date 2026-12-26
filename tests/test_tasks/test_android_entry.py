@@ -914,7 +914,8 @@ def test_virtual_display_startup_health(
     ("api32_stalled_recovers", "success", 1, 1),
     ("no_first_recovers", "success", 1, 1), ("late_receipt", "success", 1, 1),
     ("injection_denied", "inject_denied", 1, 1),
-    ("cancel_denied", "inject_denied", 1, 1),
+    # DOWN 成功后 CANCEL 被拒绝时，必须报告触点释放未确认并终止会话。
+    ("cancel_denied", "touch_release_uncertain", 1, 1),
     ("persistent_black", "virtual_display_black", 1, 1), ("persistent_stall", "frame_timeout", 1, 1),
     ("picture_resumed_during_evidence", "success", 1, 0),
     ("recovery_unavailable", "virtual_display_black", 1, 0),
@@ -2514,3 +2515,37 @@ def test_uncaught_bad_zip_during_task_returns_apk_corrupted(entry, device, monke
 
     assert start(entry, "DAILY", bridge) == "apk_corrupted"
     assert any(call[:2] == ("log", "ERROR") and "安装包内置运行库损坏" in call[2] for call in bridge.calls)
+
+
+@pytest.mark.parametrize("task,modern", [("CURRENCY_WARS_LOOP", True), ("CURRENCY_WARS_LOOP", False), ("DAILY", True)])
+def test_one_click_uses_calibrated_virtual_screen_when_supported(entry, device, monkeypatch, task, modern):
+    from tasks.touch import currency_wars
+    from tasks.touch.currency_wars_guard import recheck_points
+
+    controller = module.game.get_game_controller.return_value
+    if modern:
+        module.game.adb_transport.ServiceClient.return_value.hello["features"].append("input_frame_age_guard")
+    monkeypatch.setattr(currency_wars, "run_loop", Mock(return_value=True))
+    monkeypatch.setattr(rewards, "run_daily_training", Mock(return_value=True))
+    assert start(entry, task, Bridge()) == "success"
+    if task == "CURRENCY_WARS_LOOP" and modern:
+        controller.enable_touch_calibration.assert_called_once_with(recheck_points)
+    else:
+        controller.enable_touch_calibration.assert_not_called()
+
+
+@pytest.mark.parametrize("client", ["cn", "global", "cloud", "bilibili"])
+def test_one_click_defers_static_launcher_frames(entry, device, monkeypatch, client):
+    from tasks.touch import currency_wars
+
+    controller = module.game.get_game_controller.return_value
+    module.game.adb_transport.ServiceClient.return_value.hello["features"].append("input_frame_age_guard")
+    steps = []
+    controller.enable_touch_calibration.side_effect = lambda *_: steps.append("guard")
+    controller.finish_game_startup.side_effect = lambda: steps.append("ready")
+    monkeypatch.setattr(currency_wars, "run_loop", lambda *a, **kw: steps.append("loop") or True)
+    assert start(entry, "CURRENCY_WARS_LOOP", Bridge(), adb_game_client=client) == "success"
+    if client in ("cloud", "bilibili"):
+        assert steps == ["ready", "guard", "loop"]
+    else:
+        assert steps == ["guard", "ready", "loop"]

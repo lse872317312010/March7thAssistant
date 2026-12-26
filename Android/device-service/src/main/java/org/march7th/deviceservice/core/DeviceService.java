@@ -59,6 +59,7 @@ public final class DeviceService implements Watchdog.Host {
         private byte[] pixels;
         private String cacheKey;
         private long cacheSeq;
+        private FrameSequencer.Frame inputFrame;
         private JSONObject cacheHeader;
         private byte[] cachePayload;
         private int cacheLength;
@@ -269,7 +270,8 @@ public final class DeviceService implements Watchdog.Host {
                 "screen_power", "mute", "stop_app", "events", "focus", "frame_after_ns", "keep_awake", "auto_wake",
                 "startup_snapshot", "display_focus_recovery", "clipboard", "multiple_main_activities",
                 "sdk_exit_recovery", "game_exit_diagnostics", "launch_user", "stale_hidden_task_recovery",
-                "cloud_cold_start", "sdk_virtual_manual_timeout", "input_frame_guard", "touch_release_receipt")));
+                "cloud_cold_start", "sdk_virtual_manual_timeout", "input_frame_guard", "touch_release_receipt",
+                "input_frame_age_guard")));
         out.put("default_tap_ms", DEFAULT_TAP_MS);
         return out;
     }
@@ -687,6 +689,7 @@ public final class DeviceService implements Watchdog.Host {
         header.put("wait_ms", waitMs);
         header.put("copy_ms", copyMs);
         header.put("encode_ms", encodeMs);
+        session.inputFrame = stale ? null : captured;
         return new Message(header, session.cachePayload, 0, session.cacheLength);
     }
 
@@ -772,6 +775,19 @@ public final class DeviceService implements Watchdog.Host {
         }
     }
 
+    private void checkTouchStart(Session session, JSONObject request, int displayId) throws CommandException {
+        checkInjectable(request, displayId);
+        if (!request.optBoolean("require_recent_frame", false)) return;
+        VirtualScreen current = screen;
+        FrameSequencer.Frame verified = session.inputFrame;
+        session.inputFrame = null; // 一次复核只能发起一笔手势。MOVE 和 UP 不能被超时拦住。
+        if (current == null || current.displayId != displayId
+                || !sequencer.acceptsRecentInput(request.optLong("source_frame_seq", -1), verified,
+                                                 SystemClock.elapsedRealtime())) {
+            throw new CommandException(Protocol.E_STALE_INPUT_FRAME, "verified touch frame expired before injection");
+        }
+    }
+
     /** 受管理的共享屏必须由 Android 在分发时检查接收窗口的 UID。 */
     private Integer inputTargetUid(int displayId) throws CommandException {
         Watchdog dog = watchdog;
@@ -822,7 +838,7 @@ public final class DeviceService implements Watchdog.Host {
         float y = (float) request.getDouble("y");
         int duration = clamp(request.optInt("duration_ms", DEFAULT_TAP_MS), 0, 10000);
         int pointer = pointerId(request);
-        checkInjectable(request, displayId);
+        checkTouchStart(session, request, displayId);
         long downSeq = sequencer.latest();
         TouchReceipt receipt = injector.tap(displayId, pointer, x, y, duration, session.id, inputTargetUid(displayId));
         JSONObject out = inputResult(request, displayId, receipt);
@@ -890,7 +906,7 @@ public final class DeviceService implements Watchdog.Host {
         int holdStart = clamp(request.optInt("hold_start_ms", 0), 0, 10000);
         int holdEnd = clamp(request.optInt("hold_end_ms", 0), 0, 10000);
         int pointer = pointerId(request);
-        checkInjectable(request, displayId);
+        checkTouchStart(session, request, displayId);
         long downSeq = sequencer.latest();
         TouchReceipt receipt = injector.swipe(displayId, pointer, new TouchPath(xs, ys), duration, holdStart, holdEnd,
                 session.id, inputTargetUid(displayId));
@@ -908,7 +924,7 @@ public final class DeviceService implements Watchdog.Host {
         switch (action) {
             case "down":
                 code = MotionEvent.ACTION_DOWN;
-                checkInjectable(request, displayId);
+                checkTouchStart(session, request, displayId);
                 targetUid = inputTargetUid(displayId);
                 break;
             case "move":

@@ -123,6 +123,10 @@ class Bridge:
         from tasks.weekly.currency_wars import CurrencyWars
         from tasks.weekly.currency_wars_touch import action_target
         from tasks.touch.currency_wars import TouchCurrencyWars
+        from tasks.touch.currency_wars_guard import recheck_points
+        from module.game.adb_frame_guard import TouchFrameGuard
+        from module.game.adb_viewport import FULL_VIEWPORT
+        assert TouchFrameGuard(recheck_points).viewport is None and FULL_VIEWPORT == (0, 0, 1280, 720)
         assert TouchCurrencyWars.ui_profile == "touch_720"
         assert callable(CurrencyWars.start)
         assert action_target(None, "back") is None

@@ -1,5 +1,7 @@
 """安卓 S2 循环入口。沿触屏指南进入，每局复用共享的识别和策略。"""
 import re
+import time
+from copy import deepcopy
 from functools import cached_property
 
 from module.automation import auto
@@ -371,6 +373,26 @@ class TouchCurrencyWars(CurrencyWars):
         super().__init__()
         self.wins = 0
         self.on_summary = on_summary
+        self._ocr_sample = None
+
+    def _perform_frame_ocr(self):
+        # 静态菜单常连续产生相同画面。只复用一次完整识别，始终重新分类并使用新帧的时序。
+        image = auto.screenshot
+        viewport = image.info.get("adb_viewport")
+        cached, self._ocr_sample = self._ocr_sample, None
+        if viewport is None:
+            return super()._perform_frame_ocr()
+        if cached is not None:
+            finished, previous, result = cached
+            if (0 <= time.monotonic() - finished <= 3 and previous.info.get("adb_viewport") == viewport
+                    and image.info["adb_ocr_floor"] <= previous.info["adb_frame_seq"] < image.info["adb_frame_seq"]
+                    and previous.tobytes() == image.tobytes()):
+                image.info["adb_ocr_reused"] = True
+                auto.ocr_result = result
+                return
+        super()._perform_frame_ocr()
+        if auto.ocr_result:
+            self._ocr_sample = time.monotonic(), image, deepcopy(auto.ocr_result)
 
     def _capture(self):
         return recognition.recheck(super()._capture())

@@ -13568,3 +13568,250 @@ def test_touch_cancel_navigation_requires_rechecking_the_original_page(world, mo
     else:
         assert world.war._close_detail(pending) is advanced
     assert len(state.clicks) == (2 if outcome == "cancel" else 1)
+
+
+def android_touch_timing(world, monkeypatch):
+    monkeypatch.setattr(task, "_is_android", lambda: True)
+    world.war.ui_profile = "touch_720"
+    world.auto.input_handler.reports_dispatch = True
+    return world.war
+
+
+def test_android_read_budget_tracks_whole_frame_and_caps_freezes(world, monkeypatch):
+    war = android_touch_timing(world, monkeypatch)
+    scene = page(Page.HOME)
+    durations = iter((0.2, 12.4, 120.0, 120.0, 120.0, 0.2))
+
+    def capture():
+        world.now[0] += next(durations)
+        return scene
+
+    monkeypatch.setattr(war, "_capture", capture)
+    assert war._observe() is scene
+    fast = war._read_budget(4)
+    assert 4 < fast <= 6 and war._receipt_grace() == 3
+    assert war._observe() is scene
+    slower = war._read_budget(4)
+    assert fast < slower < 4 + 3 * 12.4
+    for _ in range(3):
+        assert war._observe() is scene
+    bounded = war._read_budget(4)
+    assert slower < bounded <= 4 + 3 * task.TOUCH_MAX_READ_SECONDS
+    assert 3 < war._receipt_grace() <= task.TOUCH_MAX_RECEIPT_GRACE
+    war._observe()
+    assert fast < war._read_budget(4) < bounded
+
+
+@pytest.mark.parametrize("until,deadline", [(6.0, None), (None, 7.0), (None, 90.0)])
+def test_android_first_slow_ocr_can_extend_only_the_soft_budget(world, monkeypatch, until, deadline):
+    war = android_touch_timing(world, monkeypatch)
+    war.deadline = deadline
+    war._touch_read_seconds = 0.1
+    pending = page(Page.CHOICE, choice="遭遇节点")
+    ready = page(Page.BOARD, stage="1-3")
+    war.frame = pending
+
+    def capture():
+        world.now[0] += 12.4
+        return ready if world.auto.click_element_with_pos.called else pending
+
+    def click(*_, **kwargs):
+        assert begin_input_dispatch(world.now[0])
+        return True
+
+    monkeypatch.setattr(war, "_capture", capture)
+    world.auto.click_element_with_pos.side_effect = click
+
+    def choose():
+        return war._click_to(pending, lambda _: (920, 865), lambda frame: frame is ready,
+                             "慢帧", seconds=3, attempts=1, until=until)
+
+    if deadline == 90:
+        assert choose() is ready
+        world.auto.click_element_with_pos.assert_called_once()
+    else:
+        with pytest.raises(task.CurrencyWarsActionUnready if until else task.CurrencyWarsBudgetExceeded):
+            choose()
+        world.auto.click_element_with_pos.assert_not_called()
+
+
+def test_android_local_target_ocr_finishing_too_late_never_dispatches(world, monkeypatch):
+    war = android_touch_timing(world, monkeypatch)
+    pending = page(Page.HOME)
+    state = drive(monkeypatch, world, pending)
+
+    def locate(_):
+        world.now[0] += 2.1
+        return 960, 844
+
+    with pytest.raises(task.CurrencyWarsActionUnready):
+        war._click_to(pending, locate, lambda _: False, "二次核对耗时", until=4.0)
+    assert not state.clicks
+
+
+def test_android_dynamic_wait_stops_at_earliest_deadline_even_with_slow_reads(world, monkeypatch):
+    war = android_touch_timing(world, monkeypatch)
+    war.deadline = 7
+    war._touch_read_seconds = 12.4
+    pending = page(Page.HOME)
+    drive(monkeypatch, world, pending)
+    assert war._wait(lambda _: False, 8, until=4.1) is None
+    assert world.now[0] == pytest.approx(4.1)
+    with pytest.raises(task.CurrencyWarsBudgetExceeded):
+        war._wait(lambda _: False, 8, until=12.1)
+    assert world.now[0] == pytest.approx(7)
+
+
+@pytest.mark.parametrize("mode", ["lowest", "stalled", "changed", "promotion"])
+def test_android_rank_uses_one_tap_per_observation_and_stops_when_stuck(world, monkeypatch, mode):
+    war = android_touch_timing(world, monkeypatch)
+    war._touch_read_seconds = .2
+    war.mode = "overclock"
+    start, goal = (42, 28) if mode == "promotion" else (8, 1)
+    frames = {n: page(Page.RANK, rank_mode=war.mode, enemy_rank=n, lowest_rank=n == 1)
+              for n in range(goal, start + 1)}
+    for frame in frames.values():
+        monkeypatch.setattr(frame, "match", lambda *_: ui.RANK_STEP_DOWN)
+    reads = []
+    captures = []
+
+    def tap(state, point):
+        assert begin_input_dispatch(world.now[0])
+        assert point == ui.RANK_STEP_DOWN
+        reads.append(len(captures))
+        if mode == "changed":
+            state.frame = page(Page.HOME)
+        elif mode != "stalled":
+            state.frame = frames[state.frame.enemy_rank - 1]
+
+    state = drive(monkeypatch, world, frames[start], tap, lambda _: captures.append(world.now[0]))
+    if mode in ("stalled", "changed"):
+        with pytest.raises(task.CurrencyWarsReceiptTimeout):
+            war._select_rank(frames[start], "lowest")
+        assert len(state.clicks) == (1 if mode == "changed" else 3)
+    else:
+        selection = policy.PROMOTION_CAP_DIFFICULTY if mode == "promotion" else "lowest"
+        assert war._select_rank(frames[start], selection) is frames[goal]
+        assert len(state.clicks) == start - goal
+        assert all(b - a >= 2 for a, b in zip(reads, reads[1:]))
+
+
+@pytest.mark.parametrize("kind", ["same_frame", "timeout", "false"])
+def test_android_battle_toggle_uses_fresh_frames_and_never_replays_uncertain_input(world, monkeypatch, kind):
+    war = android_touch_timing(world, monkeypatch)
+    off, done = battle(False), page(Page.NODE_RESULT)
+    off.image = off.image.copy()
+    if kind == "same_frame":
+        off.image.info.update(adb_frame_seq=7, adb_input_floor=2)
+
+    def tap(state, _):
+        assert begin_input_dispatch(world.now[0])
+        if kind == "timeout":
+            raise TimeoutError("触摸结果未知")
+        return False
+
+    def capture(state):
+        if world.now[0] >= 30:
+            state.frame = done
+
+    state = drive(monkeypatch, world, off, tap, capture)
+    assert war._watch_battle(off) is done
+    assert len(state.clicks) == (0 if kind == "same_frame" else 1)
+
+
+def test_android_cached_ocr_is_excluded_from_timing(world, monkeypatch):
+    war = android_touch_timing(world, monkeypatch)
+    war._touch_read_seconds = 7.0
+    cached = page(Page.HOME)
+    cached.image = cached.image.copy()
+    cached.image.info["adb_ocr_reused"] = True
+    monkeypatch.setattr(war, "_capture", lambda: cached)
+    assert war._observe() is cached
+    assert war._touch_read_seconds == 7.0
+
+
+@pytest.mark.parametrize("first_sent", [False, True])
+def test_android_retry_requires_two_new_frames(world, monkeypatch, first_sent):
+    war = android_touch_timing(world, monkeypatch)
+    war._touch_read_seconds = .1
+    pending, arrived = page(Page.HOME), page(Page.MODES)
+    reads = []
+
+    def send(state, _):
+        if len(state.clicks) == 1:
+            if first_sent:
+                assert begin_input_dispatch(world.now[0])
+            return first_sent
+        assert begin_input_dispatch(world.now[0])
+        state.frame = arrived
+        return True
+
+    state = drive(monkeypatch, world, pending, send, lambda s: reads.append(len(s.clicks)))
+    assert war._click_to(pending, lambda _: (1000, 950), lambda f: f is arrived,
+                         "未进入主页", seconds=4, attempts=2 if first_sent else 1, retry_after=0) is arrived
+    assert len(state.clicks) == 2 and reads.count(1) >= 2
+
+
+def test_android_rank_never_oscillates_between_unreachable_steps(world, monkeypatch):
+    war = android_touch_timing(world, monkeypatch)
+    war.mode = "overclock"
+    upper = page(Page.RANK, rank_mode=war.mode, enemy_rank=29)
+    lower = page(Page.RANK, ("返回最高职级", 1386, 966), rank_mode=war.mode, enemy_rank=27)
+
+    def tap(state, point):
+        assert begin_input_dispatch(world.now[0])
+        state.frame = lower if point == ui.RANK_STEP_DOWN else upper
+
+    state = drive(monkeypatch, world, upper, tap)
+    with pytest.raises(task.CurrencyWarsReadTimeout, match="往返切换"):
+        war._select_promotion_rank(upper, lambda f: f.page == Page.RANK)
+    assert state.clicks == [(Page.RANK, ui.RANK_STEP_DOWN), (Page.RANK, ui.RANK_STEP_UP)]
+
+
+@pytest.mark.parametrize("receipt", ["blocked", "uncertain", "timeout"])
+def test_android_choice_tracks_confirmation_dispatch_separately(world, monkeypatch, receipt):
+    war = android_touch_timing(world, monkeypatch)
+    initial = page(Page.CHOICE, choice="投资环境")
+    selected = page(Page.CHOICE, choice="投资环境")
+    arrived = page(Page.BOARD)
+    candidate = Label("投资卡牌", (480, 540))
+    submit = (960, 920)
+    reads = []
+    confirmed = []
+
+    def tap(state, point):
+        if point == candidate.point:
+            assert begin_input_dispatch(world.now[0])
+            state.frame = selected
+            return True
+        if len(state.clicks) == 2:
+            if receipt == "blocked":
+                return False  # 输入前新帧复核未通过，没有派发确认。
+            assert begin_input_dispatch(world.now[0])
+            if receipt == "timeout":
+                raise TimeoutError("确认回执丢失")
+            return False
+        assert begin_input_dispatch(world.now[0])
+        state.frame = arrived
+        return True
+
+    def confirm(frame):
+        return submit if frame is selected else None
+
+    state = drive(monkeypatch, world, initial, tap, lambda s: reads.append(len(s.clicks)))
+
+    def choose():
+        return war._choose_single(
+            initial, lambda *_: candidate, confirm, lambda f: f is arrived, "投资未生效",
+            ready_confirm=confirm, on_confirm=confirmed.append, retry_after=0,
+        )
+
+    if receipt == "blocked":
+        assert choose() is arrived
+        assert reads.count(2) >= 2
+        assert [point for _, point in state.clicks] == [candidate.point, submit, submit]
+    else:
+        with pytest.raises(task.CurrencyWarsUnavailable, match="回执不明"):
+            choose()
+        assert [point for _, point in state.clicks] == [candidate.point, submit]
+    assert confirmed == [selected]

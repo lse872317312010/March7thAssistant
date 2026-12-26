@@ -81,6 +81,7 @@ class AdbGameController(GameControllerBase):
         self._on_event = None
         self._startup = None
         self._frame_health = None
+        self._touch_guard = None
         self._pending_move_focus = None
         self._display_id = None
         self._emulator_physical_display_id = None
@@ -974,6 +975,14 @@ class AdbGameController(GameControllerBase):
             self._failure = error
             raise
 
+    def enable_touch_calibration(self, recheck):
+        """只由 APK 的货币战争触屏入口开启，关闭会话时丢弃校准及旧截图。"""
+        from module.game.adb_frame_guard import TouchFrameGuard
+        with self._lock:
+            if not self._display_id or "input_frame_age_guard" not in self.service_features():
+                raise AdbError("unsupported", tr("当前虚拟屏不支持触屏画面复核"))
+            self._touch_guard = TouchFrameGuard(recheck)
+
     def _unconfirmed_release(self, command, action, reason):
         # 即使终止时 release_all 再次运行，也不得对同一触点重发 UP。
         self._pointer_down = False
@@ -1057,7 +1066,12 @@ class AdbGameController(GameControllerBase):
                     return rejected("display_unavailable")
                 if (self._frame_seq if source_seq is None else source_seq) < self._input_frame_floor:
                     return rejected("stale_input_frame")
-                if source_seq is not None and self._display_id and "input_frame_guard" in self.service_features():
+                if self._touch_guard is not None and command in ("tap", "swipe", "touch"):
+                    reason = self._touch_guard.verify(self, command, params, source_seq)
+                    if reason:
+                        self._invalidate_input_frame()
+                        return rejected(reason)
+                elif source_seq is not None and self._display_id and "input_frame_guard" in self.service_features():
                     params["source_frame_seq"] = source_seq
                 if self._display_id == 0 and not (self._landscape and self._emulator_game_has_focus()):
                     return rejected("game_not_focused")
@@ -1142,27 +1156,34 @@ class AdbGameController(GameControllerBase):
                                                    time.monotonic() + 15) if value is not None)
                 self._sdk_recovery.recover(self, deadline, startup=health_deadline is not None)
             pixels = _pixel_crop(crop)
+            sample = (0, 0, *RESOLUTION) if self._touch_guard is not None else pixels
             if not self._display_available():
                 result = False
             elif self._display_id == 0:
                 result = self._capture_emulator(pixels)
             else:
                 if fresh and capture_deadline is not None:
-                    result = self._capture_virtual(pixels, fresh, deadline=capture_deadline)
+                    result = self._capture_virtual(sample, fresh, deadline=capture_deadline)
                 else:
-                    result = self._capture_virtual(pixels, fresh)
+                    result = self._capture_virtual(sample, fresh)
             self._poll_events()
             frame = False
+            calibrated = True
             if result and self._display_available() and (self._interactive or "auto_wake" not in self.service_features()):
                 seq, image = result
                 if seq >= self._min_seq:
+                    if self._touch_guard is not None:
+                        normalized = self._touch_guard.observe(self, seq, image, pixels)
+                        calibrated = normalized is not None
+                        if calibrated:
+                            image = normalized
                     image.info["adb_frame_seq"] = seq
                     image.info["adb_input_floor"] = self._input_frame_floor
                     if seq > self._frame_seq:
                         self._frame_seq = seq
                         self._frame_times.append(time.monotonic())
                     frame = image, pixels, 1
-                    if self._sdk_recovery is not None:
+                    if calibrated and self._sdk_recovery is not None:
                         self._sdk_recovery.confirm_frame(self)
             features = self._service.client.hello.get("features", ())
             if self._display_id and self._watching and (health_deadline is not None or "display_focus_recovery" in features):
@@ -1183,7 +1204,8 @@ class AdbGameController(GameControllerBase):
                 if self._focus_recovery_epoch == focus_epoch and after_health - now >= 15:
                     self._stale_frame_discard_epoch += 1
                     return False
-            return frame
+            # 黑屏仍须交给健康检查；不能把边界未知的原图当作已校准画面。
+            return frame if calibrated else False
 
     def capture_error_frame(self, timeout=2.0) -> FrameCapture:
         """限时读取报错现场整帧，不唤醒设备、不恢复界面，也不发送输入。"""
@@ -1214,7 +1236,14 @@ class AdbGameController(GameControllerBase):
                 result = self._capture_virtual(pixels, fresh=True, deadline=deadline)
             if not result or time.monotonic() >= deadline:
                 return False
-            return result[1], pixels, 1
+            image = result[1]
+            if self._touch_guard is not None:
+                from module.game.adb_viewport import detect_viewport, normalize_viewport
+                viewport = detect_viewport(image)
+                if viewport is None:
+                    return False
+                image = normalize_viewport(image, viewport)
+            return image, pixels, 1
         finally:
             self._lock.release()
 
@@ -1291,7 +1320,13 @@ class AdbGameController(GameControllerBase):
             return False
         if deadline is not None and now >= deadline:
             return False
-        return seq, Image.frombytes("RGB", pixels[2:], bytes(payload))
+        image = Image.frombytes("RGB", pixels[2:], bytes(payload))
+        if self._touch_guard is not None:
+            age = header.get("age_ms")
+            if type(age) is not int or age < 0:
+                raise AdbError("invalid_response", tr("ADB 设备端没有提供有效的帧时间"), frame_only=True)
+            image.info["adb_captured_at"] = now - age / 1000
+        return seq, image
 
     def _capture_emulator(self, pixels):
         # S1 的 ImageReader 只接虚拟屏。screencap 在输入应答之后才启动，

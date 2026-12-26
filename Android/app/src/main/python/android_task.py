@@ -1707,6 +1707,13 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
             handler.capture_error_screen = controller.capture_error_frame
         controller.attach_virtual_session(environment, session, on_event=session.record_event)
         display_id = controller.prepare_display()
+        guarded = task == "CURRENCY_WARS_LOOP" and "input_frame_age_guard" in session.client.hello.get("features", ())
+        # 原生大厅和渠道登录弹窗可能静止到下一次触摸才出帧，沿用启动流程自己的识别和校验。
+        defer_guard = cloud or values.get("adb_game_client") == "bilibili"
+        if guarded:
+            from tasks.touch.currency_wars_guard import recheck_points
+            if not defer_guard:
+                controller.enable_touch_calibration(recheck_points)
         bridge.displayReady(display_id)
         log.info(f"已创建 1280×720 虚拟屏，display {display_id}")
         if "keep_awake" in session.client.hello.get("features", ()):
@@ -1761,6 +1768,8 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
                 on_login_retry=lambda: bridge.gameEvent("login_network_retrying", -1),
             )
             controller.finish_game_startup()
+            if guarded and defer_guard:
+                controller.enable_touch_calibration(recheck_points)
         finally:
             freeze_tracker.stop()
         if bridge.isCancelled():

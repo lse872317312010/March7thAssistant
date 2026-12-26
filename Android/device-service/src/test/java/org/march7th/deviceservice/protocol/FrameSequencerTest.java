@@ -33,6 +33,30 @@ public class FrameSequencerTest {
         assertTrue(frames.acceptsInputFrom(publish(frames)));
     }
 
+    @Test
+    public void verifiedInputExpiresEvenWhenRenderingContinues() {
+        FrameSequencer frames = new FrameSequencer();
+        frames.setActive(true);
+        FrameSequencer.Frame source = frames.publish(1_000_000, 51_000_000, 1000);
+        long next = frames.publish(2_000_000, 53_000_000, 1200).seq;
+        assertTrue(frames.acceptsRecentInput(source.seq, source, 1800));
+        assertFalse(frames.acceptsRecentInput(source.seq, source, 1801));
+        assertFalse(frames.acceptsRecentInput(source.seq, source, 999));
+        assertFalse(frames.acceptsRecentInput(next, source, 1200));
+        assertFalse(frames.acceptsRecentInput(source.seq, null, 1200));
+        frames.invalidateInputBefore(next);
+        assertFalse(frames.acceptsRecentInput(source.seq, source, 1200));
+        FrameSequencer.Frame unknownClock = frames.publish(0, 1, 1300);
+        assertFalse(frames.acceptsRecentInput(unknownClock.seq, unknownClock, 1300));
+        for (long lag : new long[]{850_000_001L, 999_000_000L, 1_001_000_000L}) {
+            FrameSequencer.Frame delayed = frames.publish(1, 1 + lag, 1350);
+            assertFalse(frames.acceptsRecentInput(delayed.seq, delayed, 1350));
+        }
+        assertFalse(frames.acceptsRecentInput(unknownClock.seq, unknownClock, 2151));
+        frames.setActive(false);
+        assertFalse(frames.acceptsRecentInput(unknownClock.seq, unknownClock, 1300));
+    }
+
     private static long publish(FrameSequencer sequencer) {
         return sequencer.publish(0, 0, 0).seq;
     }

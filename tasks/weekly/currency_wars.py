@@ -49,6 +49,9 @@ MAX_ENTRY_ATTEMPTS = 4
 MAX_CAPTURE_ATTEMPTS = 5
 CAPTURE_SECONDS = 3
 TOUCH_BOARD_VERIFY_SECONDS = 14
+TOUCH_MAX_READ_SECONDS = 15
+TOUCH_CONFIRM_READS = 3
+TOUCH_MAX_RECEIPT_GRACE = 20
 MATCH_UNIDENTIFIED_SECONDS = 60
 STALLED_LAYOUT_SECONDS = 18
 BATTLE_SECONDS = 10 * 60
@@ -329,6 +332,7 @@ class CurrencyWars:
 
     def __init__(self):
         self.deadline = None
+        self._touch_read_seconds = None
         self.frame = None
         self.in_match = False
         self.unidentified_since = None
@@ -421,6 +425,23 @@ class CurrencyWars:
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise CurrencyWarsBudgetExceeded("货币战争已到达任务总时限")
 
+    def _android_touch(self):
+        return self.ui_profile == "touch_720" and _is_android()
+
+    def _read_budget(self, seconds):
+        """按实际读图速度给两帧确认和一次漏读留时间。首次采样前沿用原来的保守上限。"""
+        if not self._android_touch() or self._touch_read_seconds is None:
+            return _android_wait_budget(seconds)
+        return seconds + max(1.0, TOUCH_CONFIRM_READS * self._touch_read_seconds)
+
+    def _receipt_grace(self):
+        if not self._android_touch() or self._touch_read_seconds is None:
+            return 15 if _is_android() else 4
+        return min(TOUCH_MAX_RECEIPT_GRACE, max(3.0, 1.5 * self._touch_read_seconds))
+
+    def _perform_frame_ocr(self):
+        auto.perform_ocr(raise_on_error=True)
+
     def _capture(self):
         started = perf_counter()
         capture = auto.take_screenshot(fresh=True) if self.ui_profile == "touch_720" else auto.take_screenshot()
@@ -428,7 +449,7 @@ class CurrencyWars:
             raise CurrencyWarsError("无法获取货币战争的新画面")
         captured = perf_counter()
         try:
-            auto.perform_ocr(raise_on_error=True)
+            self._perform_frame_ocr()
         except Exception as error:
             raise CurrencyWarsReadTimeout(f"OCR 识别失败：{error}") from error
         recognized = perf_counter()
@@ -460,6 +481,14 @@ class CurrencyWars:
                 with screenshot_retry_timeout(remaining):
                     frame = self._capture()
                 page = frame.page
+                if self._android_touch() and not frame.image.info.get("adb_ocr_reused"):
+                    # 统计一次完整取帧、全图 OCR 和局部补读。暂停、冻结不应无限延长后续时限。
+                    elapsed = max(0.0, time.monotonic() - now)
+                    sample = min(TOUCH_MAX_READ_SECONDS, elapsed)
+                    previous = self._touch_read_seconds
+                    self._touch_read_seconds = sample if previous is None else 0.6 * previous + 0.4 * sample
+                    if sample >= 5:
+                        log.debug(f"货币战争本帧识别 {elapsed:.2f} 秒，近期平均 {self._touch_read_seconds:.2f} 秒")
             except CurrencyWarsTerminalError:
                 raise
             except Exception as error:
@@ -510,30 +539,53 @@ class CurrencyWars:
                 else:
                     log.debug(f"货币战争暂未确认页面（{page.value}），重新获取")
             if attempts < MAX_CAPTURE_ATTEMPTS:
-                time.sleep(0.5 if until is None else max(0, min(0.5, until - time.monotonic())))
+                limit = until
+                if self._android_touch() and self.deadline is not None:
+                    limit = self.deadline if limit is None else min(limit, self.deadline)
+                time.sleep(0.5 if limit is None else max(0, min(0.5, limit - time.monotonic())))
         raise CurrencyWarsUnavailable("多次复核后仍未确认云游戏连接恢复，请检查连接后继续对局")
 
     def _wait(self, predicate, seconds, *, until=None):
-        end = time.monotonic() + _android_wait_budget(seconds)
+        mobile = self._android_touch()
+        started = time.monotonic()
+        end = started + self._read_budget(seconds)
+        if mobile and self.deadline is not None:
+            until = self.deadline if until is None else min(until, self.deadline)
         if until is not None:
             end = min(end, until)
+        capture_end = end
+        if mobile:
+            # 初次突发慢帧也参与估算，超出调用者明确给出的时限则丢弃。
+            capture_end = started + seconds + TOUCH_CONFIRM_READS * TOUCH_MAX_READ_SECONDS
+            if until is not None:
+                capture_end = min(capture_end, until)
         while time.monotonic() < end:
-            if until is None:
+            if until is None and not mobile:
                 frame = self._observe()
             else:
                 try:
-                    frame = self._observe(until=end)
+                    frame = self._observe(until=capture_end)
                 except CurrencyWarsReadTimeout:
                     return None
+            if mobile:
+                # 允许识别速度变慢，始终以原始开始时间为基准，不给每一帧重置预算。
+                end = max(end, started + self._read_budget(seconds))
+                if until is not None:
+                    end = min(end, until)
             try:
-                if predicate(frame):
+                matched = predicate(frame)
+                if mobile and time.monotonic() >= end:
+                    break
+                if matched:
                     return frame
             except CurrencyWarsError:
                 raise
             except Exception as error:
                 _check_touch_session(error)
                 log.debug(f"货币战争暂未读到当前状态：{error}")
-            time.sleep(0.35)
+            time.sleep(max(0, min(0.35, end - time.monotonic())) if mobile else 0.35)
+        if mobile:
+            self._check_budget()
         return None
 
     def _expect(self, predicate, seconds, message):
@@ -664,12 +716,16 @@ class CurrencyWars:
                 Page.BOARD, Page.BENCH_FULL, Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):
             seconds = max(seconds, TOUCH_BOARD_VERIFY_SECONDS)
         context = frame.action_context
-        started = time.monotonic()
-        seconds = _android_wait_budget(seconds)
+        started = phase_started = time.monotonic()
+        mobile = self._android_touch()
+        base_seconds = seconds
+        seconds = self._read_budget(base_seconds)
         # 整次操作为稳定控件、各次输入后的复核和迟到回执预留一个有上限的预算。
-        receipt_grace = 15 if _is_android() else 4
-        retry_end = started + seconds * (attempts + 1)
-        action_end = retry_end + receipt_grace
+        if mobile and self.deadline is not None:
+            until = self.deadline if until is None else min(until, self.deadline)
+        phase_cap = base_seconds + TOUCH_CONFIRM_READS * TOUCH_MAX_READ_SECONDS if mobile else seconds
+        retry_end = started + phase_cap * (attempts + 1)
+        action_end = retry_end + (TOUCH_MAX_RECEIPT_GRACE if mobile else self._receipt_grace())
         if until is not None:
             action_end = min(action_end, until)
         deadline = min(started + seconds, action_end)
@@ -688,7 +744,7 @@ class CurrencyWars:
             log.debug(f"货币战争暂未读到操作目标：{error}")
             previous_target = None
         while time.monotonic() < deadline:
-            if until is None:
+            if until is None and not mobile:
                 frame = self._observe()
             else:
                 try:
@@ -696,8 +752,14 @@ class CurrencyWars:
                 except CurrencyWarsReadTimeout:
                     break
             now = time.monotonic()
+            if mobile:
+                # 本轮识别突然变慢时也要为首次派发留出时间，但不能越过整次操作的截止点。
+                deadline = min(retry_end, action_end, max(deadline, phase_started + self._read_budget(base_seconds)))
             try:
-                if after(frame):
+                matched = after(frame)
+                if mobile and time.monotonic() >= action_end:
+                    break
+                if matched:
                     return frame
                 same_context = same_view(frame) if same_view else frame.action_context == context
                 if sent and not same_context and frame.page not in (Page.UNKNOWN, Page.CONFLICT):
@@ -717,6 +779,11 @@ class CurrencyWars:
                 _check_touch_session(error)
                 log.debug(f"货币战争暂未读到操作目标或回执：{error}")
                 target, stable = None, False
+            if mobile:
+                # locate 和 same_view 也可能触发局部 OCR，不能沿用定位前的时钟。
+                now = time.monotonic()
+                if now >= deadline:
+                    break
             if not stable:
                 stable_since = None
             elif stable_since is None:
@@ -752,6 +819,9 @@ class CurrencyWars:
                     if delivered is False and dispatched:
                         uncertain_input = observed_dispatch and self.ui_profile == "touch_720"
                         log.debug("输入后端报告中断，继续核对画面回执")
+                    elif mobile and delivered is False:
+                        # 点击前新帧否决了坐标，旧图不再参与下一次双帧定位。
+                        target = None
                 except CurrencyWarsTerminalError:
                     raise
                 except Exception as error:
@@ -764,12 +834,16 @@ class CurrencyWars:
                     uncertain_input = False
                     target = None
                 if dispatched:
-                    deadline = min(retry_end, action_end, time.monotonic() + seconds)
+                    if mobile:
+                        # 首次点按可能已改变控件，再次尝试前须另取两帧。
+                        target = None
+                    phase_started = time.monotonic()
+                    deadline = min(retry_end, action_end, phase_started + self._read_budget(base_seconds))
                 stable_since = None
             previous, previous_target = frame, target
-            time.sleep(ACTION_POLL)
+            time.sleep(max(0, min(ACTION_POLL, deadline - time.monotonic())) if mobile else ACTION_POLL)
         self._check_budget()
-        remaining = min(receipt_grace, action_end - time.monotonic())
+        remaining = min(self._receipt_grace(), action_end - time.monotonic())
         if sent and remaining > 0:
             # 迟到回执已单独留出宽限期，不能被 _wait 的 Android OCR 预算再放大一遍。
             if self.ui_profile == "touch_720" and _is_android():
@@ -1006,8 +1080,9 @@ class CurrencyWars:
         return frame
 
     def _tap_rank_batch(self, frame, point, count, *, mark_sent):
-        # 连按期间沿用已确认的职级页，每次输入仍检查停止与输入后端。
-        for _ in range(min(RANK_CLICK_BATCH, count)):
+        # 安卓只能在刚核对的画面上点一次。下一档必须重新取帧、确认页面和按钮。
+        limit = 1 if self._android_touch() else RANK_CLICK_BATCH
+        for _ in range(min(limit, count)):
             if self._tap(frame, point, hold=RANK_CLICK_HOLD, mark_sent=mark_sent) is False:
                 return False
         return True
@@ -1016,23 +1091,45 @@ class CurrencyWars:
         if frame.lowest_rank:
             return frame
 
+        mobile = self._android_touch()
+        last = None
+        unchanged = 0
+
+        def same_rank(f):
+            if last is None:
+                return False
+            if last.enemy_rank is not None and f.enemy_rank is not None:
+                return last.enemy_rank == f.enemy_rank
+            # 中间档位偶有漏字，回退到难度徽章的像素变化，不能把漏读当成已降级。
+            return cv2.absdiff(last.crop(ui.RANK_ENEMY), f.crop(ui.RANK_ENEMY)).mean() <= 3
+
         def locate(f):
-            if not rank_page(f) or f.lowest_rank:
+            if not rank_page(f) or f.lowest_rank or (mobile and unchanged >= 3 and same_rank(f)):
                 return None
             point = f.match("screen/currency_wars/level_down.png", ui.RANK_DOWN, 0.85)
             return (point,) if point is not None else None
 
-        # 降级不消耗资源。固定批量点击，以难度 1 的徽章确认到底，不依赖中间档位的 OCR。
+        def send(f, point, *, mark_sent):
+            nonlocal last, unchanged
+            delivered = self._tap_rank_batch(f, point, LOWEST_RANK_CLICK_BATCH, mark_sent=mark_sent)
+            if mobile and delivered:
+                unchanged = unchanged + 1 if same_rank(f) else 1
+                last = f
+            return delivered
+
+        # 保持原来的总点击上限。安卓连续三次仍未看到徽章变化时，只等迟到的回执。
         return self._action(
-            frame, locate,
-            lambda f, point, *, mark_sent: self._tap_rank_batch(f, point, LOWEST_RANK_CLICK_BATCH, mark_sent=mark_sent),
+            frame, locate, send,
             lambda f: rank_page(f) and f.lowest_rank, "连续降级后未确认最低职级",
-            seconds=8, attempts=16, retry_after=0.5,
+            seconds=8, attempts=16 * LOWEST_RANK_CLICK_BATCH if mobile else 16, retry_after=0.5,
         )
 
     def _select_promotion_rank(self, frame, rank_page):
         target = PROMOTION_CAP_ENEMY_RANK
-        for _ in range(12):
+        mobile = self._android_touch()
+        visited = set()
+        # 安卓逐档核对，允许从已解锁的高档位走完原本的批量跨度。
+        for _ in range(RANK_CLICK_BATCH if mobile else 12):
             level = frame.enemy_rank
             if level is None:
                 raise CurrencyWarsReadTimeout("敌人难度暂未识别，无法继续调整晋升点封顶档")
@@ -1041,6 +1138,10 @@ class CurrencyWars:
             if level < target and not frame.find("返回最高职级", area=ui.RANK_RETURN):
                 log.info(f"A4-6 尚未解锁，使用当前最高可选难度 {level}")
                 return frame
+            if mobile:
+                if level in visited:
+                    raise CurrencyWarsReadTimeout("已回到调整过的职级，停止往返切换")
+                visited.add(level)
             direction = 1 if level < target else -1
             point = ui.RANK_STEP_UP if direction > 0 else ui.RANK_STEP_DOWN
             # 敌人难度可能一档跳多点。大跨度按一半批量移动，临近目标时按剩余档数移动。
@@ -4738,6 +4839,8 @@ class CurrencyWars:
         if self.battle_deadline is None:
             self.battle_deadline = time.monotonic() + BATTLE_SECONDS
         auto_enabled = game_option_enabled(cfg, "auto_battle_detect_enable")
+        mobile = self._android_touch()
+        previous_off = None
         off_frames = 0
         next_context = None
 
@@ -4759,15 +4862,31 @@ class CurrencyWars:
                 raise CurrencyWarsUnavailable("单场战斗超时，未确认结算或转场，已保留当前对局")
             if frame.page == Page.BATTLE and frame.auto_off:
                 next_context = None
+                if mobile and off_frames and not same_display_frames(previous_off, frame):
+                    off_frames = 0
+                previous_off = frame
                 off_frames += 1
                 retry_at = self.battle_auto_retry_at
                 if (off_frames >= 2 and auto_enabled and self.battle_auto_attempts < MAX_AUTO_ATTEMPTS
                         and (retry_at is None or time.monotonic() >= retry_at)):
                     off_frames = 0
+                    prior = self.battle_auto_attempts
                     try:
-                        self._tap(frame, ui.AUTO_TOGGLE, enable_auto=True, before_click=mark_auto)
+                        delivered = self._tap(frame, ui.AUTO_TOGGLE, enable_auto=True, before_click=mark_auto)
                     except CurrencyWarsActionUnready as error:
                         log.debug(f"自动战斗输入尚未发出：{error}")
+                    except (AdbError, TimeoutError) as error:
+                        if not mobile:
+                            raise
+                        _check_touch_session(error)
+                        if self.battle_auto_attempts == prior:
+                            raise
+                        self.battle_auto_attempts = MAX_AUTO_ATTEMPTS
+                        log.warning(f"自动战斗切换回执不明，本场不再补点：{error}")
+                    else:
+                        if mobile and delivered is False and self.battle_auto_attempts > prior:
+                            self.battle_auto_attempts = MAX_AUTO_ATTEMPTS
+                            log.warning("自动战斗切换回执不明，本场不再补点")
                 elif off_frames == 2 and not auto_enabled:
                     log.warning("游戏自动战斗已关闭，等待当前战斗结束")
             elif frame.page == Page.BATTLE:
@@ -5129,13 +5248,24 @@ class CurrencyWars:
                 self.supply_attempted[candidate.point[0]] = f.supply_selection()
 
         def send_confirmation(f, point, mark_sent, *, count_attempt=False):
+            confirmation_sent = False
+
+            def mark_confirmation(dispatched_at=None):
+                nonlocal confirmation_sent
+                confirmation_sent = True
+                mark_sent(dispatched_at)
+
             def before_click():
                 if count_attempt:
                     mark_choice(f, None)
                 if on_confirm is not None:
                     on_confirm(f)
 
-            return self._tap(f, point, mark_sent=mark_sent, before_click=before_click)
+            delivered = self._tap(f, point, mark_sent=mark_confirmation, before_click=before_click)
+            if delivered is False and not count_attempt and not confirmation_sent and self._android_touch():
+                # 同一轮内只有选卡成功派发。确认被新帧拦截，按选卡的回执继续观察并重新定位。
+                return True
+            return delivered
 
         def send(f, candidate, *, mark_sent):
             if candidate is None:

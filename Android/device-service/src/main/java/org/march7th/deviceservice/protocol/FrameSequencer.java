@@ -75,6 +75,16 @@ public final class FrameSequencer {
         return current != null && seq >= firstInputFrame && seq <= latest;
     }
 
+    /** 校验实际交给该会话的复核帧。新帧的发布不能给旧截图续期，休眠时间也计入排队耗时。 */
+    public synchronized boolean acceptsRecentInput(long seq, Frame verified, long nowMs) {
+        if (!acceptsInputFrom(seq) || verified == null || verified.seq != seq
+                || !verified.timestampComparable || verified.acquiredMs < 0 || nowMs < verified.acquiredMs) {
+            return false;
+        }
+        long captureLagMs = (verified.acquiredNs - verified.imageNs + 999_999L) / 1_000_000L;
+        return nowMs - verified.acquiredMs <= 850 - captureLagMs;
+    }
+
     /** 当前屏上的最新帧，首帧到来前为 null。 */
     public synchronized Frame current() {
         return current;
