@@ -51,6 +51,7 @@ class AdbError(RuntimeError):
         self.manual_action = manual_action
         # 应答结构有效，但截图数据本身不可用时仍可继续从当前会话取帧。
         self.frame_only = frame_only
+        self.touch_receipt = None
         super().__init__(message)
 
 
@@ -431,7 +432,8 @@ class ServiceClient:
             header_bytes, drained = self._read(header_size, read_deadline)
             drained_after_deadline |= drained
             header = json.loads(header_bytes)
-            if not isinstance(header, dict) or header.get("id") != self._id or type(header.get("ok")) is not bool:
+            if (not isinstance(header, dict) or type(header.get("id")) is not int
+                    or header["id"] != self._id or type(header.get("ok")) is not bool):
                 raise ValueError("invalid response")
             if not header["ok"] and not isinstance(header.get("error"), dict):
                 raise ValueError("invalid error response")
@@ -479,6 +481,9 @@ class ServiceClient:
             failure = AdbError(code, tr("ADB 设备端服务错误 {code}：{message}").format(
                 code=code, message=error.get("message", "")
             ))
+            if cmd in ("tap", "swipe", "touch") and "release" in error:
+                # 设备注入报错时，取消手势的回执仍然有效。不能把取消解释为操作成功。
+                failure.touch_receipt = {k: error.get(k) for k in ("release", "input_ns", "display_id")}
             diagnostic = error.get("diagnostic")
             if cmd == "create_display" and isinstance(diagnostic, str) and diagnostic:
                 # 导出的 traceback 包含 Java 调用栈，界面仍可单独显示简短的失败原因。

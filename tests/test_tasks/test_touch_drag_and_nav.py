@@ -355,7 +355,7 @@ def test_moving_list_search_keeps_the_per_direction_drag_limit(list_search):
     ("wrong_display", "display_unavailable"), ("portrait", "game_not_focused"),
     ("lost_focus", "game_not_focused"), ("deadline", "budget_expired"),
     ("game_not_on_display", "game_not_on_display"), ("sdk_window_active", "sdk_window_active"),
-    ("not_delivered", "not_delivered"), ("missing_receipt", "not_delivered"),
+    ("not_delivered", "not_delivered"),
     ("asleep", "woke_refresh_required"), ("asleep_race", "device_asleep_refresh_required"),
 ])
 def test_adb_false_receipts_log_only_command_reason_and_runtime(monkeypatch, case, reason):
@@ -381,8 +381,8 @@ def test_adb_false_receipts_log_only_command_reason_and_runtime(monkeypatch, cas
         controller._landscape = case != "portrait"
     elif case in ("game_not_on_display", "sdk_window_active", "asleep_race"):
         controller._call.side_effect = AdbError("device_asleep" if case == "asleep_race" else case, "合成输入拒绝")
-    elif case in ("not_delivered", "missing_receipt"):
-        controller._call.return_value = ({"delivered": False} if case == "not_delivered" else {}, b"")
+    elif case == "not_delivered":
+        controller._call.return_value = ({"delivered": False}, b"")
     elif case == "asleep":
         controller._interactive = False
     clock = Clock()
@@ -394,8 +394,21 @@ def test_adb_false_receipts_log_only_command_reason_and_runtime(monkeypatch, cas
                                               "sdk_window=", "moving=", "interactive=", "delivered="))
     assert "x=" not in message and "y=" not in message
     assert controller._call.call_count == int(case in {
-        "game_not_on_display", "sdk_window_active", "asleep_race", "not_delivered", "missing_receipt",
+        "game_not_on_display", "sdk_window_active", "asleep_race", "not_delivered",
     })
+
+
+def test_missing_adb_receipt_stops_further_input():
+    controller = AdbGameController(SimpleNamespace(), logger=Mock())
+    controller._display_id = controller._game_display_id = 7
+    controller._landscape = True
+    controller._poll_events = Mock()
+    controller._call = Mock(return_value=({}, b""))
+    for _ in range(2):
+        with pytest.raises(AdbError) as failed:
+            controller.send_input("tap", x=10, y=20)
+        assert failed.value.code == "invalid_response"
+    controller._call.assert_called_once()
 
 
 @pytest.fixture

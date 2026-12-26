@@ -16,7 +16,7 @@ from unittest.mock import Mock
 from PIL import Image, ImageDraw
 import pytest
 
-from module.automation.input_base import observe_input_dispatch
+from module.automation.input_base import observe_input_dispatch, observe_touch_cancellation
 from module.game import adb as backend
 from module.game import adb_ready
 from module.game import adb_transport as transport
@@ -647,7 +647,8 @@ def test_desktop_adb_reports_persistent_sleep_without_launching_game(adb, s1, mo
     controller, fake = adb
     s1.interactive = False
     fake.wake_effective = False
-    monkeypatch.setattr(transport, "_WAKE_TIMEOUT_SECONDS", 0.05, raising=False)
+    # 本地 TCP 在慢速构建机上也可能等待 40 ms 以上，给首次状态查询和唤醒回执留出时间。
+    monkeypatch.setattr(transport, "_WAKE_TIMEOUT_SECONDS", 0.5)
     with pytest.raises(transport.AdbError) as error:
         controller.start_game_process()
     assert error.value.code == "wake_timeout"
@@ -2219,3 +2220,153 @@ def test_start_game_process_passes_virtual_manual_timeout_when_supported():
     watchdog_calls = [p for c, p in sent if c == "watchdog"]
     assert len(watchdog_calls) == 1
     assert watchdog_calls[0]["virtual_manual_timeout_ms"] == 60000
+
+
+@pytest.fixture
+def touch_receipts(adb, s1, monkeypatch):
+    """在真实 TCP 帧里注入终止回执和错误回执。"""
+    controller, _ = adb
+    s1.features.append("touch_release_receipt")
+    controller.start_game_process()
+    reply = s1.reply
+    overrides = {}
+
+    def respond(header):
+        cmd = header["cmd"]
+        if cmd not in ("touch", "tap", "swipe"):
+            return reply(header)
+        action = header.get("action", cmd)
+        fields = dict(delivered=True, display_id=header["display_id"], input_ns=500)
+        if action in ("up", "tap", "swipe"):
+            fields["release"] = "up"
+        fields.update(overrides.get(action, {}))
+        return fields, b""
+
+    monkeypatch.setattr(s1, "reply", respond)
+    return controller, controller.get_input_handler(), overrides
+
+
+@pytest.mark.parametrize("action", ["up", "move", "tap", "swipe"])
+def test_touch_cancel_receipt_requires_new_frame_and_never_replays_up(touch_receipts, s1, action):
+    controller, inputs, overrides = touch_receipts
+    first = controller.capture_frame()[0].info["adb_frame_seq"]
+    if action in ("up", "move"):
+        assert inputs.mouse_down(80, 110)
+    overrides[action] = dict(delivered=False, release="cancel", input_ns=620)
+    sent = []
+    cancelled = Mock()
+    with observe_touch_cancellation(cancelled), observe_input_dispatch(sent.append, frame_sequence=first):
+        if action == "move":
+            assert not inputs.mouse_move(100, 230)
+        elif action == "up":
+            assert not inputs.mouse_up()
+        elif action == "swipe":
+            assert not inputs.mouse_drag(80, 110, 100, 230)
+        else:
+            assert not inputs.mouse_click(80, 110)
+    cancelled.assert_called_once_with()
+    assert len(sent) == (0 if action == "up" else 1)
+    assert inputs.mouse_up() is False
+    assert [r.get("action") for r in s1.requests if r.get("action") == "up"] == (["up"] if action == "up" else [])
+    assert controller.get_runtime_status().error_code is None
+    assert controller.capture_frame() is False
+    assert s1.requests[-1]["after_ns"] == 620
+    assert s1.requests[-1]["min_seq"] > first
+    overrides.clear()
+    s1.sequence += 1
+    s1.image_ns = 621
+    current = controller.capture_frame()[0]
+    with observe_input_dispatch(Mock(), frame_sequence=first):
+        assert inputs.mouse_click(80, 110) is False
+    overrides["tap"] = dict(input_ns=700)
+    with observe_input_dispatch(Mock(), frame_sequence=current.info["adb_frame_seq"]):
+        assert inputs.mouse_click(80, 110) is True
+
+
+@pytest.mark.parametrize("receipt", [
+    dict(delivered=False, release="uncertain"), dict(delivered=True, release="cancel"),
+    dict(delivered="true"), dict(release=None), dict(input_ns=True), dict(display_id=0),
+    dict(input_ns=-1), dict(delivered=False, release="up"),
+])
+def test_uncertain_or_invalid_touch_receipt_stops_immediately(touch_receipts, s1, receipt):
+    controller, inputs, overrides = touch_receipts
+    overrides["tap"] = receipt
+    cancelled = Mock()
+    for call in (lambda: inputs.mouse_click(90, 120), controller.capture_frame,
+                 lambda: inputs.mouse_down(90, 120)):
+        with observe_touch_cancellation(cancelled), pytest.raises(transport.AdbError) as caught:
+            call()
+        assert caught.value.code == "touch_release_uncertain"
+        cancelled.assert_not_called()
+    assert sum(r["cmd"] == "tap" for r in s1.requests) == 1
+    assert not any(r["cmd"] == "touch" for r in s1.requests)
+
+
+@pytest.mark.parametrize("release", ["cancel", "uncertain"])
+def test_touch_error_preserves_cancel_status_and_original_exception(touch_receipts, s1, release):
+    controller, inputs, overrides = touch_receipts
+    assert inputs.mouse_down(80, 110)
+    overrides["move"] = dict(error=dict(code="inject_failed", message="rejected", release=release,
+                                         input_ns=600, display_id=controller.display_id))
+    with pytest.raises(transport.AdbError) as caught:
+        inputs.mouse_move(90, 130)
+    if release == "cancel":
+        assert caught.value.code == "inject_failed"
+        assert controller._input_ns == 600
+        assert controller.get_runtime_status().error_code is None
+    else:
+        assert caught.value.code == controller.get_runtime_status().error_code == "touch_release_uncertain"
+        assert caught.value.__context__.code == "inject_failed"
+    assert not inputs.mouse_up()
+    assert [r["action"] for r in s1.requests if r["cmd"] == "touch"] == ["down", "move"]
+
+
+@pytest.mark.parametrize("duration,ms", [(0.03, 30), (0.075, 75), (0.2, 200)])
+def test_android_timed_click_uses_single_device_request(touch_receipts, s1, duration, ms):
+    from module.automation.automation import Automation
+
+    controller, inputs, _ = touch_receipts
+    auto = object.__new__(Automation)
+    auto.input_handler = inputs
+    auto.calculate_click_position = lambda *_: (80, 100)
+    with observe_input_dispatch(Mock(), deadline=0):
+        assert not auto.click_element_with_pos(None, press_duration=duration)
+    assert auto.click_element_with_pos(None, press_duration=duration)
+    commands = [r for r in s1.requests if r["cmd"] in ("touch", "tap")]
+    assert [(r["cmd"], r["duration_ms"]) for r in commands] == [("tap", ms)]
+    assert not controller._pointer_down
+
+
+def test_android_move_interruption_still_releases_held_touch(touch_receipts, s1):
+    from module.automation.automation import Automation
+
+    _, inputs, _ = touch_receipts
+    auto = object.__new__(Automation)
+    auto.input_handler = inputs
+    auto.calculate_click_position = lambda *_: (80, 100)
+    auto.mouse_move = Mock(side_effect=RunStopRequested)
+    assert inputs.mouse_down(80, 110)
+    with pytest.raises(RunStopRequested):
+        auto.click_element_with_pos(None, action="up")
+    assert not inputs.mouse_up()
+    assert [r["action"] for r in s1.requests if r["cmd"] == "touch"] == ["down", "up"]
+
+
+@pytest.mark.parametrize("action", ["tap", "up", "move"])
+def test_new_service_cannot_omit_release_on_injection_error(touch_receipts, s1, action):
+    controller, inputs, overrides = touch_receipts
+    if action != "tap":
+        assert inputs.mouse_down(80, 110)
+    overrides[action] = dict(error=dict(code="inject_failed", message="missing cleanup"))
+    with pytest.raises(transport.AdbError) as caught:
+        if action == "up":
+            inputs.mouse_up()
+        elif action == "move":
+            inputs.mouse_move(85, 110)
+        else:
+            inputs.mouse_click(80, 110)
+    assert caught.value.code == "touch_release_uncertain"
+    assert caught.value.__cause__.code == "inject_failed"
+    assert controller._failure is caught.value
+    assert inputs.mouse_up() is False
+    assert sum(r.get("action") == "up" for r in s1.requests) == int(action == "up")

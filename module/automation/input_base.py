@@ -7,6 +7,7 @@ from module.config.platform import get_control_backend
 
 input_deadline = ContextVar("input_dispatch_deadline", default=None)
 _dispatch_observer = ContextVar("input_dispatch_observer", default=None)
+_cancel_observer = ContextVar("touch_cancel_observer", default=None)
 input_frame_sequence = ContextVar("input_frame_sequence", default=None)
 # 本线程内后台输入的阻塞等待上限（秒），包括等待鼠标空闲和等待窗口恢复；
 # None 表示任务进程的默认行为：鼠标一直等到空闲、窗口最多等 WINDOW_WAIT_SECONDS（可随时暂停或停止）。
@@ -61,6 +62,22 @@ def observe_input_dispatch(callback, *, deadline=None, frame_sequence=None):
         if source is not None:
             input_frame_sequence.reset(source)
         _dispatch_observer.reset(token)
+
+
+@contextmanager
+def observe_touch_cancellation(callback):
+    """只通知设备已确认的 CANCEL。未收到回执时不能据此重试。"""
+    token = _cancel_observer.set(callback)
+    try:
+        yield
+    finally:
+        _cancel_observer.reset(token)
+
+
+def record_touch_cancellation():
+    if (observer := _cancel_observer.get()) is not None:
+        _cancel_observer.set(None)
+        observer()
 
 
 def record_input_dispatch(now):

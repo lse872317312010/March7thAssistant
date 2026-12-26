@@ -101,6 +101,10 @@ class SdkService(FakeS1):
         if command == "tap":
             assert not self.sdk, "普通任务输入不能落入 SDK 窗口"
             self.inputs.append((command, self.now))
+            # 取消弹窗、游戏点击和画面使用同一台设备的单调时钟。
+            fields, payload = super().reply(header)
+            fields["input_ns"] = 1000000 + self.sequence * 1000 + 1
+            return fields, payload
         return super().reply(header)
 
 
@@ -503,3 +507,61 @@ def test_bilibili_privacy_transitioning_to_login_form_in_same_activity_reports_l
     assert len(service.cancel_requests) == 1
     assert failed.value.code == "manual_action_required"
     assert failed.value.manual_action == "login"
+
+
+@pytest.mark.parametrize("release,denied,expected", [
+    ("up", False, None), ("cancel", False, None), ("uncertain", False, "touch_release_uncertain"),
+    (None, False, "touch_release_uncertain"), ("none", True, "inject_denied"),
+    ("uncertain", True, "touch_release_uncertain"), ("cancel", True, "inject_denied"),
+])
+def test_sdk_recovery_touch_receipt_does_not_authorize_game_retry(sdk, monkeypatch, release, denied, expected):
+    from module.automation.input_base import observe_touch_cancellation
+
+    controller, engine, service = sdk
+    controller._service.client.hello["features"].append("touch_release_receipt")
+    original = service.reply
+
+    def reply(header):
+        data, raw = original(header)
+        if header["cmd"] == "cancel_sdk_exit":
+            data.update(display_id=service.display_id, delivered=release == "up")
+            if release:
+                data["recovery"]["release"] = release
+            if denied:
+                data["recovery"]["error_code"] = "inject_denied"
+        return data, raw
+
+    monkeypatch.setattr(service, "reply", reply)
+    cancelled = Mock()
+    with screenshot_retry_timeout(8), observe_touch_cancellation(cancelled):
+        if expected is None:
+            assert engine.take_screenshot()
+        else:
+            with pytest.raises(AdbError) as error:
+                engine.take_screenshot()
+            assert error.value.code == expected
+    assert len(service.cancel_requests) == 1
+    cancelled.assert_not_called()
+    if expected == "touch_release_uncertain":
+        assert controller._failure.code == expected
+
+
+def test_sdk_cancel_does_not_tap_same_buffer_again(sdk, monkeypatch):
+    controller, engine, service = sdk
+    controller._service.client.hello["features"].append("touch_release_receipt")
+    service.fault = "static-ignored"
+    original = service.reply
+
+    def reply(header):
+        data, raw = original(header)
+        if header["cmd"] == "cancel_sdk_exit":
+            data.update(display_id=service.display_id, delivered=False)
+            data["recovery"]["release"] = "cancel"
+        return data, raw
+
+    monkeypatch.setattr(service, "reply", reply)
+    with screenshot_retry_timeout(4), pytest.raises(AdbError):
+        engine.take_screenshot()
+    assert len(service.cancel_requests) == 1
+    assert controller._failure is None
+    assert any(r.get("after_ns") == controller._input_ns for r in service.requests if r["cmd"] == "frame")

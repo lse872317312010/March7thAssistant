@@ -82,6 +82,8 @@ def closing(monkeypatch):
             engine.screenshot = frame.crop((x, y, x + w, y + h))
             engine.screenshot_pos = (x, y, w, h)
             engine.screenshot_scale_factor = 1
+            # 模拟截图绕过 capture_frame，成功取帧时也要更新设备帧号，取消手势后才能再次定位。
+            controller._frame_seq += 1
             return engine.screenshot, engine.screenshot_pos, 1
 
         def perform_ocr():

@@ -400,6 +400,9 @@ internal fun errorInfo(
         ErrorFix.NONE,
     )
     "device_asleep" -> ErrorInfo(R.string.error_asleep_title, R.string.error_asleep_advice, ErrorFix.NONE)
+    "touch_release_uncertain" -> ErrorInfo(
+        R.string.error_touch_release_title, R.string.error_touch_release_advice, ErrorFix.LOGS,
+    )
     "inject_denied" -> ErrorInfo(
         R.string.error_inject_title,
         R.string.error_inject_advice,

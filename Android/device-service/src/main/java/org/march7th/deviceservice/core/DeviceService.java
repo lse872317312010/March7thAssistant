@@ -269,7 +269,7 @@ public final class DeviceService implements Watchdog.Host {
                 "screen_power", "mute", "stop_app", "events", "focus", "frame_after_ns", "keep_awake", "auto_wake",
                 "startup_snapshot", "display_focus_recovery", "clipboard", "multiple_main_activities",
                 "sdk_exit_recovery", "game_exit_diagnostics", "launch_user", "stale_hidden_task_recovery",
-                "cloud_cold_start", "sdk_virtual_manual_timeout", "input_frame_guard")));
+                "cloud_cold_start", "sdk_virtual_manual_timeout", "input_frame_guard", "touch_release_receipt")));
         out.put("default_tap_ms", DEFAULT_TAP_MS);
         return out;
     }
@@ -810,6 +810,12 @@ public final class DeviceService implements Watchdog.Host {
         return out;
     }
 
+    private JSONObject inputResult(JSONObject request, int displayId, TouchReceipt receipt) throws JSONException {
+        JSONObject out = inputResult(request, displayId, receipt.delivered);
+        if (receipt.release != null) out.put("release", receipt.release);
+        return out;
+    }
+
     private JSONObject tap(Session session, JSONObject request) throws CommandException, JSONException, InterruptedException {
         int displayId = targetDisplay(request);
         float x = (float) request.getDouble("x");
@@ -818,8 +824,8 @@ public final class DeviceService implements Watchdog.Host {
         int pointer = pointerId(request);
         checkInjectable(request, displayId);
         long downSeq = sequencer.latest();
-        boolean delivered = injector.tap(displayId, pointer, x, y, duration, session.id, inputTargetUid(displayId));
-        JSONObject out = inputResult(request, displayId, delivered);
+        TouchReceipt receipt = injector.tap(displayId, pointer, x, y, duration, session.id, inputTargetUid(displayId));
+        JSONObject out = inputResult(request, displayId, receipt);
         out.put("down_seq", downSeq);
         return out;
     }
@@ -856,9 +862,9 @@ public final class DeviceService implements Watchdog.Host {
                 return null;
             }
 
-            public boolean tap(BooleanSupplier allowed) throws Exception {
+            public TouchReceipt tap(BooleanSupplier allowed) throws CommandException {
                 synchronized (injector) {
-                    if (injector.hasActiveGesture(displayId) || !allowed.getAsBoolean()) return false;
+                    if (injector.hasActiveGesture(displayId) || !allowed.getAsBoolean()) return null;
                     return injector.tap(displayId, 0, x, y, DEFAULT_TAP_MS, session.id, null);
                 }
             }
@@ -886,9 +892,9 @@ public final class DeviceService implements Watchdog.Host {
         int pointer = pointerId(request);
         checkInjectable(request, displayId);
         long downSeq = sequencer.latest();
-        boolean delivered = injector.swipe(displayId, pointer, new TouchPath(xs, ys), duration, holdStart, holdEnd,
+        TouchReceipt receipt = injector.swipe(displayId, pointer, new TouchPath(xs, ys), duration, holdStart, holdEnd,
                 session.id, inputTargetUid(displayId));
-        JSONObject out = inputResult(request, displayId, delivered);
+        JSONObject out = inputResult(request, displayId, receipt);
         out.put("down_seq", downSeq);
         return out;
     }
@@ -924,8 +930,8 @@ public final class DeviceService implements Watchdog.Host {
             x = (float) request.getDouble("x");
             y = (float) request.getDouble("y");
         }
-        boolean delivered = injector.touch(displayId, code, pointer, x, y, session.id, targetUid);
-        return inputResult(request, displayId, delivered);
+        TouchReceipt receipt = injector.touch(displayId, code, pointer, x, y, session.id, targetUid);
+        return inputResult(request, displayId, receipt);
     }
 
     private synchronized JSONObject clipboard(JSONObject request) throws CommandException, JSONException {

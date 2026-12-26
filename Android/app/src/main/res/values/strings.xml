@@ -1093,6 +1093,8 @@
     <string name="error_locked_advice">解锁手机后再开始。运行期间不要锁屏，锁屏后点按到不了游戏。</string>
     <string name="error_asleep_title">手机已经息屏</string>
     <string name="error_asleep_advice">小助手已尝试自动点亮屏幕，但系统仍将其关闭。\n1. 点亮并解锁屏幕后再开始，避免合盖、放入口袋或开启强制息屏策略。\n2. 运行期间不要按电源键。\n3. 想关屏省电，在设置里打开「游戏就绪后关闭屏幕」。</string>
+    <string name="error_touch_release_title">未能确认触点已松开</string>
+    <string name="error_touch_release_advice">为避免重复点按，已停止本轮操作。等任务结束后重新启动任务。如果反复出现，请通过「反馈」提交本轮日志。</string>
     <string name="error_inject_title">系统拦截了模拟点按</string>
     <string name="error_inject_advice">请按手机品牌在「开发者选项」中开启对应开关，改完后重新启动 Shizuku 服务再重试：\n• 小米 / Redmi（MIUI / HyperOS）：开启「USB 调试（安全设置）」。\n• OPPO / 一加 / 真我（ColorOS / realme UI）：开启「禁止权限监控」；ColorOS 16.0.7 及以上改名为「禁用系统优化」，中文界面找不到时可临时切换英文，在 Developer options 最底部（Autofill 上方）开启 Disable system optimization（弹窗点最下面的 Turn on anyway），开启后再切回中文。\n• vivo / iQOO：如本机提供「USB 模拟点击」，将其开启。</string>
     <string name="error_interrupted_title">无法确认上次运行是否正常结束</string>

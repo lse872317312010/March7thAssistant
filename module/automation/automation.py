@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from .adb_input import AdbInput
 from .background_input import GameWindowLost
 from .screenshot import Screenshot
 from .debug_overlay import get_debug_overlay, DebugOverlay
@@ -1036,10 +1037,15 @@ class Automation(metaclass=SingletonMeta):
             raise ValueError(f"未知的动作类型： {action}")
 
         normalized_press_duration = max(0.0, float(press_duration or 0.0))
+        handler = getattr(self, "input_handler", None)
 
         for _ in range(cnt):
             if action == "click":
-                if normalized_press_duration > 0:
+                # PlayCoverInput 继承 AdbInput，但它的 tap 不支持指定时长。
+                if type(handler) is AdbInput and 0 < normalized_press_duration <= 10:
+                    pause_ctl.checkpoint()
+                    result = handler.timed_click(x, y, normalized_press_duration)
+                elif normalized_press_duration > 0:
                     if self.mouse_down(x, y) is False:
                         return False
                     try:
@@ -1056,8 +1062,15 @@ class Automation(metaclass=SingletonMeta):
                 if normalized_press_duration > 0:
                     time.sleep(normalized_press_duration)
             elif action == "up":
-                moved = self.mouse_move(x, y)
-                result = self.mouse_up()
+                if isinstance(handler, AdbInput):
+                    # 最后一次移动遇到暂停、停止或异常，仍需释放持有的触点。
+                    try:
+                        moved = self.mouse_move(x, y)
+                    finally:
+                        result = handler.mouse_up()
+                else:
+                    moved = self.mouse_move(x, y)
+                    result = self.mouse_up()
                 if moved is False:
                     return False
             elif action == "move":

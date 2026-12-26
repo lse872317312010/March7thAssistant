@@ -10,10 +10,12 @@ def same_display_frames(previous, current):
     """核对控件的两次设备采样必须不同，而且都在最近一次迁屏或唤醒之后。"""
     current_info = getattr(current.image, "info", {})
     sequence = current_info.get("adb_frame_seq")
-    if sequence is None:
-        return True
     old_sequence = getattr(previous.image, "info", {}).get("adb_frame_seq")
-    return old_sequence is not None and current_info["adb_input_floor"] <= old_sequence < sequence
+    if sequence is None and old_sequence is None:
+        return True
+    floor = current_info.get("adb_input_floor")
+    return (type(old_sequence) is int and type(sequence) is int and type(floor) is int
+            and 0 <= floor <= old_sequence < sequence)
 
 
 def action_target(frame, action):

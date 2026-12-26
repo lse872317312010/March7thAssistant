@@ -253,10 +253,11 @@ class SdkExitRecovery:
                         or task.get("display_id") != controller.display_id or task.get("visible") is not True
                         or task.get("top_activity") != activity or dog.get("pid", -1) <= 0):
                     return
-                # SDK 静止时可以没有新 buffer；每次重取当前画面，原窗口由设备端再次复核。
+                # 新协议已尝试关闭弹窗后，不能拿操作前缓存的弹窗再次点击。
+                strict = "touch_release_receipt" in controller.service_features()
                 minimum = max(self.last_seq, window.get("frame_seq", 0))
                 captured = controller._capture_virtual((0, 0, *RESOLUTION), False, deadline=active_deadline,
-                                                        min_seq=minimum, after_input=False)
+                                                        min_seq=minimum, after_input=strict and self.pending)
                 if not captured:
                     return
                 seq, image = captured
@@ -356,8 +357,19 @@ class SdkExitRecovery:
                         deadline_ms=device_ms + int(max(0, exit_deadline - received_at) * 1000),
                     )
                 report = response.get("recovery") or {}
+                if strict and (not isinstance(report, dict) or type(report.get("attempted")) is not bool
+                               or report.get("status") == "release_uncertain"):
+                    raise controller._unconfirmed_release("cancel_sdk_exit", "tap", "missing_recovery")
                 if report.get("attempted"):
-                    controller._input_ns = response["input_ns"]
+                    if strict or "release" in report:
+                        denied = report.get("error_code") == "inject_denied"
+                        if not (denied and report.get("release") == "none" and response.get("delivered") is False):
+                            controller._input_receipt("cancel_sdk_exit", "tap",
+                                                      dict(response, release=report.get("release")), strict=True)
+                        if denied:
+                            raise AdbError("inject_denied", tr("Android 拒绝触摸注入，请检查开发者选项中的「USB 调试（安全设置）」「禁止权限监控」等模拟点击相关开关是否开启"))
+                    else:
+                        controller._input_ns = response["input_ns"]
                     controller._min_seq = max(controller._min_seq, seq + 1)
                     if action_kind == "bilibili_privacy":
                         controller.log_info(f"检测到 B 服隐私政策提示，已尝试同意（{self.attempts}/3）")

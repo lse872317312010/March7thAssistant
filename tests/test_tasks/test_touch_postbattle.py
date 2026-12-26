@@ -107,6 +107,8 @@ class PostbattleGame:
         self.auto.screenshot_pos = (x, y, width, height)
         self.auto.screenshot_scale_factor = 1
         self.auto._last_screenshot_at = self.now - (16 if self.fault == "stale-popup" else 0)
+        # 模拟截图绕过 capture_frame，成功取帧时也要更新设备帧号，取消手势后才能再次定位。
+        self.auto.input_handler._controller._frame_seq += 1
         return self.auto.screenshot, self.auto.screenshot_pos, 1
 
     def recognize(self, pixels):

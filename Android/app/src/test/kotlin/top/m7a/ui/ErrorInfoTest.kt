@@ -12,6 +12,14 @@ import top.m7a.R
 
 class ErrorInfoTest {
     @Test
+    fun releaseWithoutConfirmationPointsToLogs() {
+        val info = checkNotNull(errorInfo("touch_release_uncertain", "Redmi", "Xiaomi", privilege = Privilege.SHIZUKU))
+        assertEquals(R.string.error_touch_release_title, info.title)
+        assertEquals(R.string.error_touch_release_advice, info.advice)
+        assertEquals(ErrorFix.LOGS, info.fix)
+    }
+
+    @Test
     fun android17AdviceIsLimitedToShizukuConnectionFailures() {
         for (code in listOf("service_start", "permission_unavailable", "shizuku_unsupported")) {
             assertEquals(R.string.shizuku_android17_advice, errorInfo(code, shizukuAndroid17Warning = true)!!.additionalAdvice)

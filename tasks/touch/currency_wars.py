@@ -3,6 +3,7 @@ import re
 from functools import cached_property
 
 from module.automation import auto
+from module.game.adb_transport import AdbError
 from module.logger import log
 from module.screen import screen
 from tasks.touch import currency_wars_ocr as recognition
@@ -541,7 +542,7 @@ class TouchCurrencyWars(CurrencyWars):
         except CurrencyWarsRecoverable as error:
             raise CurrencyWarsUnavailable(f"遭遇选择未完成，已保留现场：{error}") from error
 
-    def _tap_visible(self, locate, message):
+    def _tap_visible(self, locate, message, *, arrival=None, seconds=12):
         previous = None
 
         def stable(frame):
@@ -566,11 +567,24 @@ class TouchCurrencyWars(CurrencyWars):
             previous = None
             self._expect(stable, 12, message)
             x, y = previous[1]
-            if self._dispatch_input(auto.click_element, (x / 1920, y / 1080, 0, 0), "crop",
-                                    take_screenshot=False, need_ocr=False, mark_sent=mark_sent):
-                return
+            try:
+                delivered = self._dispatch_input(auto.click_element, (x / 1920, y / 1080, 0, 0), "crop",
+                                                 take_screenshot=False, need_ocr=False, mark_sent=mark_sent)
+            except (AdbError, TimeoutError) as error:
+                if not dispatched or (isinstance(error, AdbError)
+                                      and (error.touch_receipt is None or error.code == "inject_denied")):
+                    raise
+                log.warning(f"货币战争入口等待画面回执：{error}")
+                delivered = False
+            if delivered:
+                return self._expect(arrival, seconds, message) if arrival is not None else None
             if dispatched:
-                break
+                # 已尝试注入，后端返回 False 并不能证明游戏没有收到。只读新画面，不重发。
+                if arrival is not None:
+                    current = self._wait(arrival, seconds)
+                    if current is not None:
+                        return current
+                raise CurrencyWarsUnavailable(f"{message}（触屏输入回执不明，已保留现场，未重发）")
         raise CurrencyWarsUnavailable(message)
 
     def _guide_label(self, frame, *labels, area):
@@ -587,24 +601,27 @@ class TouchCurrencyWars(CurrencyWars):
                     return self.frame
                 log.info("公馆交互未确认，改由星际和平指南进入")
         screen.change_to("guide5", max_recursion=0, autotry=False)
-        self._tap_visible(
-            lambda f: self._guide_label(f, "货币战争", area=(0, 130, 950, 1050)),
-            "旷宇纷争中未找到货币战争",
-        )
 
         def participate(f):
             if f.has("货币战争", "入画奇航", area=(640, 140, 1920, 1060), contains=True):
                 return self._guide_label(f, "前往参与", area=(600, 140, 1920, 1060))
             return None
 
-        self._tap_visible(participate, "未确认货币战争详情和前往参与按钮")
-        frame = self._expect(lambda f: f.page == Page.HOME or self._world_interaction(f),
-                             25, "未识别到货币战争首页或朝露公馆交互提示")
+        self._tap_visible(
+            lambda f: self._guide_label(f, "货币战争", area=(0, 130, 950, 1050)),
+            "旷宇纷争中未确认货币战争详情", arrival=participate,
+        )
+        frame = self._tap_visible(
+            participate, "未确认前往参与并进入货币战争首页或朝露公馆",
+            arrival=lambda f: f.page == Page.HOME or self._world_interaction(f), seconds=25,
+        )
         return frame if frame.page == Page.HOME else self._enter_from_world()
 
     def _enter_from_world(self):
-        self._tap_visible(self._world_interaction, "未确认朝露公馆的货币战争交互提示")
-        return self._expect(lambda f: f.page == Page.HOME, 15, "未识别到货币战争首页")
+        return self._tap_visible(
+            self._world_interaction, "未确认从朝露公馆进入货币战争首页",
+            arrival=lambda f: f.page == Page.HOME, seconds=15,
+        )
 
     @staticmethod
     def _world_interaction(frame):

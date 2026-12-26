@@ -91,6 +91,8 @@ class ReceiptGame:
         self.engine.screenshot = frame.crop((x, y, x + width, y + height))
         self.engine.screenshot_pos = (x, y, width, height)
         self.engine.screenshot_scale_factor = 1
+        # 模拟截图绕过 capture_frame，成功取帧时也要更新设备帧号，取消手势后才能再次定位。
+        self.controller._frame_seq += 1
         return self.engine.screenshot, self.engine.screenshot_pos, 1
 
     def recognize(self):
@@ -181,6 +183,7 @@ def receipt_game(monkeypatch):
 
         engine.find_image_element = match
         controller = AdbGameController(cfg)
+        state.controller = controller
         controller._display_id = 87
         controller._poll_events = lambda *, force=False: None
 

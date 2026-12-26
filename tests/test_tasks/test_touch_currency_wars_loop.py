@@ -671,3 +671,48 @@ def test_equipment_uses_the_slots_beside_the_compact_recommend_button():
     for x, y in frame.equipped_centers:
         draw.rectangle((x / 1.5, (y - 26) / 1.5, (x + 24) / 1.5, (y + 26) / 1.5), fill="white")
     assert touch.TouchFrame(image, compact).equipment_full()
+
+
+@pytest.mark.parametrize("arrived", (False, True))
+@pytest.mark.parametrize("failure", ("false", "timeout", "cancel"))
+def test_world_entry_reconciles_missing_touch_receipt_without_replaying(monkeypatch, arrived, failure):
+    from module.automation.input_base import begin_input_dispatch
+    from tasks.weekly import currency_wars as shared
+
+    war = touch.TouchCurrencyWars()
+    image = Image.new("RGB", (1280, 720))
+    world = touch.TouchFrame(image, (Label("朝露公馆", (120, 50)), Label("货币战争", (1300, 600))))
+    home = touch.TouchFrame(image, ())
+    home.__dict__["page"] = Page.HOME
+    clock = [0.0]
+    clicks = []
+    monkeypatch.setattr(shared, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=lambda dt: clock.__setitem__(0, clock[0] + dt)))
+    monkeypatch.setattr(war, "_observe", lambda: home if arrived and clock[0] > 3 else world)
+    monkeypatch.setattr(touch.auto, "input_handler", SimpleNamespace(reports_dispatch=True))
+
+    def click(*args, **kwargs):
+        assert begin_input_dispatch(clock[0])
+        clicks.append(clock[0])
+        if failure == "timeout":
+            raise TimeoutError("触屏回执超时")
+        if failure == "cancel":
+            error = touch.AdbError("inject_failed", "手势已取消")
+            error.touch_receipt = {"release": "cancel", "input_ns": 100, "display_id": 9}
+            raise error
+        return False
+
+    monkeypatch.setattr(touch.auto, "click_element", click)
+    if arrived:
+        assert war._open_homepage(world) is home
+    else:
+        with pytest.raises(touch.CurrencyWarsUnavailable, match="回执不明"):
+            war._open_homepage(world)
+    assert len(clicks) == 1
+
+
+@pytest.mark.parametrize("bad_info", ({}, {"adb_frame_seq": 11}, {"adb_frame_seq": 11, "adb_input_floor": None}))
+def test_missing_device_frame_identity_cannot_confirm_a_previous_control(bad_info):
+    before = SimpleNamespace(image=SimpleNamespace(info={"adb_frame_seq": 10, "adb_input_floor": 0}))
+    current = SimpleNamespace(image=SimpleNamespace(info=bad_info))
+    assert not touch.same_display_frames(before, current)

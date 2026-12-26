@@ -313,6 +313,20 @@ def test_cdp_timed_click_reports_dispatch_result(failure):
     assert events == ["mousePressed", "mouseReleased"]
 
 
+def test_playcover_timed_click_preserves_hold_between_down_and_up(monkeypatch):
+    from module.automation.playcover_input import PlayCoverInput
+
+    events = []
+    controller = SimpleNamespace(send_input=lambda cmd, **args: events.append((cmd, args.get("action"))) or True)
+    automation = object.__new__(Automation)
+    automation.input_handler = PlayCoverInput(controller)
+    automation.mouse_down = automation.input_handler.mouse_down
+    automation.calculate_click_position = lambda *_: (100, 200)
+    monkeypatch.setattr("module.automation.automation.time.sleep", events.append)
+    assert automation.click_element_with_pos(None, press_duration=0.2)
+    assert events == [("touch", "down"), 0.2, ("touch", "up")]
+
+
 def test_timed_click_releases_even_if_interrupted_before_the_pause_checkpoint(monkeypatch):
     import module.automation.automation as module
 

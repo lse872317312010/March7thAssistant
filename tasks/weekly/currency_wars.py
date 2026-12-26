@@ -1,4 +1,5 @@
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from logging import DEBUG
@@ -13,7 +14,7 @@ import numpy as np
 
 from module.automation import auto
 from module.automation.automation import screenshot_retry_timeout
-from module.automation.input_base import GameWindowLost, input_wait_limit, observe_input_dispatch
+from module.automation.input_base import GameWindowLost, input_wait_limit, observe_input_dispatch, observe_touch_cancellation
 from module.config import cfg
 from module.config.platform import get_ui_profile
 from module.game.adb_transport import AdbError
@@ -184,10 +185,19 @@ class CurrencyWarsUnavailable(CurrencyWarsTerminalError):
     reason = "currencywars_unavailable"
 
 
+class CurrencyWarsTouchSessionError(CurrencyWarsUnavailable):
+    """必须结束当前触屏会话，保留 Android 入口需要的故障代码。"""
+
+    def __init__(self, error):
+        super().__init__(str(error))
+        self.code = error.code
+
+
 def _check_touch_session(error):
-    # ADB 已封锁本次输入会话，重试取帧或补发动作都不能确认上一个触点。
-    if isinstance(error, AdbError) and error.code == "touch_release_uncertain":
-        raise CurrencyWarsUnavailable(str(error)) from error
+    # 已失效的会话无法靠补点或重读恢复。只有单帧无效时仍可从同一会话获取新画面。
+    if isinstance(error, AdbError) and (error.code in {"touch_release_uncertain", "inject_denied", "disconnected"}
+                                        or error.code == "invalid_response" and not error.frame_only):
+        raise CurrencyWarsTouchSessionError(error) from error
 
 
 class CurrencyWarsPageBlocked(CurrencyWarsUnavailable):
@@ -521,6 +531,7 @@ class CurrencyWars:
             except CurrencyWarsError:
                 raise
             except Exception as error:
+                _check_touch_session(error)
                 log.debug(f"货币战争暂未读到当前状态：{error}")
             time.sleep(0.35)
         return None
@@ -646,7 +657,7 @@ class CurrencyWars:
         time.sleep(POINTER_SETTLE_SECONDS)
 
     def _action(self, frame, locate, send, after, message, *, seconds, attempts, retry_after=2.2,
-                track_control=True, same_view=None, until=None):
+                track_control=True, same_view=None, until=None, retry_cancelled=False):
         """用新画面确认控件稳定，按实际回执推进；只有原操作仍可确认时才重发。"""
         # 手机棋盘的一次整帧与局部 OCR 核对可用掉 4–7 秒，要给新帧复核和首次输入留出时间。
         if self.ui_profile == "touch_720" and frame.page in (
@@ -665,10 +676,15 @@ class CurrencyWars:
         stable_since = None
         sent = 0
         left_context = False
+        # 触屏后端在尝试注入后丢失回包时，只等待可验证的画面变化，不能再补点。
+        uncertain_input = False
         previous = frame
         try:
             previous_target = locate(frame)
+        except CurrencyWarsTerminalError:
+            raise
         except Exception as error:
+            _check_touch_session(error)
             log.debug(f"货币战争暂未读到操作目标：{error}")
             previous_target = None
         while time.monotonic() < deadline:
@@ -690,7 +706,7 @@ class CurrencyWars:
                                      and frame.action_context == (context[0], None, context[2]))
                     if not missing_stage:
                         left_context = True
-                target = locate(frame) if same_context and not left_context else None
+                target = locate(frame) if same_context and not left_context and not uncertain_input else None
                 stable = (target is not None and previous_target is not None
                           and (self.ui_profile != "touch_720" or same_display_frames(previous, frame))
                           and (not track_control
@@ -698,6 +714,7 @@ class CurrencyWars:
             except CurrencyWarsError:
                 raise
             except Exception as error:
+                _check_touch_session(error)
                 log.debug(f"货币战争暂未读到操作目标或回执：{error}")
                 target, stable = None, False
             if not stable:
@@ -707,9 +724,17 @@ class CurrencyWars:
             if (stable and sent < attempts and (until is None or now < deadline)
                     and (not sent or now - stable_since >= retry_after)):
                 dispatched = False
+                observed_dispatch = False
+                cancelled = False
+
+                def mark_cancelled():
+                    nonlocal cancelled
+                    cancelled = True
 
                 def mark_sent(dispatched_at=None):
-                    nonlocal sent, dispatched
+                    nonlocal sent, dispatched, observed_dispatch
+                    # 旧后端会在调用前预记尝试。只有派发观察器带回的时间能证明实际尝试过注入。
+                    observed_dispatch |= dispatched_at is not None
                     now = time.monotonic() if dispatched_at is None else dispatched_at
                     if now >= deadline:
                         raise CurrencyWarsActionUnready("已到达当前操作时限")
@@ -720,16 +745,24 @@ class CurrencyWars:
 
                 try:
                     input_end = min(deadline, self.deadline) if self.deadline is not None else deadline
-                    with input_wait_limit(input_end - time.monotonic(), deadline=input_end):
+                    cancellation = (observe_touch_cancellation(mark_cancelled)
+                                    if retry_cancelled and self.ui_profile == "touch_720" else nullcontext())
+                    with input_wait_limit(input_end - time.monotonic(), deadline=input_end), cancellation:
                         delivered = send(frame, *target, mark_sent=mark_sent)
                     if delivered is False and dispatched:
+                        uncertain_input = observed_dispatch and self.ui_profile == "touch_720"
                         log.debug("输入后端报告中断，继续核对画面回执")
                 except CurrencyWarsTerminalError:
                     raise
                 except Exception as error:
                     _check_touch_session(error)
+                    uncertain_input = dispatched and self.ui_profile == "touch_720"
                     state = "输入回执待核对" if dispatched else "暂未发送输入"
                     log.warning(f"货币战争{state}：{error}")
+                if uncertain_input and cancelled:
+                    # 仅允许明确取消的安全导航再次定位，操作前的画面不能参与两帧复核。
+                    uncertain_input = False
+                    target = None
                 if dispatched:
                     deadline = min(retry_end, action_end, time.monotonic() + seconds)
                 stable_since = None
@@ -738,17 +771,26 @@ class CurrencyWars:
         self._check_budget()
         remaining = min(receipt_grace, action_end - time.monotonic())
         if sent and remaining > 0:
-            recovered = self._wait(after, remaining) if until is None else self._wait(after, remaining, until=action_end)
+            # 迟到回执已单独留出宽限期，不能被 _wait 的 Android OCR 预算再放大一遍。
+            if self.ui_profile == "touch_720" and _is_android():
+                recovered = self._wait(after, remaining, until=min(action_end, time.monotonic() + remaining))
+            else:
+                recovered = self._wait(after, remaining) if until is None else self._wait(after, remaining, until=action_end)
             if recovered is not None:
                 return recovered
         self._check_budget()
         last = self.frame or frame
+        if uncertain_input:
+            # 普通 ReceiptTimeout 会被上层恢复或降级处理，仍可能再做一次同样的操作。
+            raise CurrencyWarsUnavailable(
+                f"{message}（触屏输入已尝试但回执不明，最后识别为{last.page.value}，已保留现场，未重发）"
+            )
         error = CurrencyWarsReceiptTimeout if sent else CurrencyWarsActionUnready
         raise error(f"{message}（最后识别为{last.page.value}，已尝试 {sent} 次）")
 
     def _click_to(self, frame, button, after, message, seconds=12, attempts=3, *,
                   retry_after=2.2, hold=CLICK_HOLD, track_control=True, before_click=None, same_view=None,
-                  until=None, on_delivered=None):
+                  until=None, on_delivered=None, retry_cancelled=False):
         def locate(f):
             return (target,) if (target := button(f)) is not None else None
 
@@ -760,7 +802,8 @@ class CurrencyWars:
 
         return self._action(frame, locate, send, after, message,
                             seconds=seconds, attempts=attempts, retry_after=retry_after,
-                            track_control=track_control, same_view=same_view, until=until)
+                            track_control=track_control, same_view=same_view, until=until,
+                            retry_cancelled=retry_cancelled)
 
     def _drag_to(self, frame, positions, after, message, *, seconds=8, attempts=3, track_control=True):
         page = frame.page
@@ -829,7 +872,7 @@ class CurrencyWars:
 
         return self._action(frame, lambda f: self._locate_game_action(f, "back"), escape,
                             lambda f: f.page == expected, "未确认返回货币战争菜单",
-                            seconds=10, attempts=3)
+                            seconds=10, attempts=3, retry_cancelled=True)
 
     @staticmethod
     def _at_world_entry(frame):
@@ -1267,6 +1310,7 @@ class CurrencyWars:
                 return self._click_to(
                     frame, lambda f: f.exit_dialog_close_point() if self._native_exit_prompt(f) else None,
                     lambda f: f.page in ACTIVE_PAGES, "未确认关闭退局提示并返回原局", seconds=12, attempts=2,
+                    retry_cancelled=True,
                 )
             return self._action(
                 frame, lambda f: () if self._native_exit_prompt(f) else None, self._send_recovery_escape,
@@ -1462,6 +1506,7 @@ class CurrencyWars:
             except CurrencyWarsTerminalError:
                 raise
             except Exception as error:
+                _check_touch_session(error)
                 log.warning(f"货币战争入口暂未推进（{attempt + 1}/{MAX_ENTRY_ATTEMPTS}）：{error}")
                 time.sleep(1)
                 frame = self._observe()
@@ -1814,7 +1859,7 @@ class CurrencyWars:
         return self._click_to(frame, lambda f: f.detail_dismiss_point(),
                               lambda f: f.page in (Page.BOARD, Page.BENCH_FULL) or f.page in PREP_OVERLAYS
                               or self._native_exit_prompt(f),
-                              "未退出角色详情", seconds=7)
+                              "未退出角色详情", seconds=7, retry_cancelled=True)
 
     def _landed_card(self, frame, slot):
         """本节点刚拖到这一格的卡可能还在落位动画中。读盘那帧取作拖动基准时，之后每帧都对不上而一直不拖，
@@ -6237,6 +6282,8 @@ class CurrencyWars:
         if not ready(frame):
             try:
                 frame = self._wait(lambda f: advanced(f) or ready(f), DANCE_CARD_SECONDS, until=end)
+            except CurrencyWarsTouchSessionError:
+                raise
             except CurrencyWarsUnavailable as error:
                 raise failure(f"读取候选时画面持续不可用：{error}") from error
             if frame is None:
@@ -6324,6 +6371,8 @@ class CurrencyWars:
                     break
             except CurrencyWarsActionUnready as error:
                 raise failure("选卡未派发，已到单次操作或弹窗处理时限") from error
+            except CurrencyWarsTouchSessionError:
+                raise
             except CurrencyWarsUnavailable as error:
                 raise failure(f"点选期间画面持续不可用：{error}") from error
             if not same_popup(frame):
@@ -6349,6 +6398,8 @@ class CurrencyWars:
                 seconds=DANCE_CONFIRM_SECONDS, attempts=1, same_view=same_popup,
                 before_click=record_confirm, until=step_end(DANCE_CONFIRM_SECONDS),
             )
+        except CurrencyWarsTouchSessionError:
+            raise
         except (CurrencyWarsRecoverable, CurrencyWarsUnavailable) as error:
             if confirm_dispatches:
                 message = "确认已派发但未转场"
@@ -6596,7 +6647,7 @@ class CurrencyWars:
 
     def _close_halo_detail(self, frame):
         return self._click_to(frame, lambda f: self._overlay_close_point(f, (1863, 65)), lambda f: f.page == Page.HALO,
-                              "未退出主角光环角色详情", seconds=8)
+                              "未退出主角光环角色详情", seconds=8, retry_cancelled=True)
 
     def _dismiss_event_overlay(self, frame, close, advanced, message):
         def same_overlay(f):
@@ -7305,6 +7356,7 @@ class CurrencyWars:
             except (CurrencyWarsTerminalError, CurrencyWarsRestartRequested):
                 raise
             except Exception as error:
+                _check_touch_session(error)
                 if before.page == Page.BOARD:
                     prepare_failures += 1
                 try:

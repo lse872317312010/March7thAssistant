@@ -17,6 +17,10 @@ class AdbInput(InputBase):
     def mouse_click(self, x, y):
         return self._controller.send_input("tap", x=float(x), y=float(y))
 
+    def timed_click(self, x, y, duration):
+        # 由设备完成整个按压，避免两次 RPC 之间调度停顿或丢失抬起回包。
+        return self._controller.send_input("tap", x=float(x), y=float(y), duration_ms=max(1, round(duration * 1000)))
+
     def mouse_down(self, x, y):
         return self._controller.send_input("touch", action="down", x=float(x), y=float(y))
 

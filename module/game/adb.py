@@ -458,7 +458,15 @@ class AdbGameController(GameControllerBase):
                         self._min_seq = previous_min
                 self._log_focus_recovery_report(report)
                 injection = report.get("injection") or {}
-                if any((injection.get(key) or "").startswith("inject_denied:") for key in ("down_error", "cancel_error")):
+                # 焦点恢复也会注入 DOWN。等待超时仍可能已按下，只有明确拒绝 DOWN 时可排除。
+                denied = str(injection.get("down_error")).startswith("inject_denied:")
+                if (report.get("attempted") and not denied
+                        and ("cancel_accepted" in injection or "down_accepted" in injection
+                             or "touch_release_receipt" in self.service_features())
+                        and (injection.get("cancel_accepted") is not True
+                             or injection.get("cancel_display_id") not in (None, self._display_id))):
+                    raise self._unconfirmed_release("recover_display_focus", "cancel", "focus_cancel_unconfirmed")
+                if denied or str(injection.get("cancel_error")).startswith("inject_denied:"):
                     raise AdbError("inject_denied", tr("Android 拒绝触摸注入，请检查开发者选项中的「USB 调试（安全设置）」「禁止权限监控」等模拟点击相关开关是否开启"))
                 if report.get("attempted"):
                     # 本次截图在恢复输入之前取得，交回任务前必须跨过新的帧边界。
@@ -966,6 +974,52 @@ class AdbGameController(GameControllerBase):
             self._failure = error
             raise
 
+    def _unconfirmed_release(self, command, action, reason):
+        # 即使终止时 release_all 再次运行，也不得对同一触点重发 UP。
+        self._pointer_down = False
+        if self._failure is None:
+            self._failure = AdbError("touch_release_uncertain", tr("Android 触点释放未确认，请结束当前会话后重试"))
+        self.log_warning(f"ADB 触点释放未确认：command={command} action={action} reason={reason} "
+                         f"display_id={self._display_id} frame_seq={self._frame_seq}")
+        return self._failure
+
+    def _input_receipt(self, command, action, response, *, strict):
+        """区分派发结果与清理回执。已取消的手势也可能改变了游戏画面。"""
+        delivered = response.get("delivered")
+        release = response.get("release")
+        terminal = command in ("tap", "swipe", "cancel_sdk_exit") or action == "up"
+        stamp = response.get("input_ns")
+        valid_stamp = type(stamp) is int and stamp > 0 and (self._input_ns is None or stamp >= self._input_ns)
+        if strict:
+            display = response.get("display_id")
+            expected = ("up" if terminal else None) if delivered is True else "cancel"
+            if (type(delivered) is not bool or release != expected or not valid_stamp
+                    or type(display) is not int or display != self._display_id):
+                raise self._unconfirmed_release(command, action, f"delivered={delivered} release={release} "
+                                                f"input_ns={stamp} display_id={display}")
+        elif type(delivered) is not bool or (delivered and self._display_id != 0 and not valid_stamp):
+            if action == "up":
+                return False  # 旧服务不确定的 UP 由 finally 锁定会话。
+            self._failure = AdbError("invalid_response", tr("ADB 设备端服务返回了无效的输入回执"))
+            raise self._failure
+
+        if self._display_id != 0 and valid_stamp:
+            self._input_ns = stamp
+            self._min_seq = max(self._min_seq, self._frame_seq + 1)
+        if not delivered:
+            self._invalidate_input_frame()
+            if release == "cancel":
+                from module.automation.input_base import record_touch_cancellation
+                self._pointer_down = False
+                if command != "cancel_sdk_exit":  # 弹窗清理不能给外层的游戏操作授予重试机会。
+                    record_touch_cancellation()
+                self.log_warning(f"ADB 手势已取消，等待新画面：command={command} action={action} "
+                                 f"display_id={self._display_id} frame_seq={self._frame_seq} input_ns={stamp}")
+            return False
+        if action == "down":
+            self._pointer_down = True
+        return True
+
     def send_input(self, command, *, timeout=4, **params):
         from module.automation.input_base import (
             input_deadline, input_deadline_reached, input_frame_sequence, record_input_dispatch,
@@ -989,6 +1043,8 @@ class AdbGameController(GameControllerBase):
                     raise self._failure
                 if self._display_id is None:
                     raise AdbError("no_display", tr("ADB 尚未准备游戏画面，请先启动游戏"))
+                if self._pointer_down and (command in ("tap", "swipe") or action == "down"):
+                    return rejected("pointer_already_down")
                 source_seq = input_frame_sequence.get()
                 self._poll_events(force=source_seq is not None)
                 if self._interactive is False and "auto_wake" in self.service_features():
@@ -1006,15 +1062,17 @@ class AdbGameController(GameControllerBase):
                 if self._display_id == 0 and not (self._landscape and self._emulator_game_has_focus()):
                     return rejected("game_not_focused")
             if command == "tap":
-                params["duration_ms"] = self._tap_ms
-                timeout += self._tap_ms / 1000
+                duration = params.setdefault("duration_ms", self._tap_ms)
+                if type(duration) is not int or not 0 <= duration <= 10000:
+                    raise ValueError("按压时长必须为 0 至 10000 毫秒")
+                timeout += duration / 1000
+            strict = command in ("tap", "swipe", "touch") and "touch_release_receipt" in self.service_features()
             release_confirmed = False
             attempted_at = None
             try:
                 if action == "up":
                     # SDK 迁移或手动登录期间也要允许结束已经按下的触点。
                     response, _ = self._service.request(command, display_id=self._display_id, **params)
-                    release_confirmed = response.get("delivered") is True
                 else:
                     pause_ctl.check_stop()
                     now = time.monotonic()
@@ -1022,7 +1080,17 @@ class AdbGameController(GameControllerBase):
                         return rejected("budget_expired")
                     attempted_at = now
                     response, _ = self._call(command, timeout=timeout, display_id=self._display_id, **params)
+                delivered = self._input_receipt(command, action, response, strict=strict or "release" in response)
+                release_confirmed = delivered or response.get("release") == "cancel"
+                return delivered or rejected("not_delivered", delivered=False)
             except AdbError as error:
+                if error.touch_receipt is not None:
+                    self._input_receipt(command, action, dict(error.touch_receipt, delivered=False), strict=True)
+                    release_confirmed = True  # 只确认已经取消，仍向上层报告原始异常。
+                    raise
+                if strict and (action == "up" or error.code in {"inject_failed", "internal"}):
+                    # 新协议的注入故障必须附带清理结果，缺失时不能默许下一次点击。
+                    raise self._unconfirmed_release(command, action, error.code) from error
                 # 这些回包来自设备注入前的检查。断线、回包丢失或手势中断仍须按可能已送达处理。
                 if error.code in _TEMPORARY_INPUT_ERRORS or error.code in ("device_asleep", "keyguard_locked"):
                     attempted_at = None
@@ -1047,15 +1115,7 @@ class AdbGameController(GameControllerBase):
                     # 也不允许在同一会话继续注入；close 后才能重新连接。
                     self._pointer_down = False
                     if not release_confirmed and self._failure is None:
-                        self._failure = AdbError("touch_release_uncertain", tr("Android 触点释放未确认，请结束当前会话后重试"))
-            if (action == "up" and not release_confirmed) or not response.get("delivered"):
-                return rejected("not_delivered", delivered=response.get("delivered"))
-            if action == "down":
-                self._pointer_down = True
-            if self._display_id != 0:
-                self._input_ns = response["input_ns"]
-                self._min_seq = max(self._min_seq, self._frame_seq + 1)
-            return True
+                        self._unconfirmed_release(command, action, "no_release_receipt")
 
     def capture_frame(self, crop=(0, 0, 1, 1), *, prefer_frame=True, fresh=False, health_deadline=None,
                       capture_deadline=None) -> FrameCapture:

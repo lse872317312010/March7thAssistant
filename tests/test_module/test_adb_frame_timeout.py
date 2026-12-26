@@ -216,3 +216,32 @@ def test_focus_recovery_logs_summary_before_large_evidence(frames):
     assert any("after SurfaceFlinger SurfaceView" in line for line in lines)
     assert controller.focus_recovery_epoch == 1
     assert controller._min_seq == 2
+
+
+@pytest.mark.parametrize("down,cancel,display,expected", [
+    (True, True, 42, "requested"), (True, False, 42, "touch_release_uncertain"),
+    (True, None, 42, "touch_release_uncertain"), (False, False, 42, "touch_release_uncertain"),
+    (True, True, 43, "touch_release_uncertain"), (None, False, 42, "inject_denied"),
+])
+def test_focus_recovery_requires_confirmed_cancellation(frames, down, cancel, display, expected):
+    controller = frames.controller
+    injection = dict(down_accepted=down, cancel_accepted=cancel, cancel_display_id=display)
+    if down is None:
+        injection["down_error"] = "inject_denied: permission"
+    controller._service.request.side_effect = [
+        ({"recovery": dict(status="prepared", attempt_id=12)}, b""),
+        ({"recovery": dict(attempted=True, status="requested", injection=injection)}, b""),
+    ]
+    snapshot = {"display_id": 42, "device_ms": 100000, "received_at": frames.now,
+                "watchdog": {"task": {"task_id": 7}}, "frame": {"seq": 1}}
+    if expected == "requested":
+        assert controller.recover_display_focus(snapshot, "frame_timeout", frames.now + 15) == "requested"
+    else:
+        with pytest.raises(AdbError) as error:
+            controller.recover_display_focus(snapshot, "frame_timeout", frames.now + 15)
+        assert error.value.code == expected
+        if expected == "touch_release_uncertain":
+            with pytest.raises(AdbError) as stopped:
+                controller.send_input("tap", x=20, y=30)
+            assert stopped.value is error.value
+    assert controller._service.request.call_count == 2

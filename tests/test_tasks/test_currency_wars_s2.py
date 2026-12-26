@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw
 import pytest
 
 from module.automation.automation import Automation
-from module.automation.input_base import begin_input_dispatch
+from module.automation.input_base import begin_input_dispatch, record_touch_cancellation
 from module.screen.screen import Screen
 from tasks.weekly import currency_wars as task
 from tasks.weekly import currency_wars_strategy as policy
@@ -13445,3 +13445,126 @@ def test_one_click_resumes_only_the_initial_live_game_and_shares_one_budget(monk
     else:
         assert not mobile.run_loop()
         assert deadlines == [None, None, None] and launches == [False, False] and war.wins == 2
+
+
+@pytest.mark.parametrize("failure", ("false", "exception", "cancel"))
+@pytest.mark.parametrize("late_receipt", (True, False))
+def test_uncertain_touch_dispatch_waits_for_visual_receipt_without_replaying(
+        world, monkeypatch, failure, late_receipt):
+    world.war.ui_profile = "touch_720"
+    world.auto.input_handler.reports_dispatch = True
+    pending = page(Page.CHOICE, choice="遭遇节点")
+    advanced = page(Page.BOARD, stage="1-3")
+    monkeypatch.setattr(task, "_is_android", lambda: True)
+
+    def send(state, point):
+        assert begin_input_dispatch(world.now[0])
+        if failure == "exception":
+            raise TimeoutError("设备回包丢失")
+        if failure == "cancel":
+            record_touch_cancellation()
+        return False
+
+    def capture(state):
+        if late_receipt and world.now[0] >= 32:
+            state.frame = advanced
+
+    state = drive(monkeypatch, world, pending, send, capture)
+
+    def choose():
+        return world.war._click_to(pending, lambda _: (960, 990), lambda f: f is advanced,
+                                   "选择后未转场", seconds=4, attempts=3)
+
+    if late_receipt:
+        assert choose() is advanced
+    else:
+        with pytest.raises(task.CurrencyWarsUnavailable, match="回执不明"):
+            choose()
+        # 4 秒在 Android 放宽至 29 秒，另留 15 秒观察，不再把宽限期放大至 45 秒。
+        assert 44 <= world.now[0] < 45
+    assert state.clicks == [(Page.CHOICE, (960, 990))]
+
+
+def test_touch_rejection_before_injection_still_allows_a_rechecked_input(world, monkeypatch):
+    world.war.ui_profile = "touch_720"
+    world.auto.input_handler.reports_dispatch = True
+    pending = page(Page.CHOICE, choice="遭遇节点")
+    advanced = page(Page.BOARD, stage="1-3")
+
+    def send(state, point):
+        if len(state.clicks) == 1:
+            return False
+        assert begin_input_dispatch(world.now[0])
+        state.frame = advanced
+        return True
+
+    state = drive(monkeypatch, world, pending, send)
+    assert world.war._click_to(pending, lambda _: (960, 990), lambda f: f is advanced,
+                               "选择后未转场", attempts=1) is advanced
+    assert len(state.clicks) == 2
+
+
+@pytest.mark.parametrize("source", ("entry", "predicate", "receipt"))
+def test_uncertain_touch_release_keeps_android_error_code_during_recovery(world, monkeypatch, source):
+    world.war.ui_profile = "touch_720"
+    initial = page(Page.HOME)
+    drive(monkeypatch, world, initial)
+    fail = Mock(side_effect=task.AdbError("touch_release_uncertain", "触点释放未确认"))
+    with pytest.raises(task.CurrencyWarsUnavailable, match="触点释放未确认") as caught:
+        if source == "entry":
+            monkeypatch.setattr(world.war, "_homepage", fail)
+            world.war._enter_with_recovery(initial, resume=False)
+        elif source == "predicate":
+            world.war._wait(fail, 12)
+        else:
+            world.war._click_to(initial, lambda _: (100, 100), fail, "确认失败")
+    assert caught.value.code == "touch_release_uncertain"
+    fail.assert_called_once()
+    world.auto.click_element_with_pos.assert_not_called()
+
+
+@pytest.mark.parametrize("code", ("touch_release_uncertain", "inject_denied", "disconnected", "invalid_response"))
+def test_touch_session_error_stops_with_device_code_while_a_bad_frame_can_recover(world, monkeypatch, code):
+    world.war.ui_profile = "touch_720"
+    board = page(Page.BOARD, stage="1-2")
+    raw = task.AdbError(code, "会话失效")
+    capture = Mock(side_effect=[task.AdbError("invalid_response", "丢弃旧帧", frame_only=True), board, raw, board])
+    monkeypatch.setattr(world.war, "_capture", capture)
+    assert world.war._observe() is board
+    with pytest.raises(task.CurrencyWarsUnavailable) as caught:
+        world.war._observe()
+    assert caught.value.code == code and caught.value.__cause__ is raw
+    assert capture.call_count == 3
+
+
+@pytest.mark.parametrize("outcome", ("cancel", "unknown", "late"))
+def test_touch_cancel_navigation_requires_rechecking_the_original_page(world, monkeypatch, outcome):
+    world.war.ui_profile = "touch_720"
+    world.auto.input_handler.reports_dispatch = True
+    pending = page(Page.DETAIL, stage="1-3", detail_dismiss_point=lambda: (961, 578))
+    advanced = page(Page.BOARD, stage="1-3")
+    captures = []
+
+    def send(state, point):
+        assert begin_input_dispatch(world.now[0])
+        if len(state.clicks) == 1:
+            if outcome != "unknown":
+                record_touch_cancellation()
+            return False
+        assert len(captures) >= 2
+        state.frame = advanced
+        return True
+
+    def capture(state):
+        if len(state.clicks) == 1:
+            captures.append(world.now[0])
+            if outcome == "late" and len(captures) == 2:
+                state.frame = advanced
+
+    state = drive(monkeypatch, world, pending, send, capture)
+    if outcome == "unknown":
+        with pytest.raises(task.CurrencyWarsUnavailable, match="回执不明"):
+            world.war._close_detail(pending)
+    else:
+        assert world.war._close_detail(pending) is advanced
+    assert len(state.clicks) == (2 if outcome == "cancel" else 1)
