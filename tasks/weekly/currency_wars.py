@@ -6809,11 +6809,11 @@ class CurrencyWars:
         actions = RESULT_ACTIONS if page == Page.MATCH_RESULT else (*RESULT_ACTIONS, "继续挑战")
         touch = self.ui_profile == "touch_720"
 
-        def accepted(f):
-            # Only an observed result returned by the actual transition predicate
-            # can renew the outer settlement deadline; raw OCR frames cannot.
+        def accepted(f, *, progress=True):
+            # A fallback control may be safe to try without proving a new section.
+            # Only positive advancement can renew the outer settlement deadline.
             if touch and not ending_saved_match and f.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
-                self._confirmed_touch_result = f
+                self._confirmed_touch_result = f if progress else None
             return f
 
         def result_button(f):
@@ -6862,6 +6862,7 @@ class CurrencyWars:
         before_buttons = before.result_buttons(button_area).intersection(actions)
         before_action = result_button(before).text
         pending_step = None
+        positive_step = None
 
         def target(f):
             button = result_button(f)
@@ -6869,18 +6870,21 @@ class CurrencyWars:
                 return button.point
 
         def next_result(f):
-            nonlocal pending_step
+            nonlocal pending_step, positive_step
+            positive_step = None
             if not ending_saved_match:
                 self._record_match_result(f)
             if f.page not in later:
                 pending_step = None
                 return False
             if f.page != before.page:
+                positive_step = f
                 return True
             if touch:
                 button = result_button(f)
                 if button and (button.text not in before_buttons or
                                f.page == Page.MATCH_RESULT and self._distinct_result_heading(before, f)):
+                    positive_step = f
                     return True
                 if button is None or button.text == before_action:
                     pending_step = None
@@ -6897,14 +6901,15 @@ class CurrencyWars:
                     and f.result_heading and f.result_heading != before.result_heading)
 
         try:
-            return accepted(self._click_to(frame, target, next_result,
-                                           "结算页未确认转场", seconds=16, attempts=2, retry_after=5))
+            advanced = self._click_to(frame, target, next_result,
+                                      "结算页未确认转场", seconds=16, attempts=2, retry_after=5)
+            return accepted(advanced, progress=advanced is positive_step)
         except CurrencyWarsRecoverable as error:
             if self.ui_profile != "touch_720" or ending_saved_match:
                 raise
             advanced = self._wait(next_result, 10)
             if advanced is not None:
-                return accepted(advanced)
+                return accepted(advanced, progress=advanced is positive_step)
             self.weekly_reward_pending = True
             raise CurrencyWarsUnavailable(f"{page.value}未确认翻页，已保留现场和已识别的胜负") from error
 

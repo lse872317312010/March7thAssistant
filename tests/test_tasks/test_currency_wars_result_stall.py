@@ -1,5 +1,6 @@
 """Deterministic result-page stall replay, no game input or device."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from tasks.weekly import currency_wars as shared
@@ -22,7 +23,7 @@ class Clock:
         self.paused_seconds += paused
 
 
-def frame(page=None, heading="对局评价", buttons=("下一页",)):
+def frame(page=None, heading="对局评价", buttons=("下一页",), *, sequence=None, floor=0):
     # Cache page/stage so a synthetic frame never invokes screenshot recognition.
     # Result headings, actions, and action_context use the production OCR model.
     page = shared.Page.MATCH_RESULT if page is None else page
@@ -32,7 +33,9 @@ def frame(page=None, heading="对局评价", buttons=("下一页",)):
         labels.append(shared.ui.Label("黑铁", (960, 770)))
     labels += [shared.ui.Label(button, (960 + i * 140, 950))
                for i, button in enumerate(buttons)]
-    f = shared.ui.Frame(None, tuple(labels))
+    image = None if sequence is None else SimpleNamespace(
+        info={"adb_frame_seq": sequence, "adb_input_floor": floor})
+    f = shared.ui.Frame(image, tuple(labels))
     f.page, f.stage = page, "1-1"
     return f
 
@@ -197,6 +200,80 @@ class ResultStallTest(unittest.TestCase):
         self.assertEqual(run.calls, 3)
         self.assertEqual(clock.wall, 178)
         self.assertFalse(run.weekly_reward_pending)
+
+    def test_touch_secondary_only_fallback_does_not_renew_deadline(self):
+        clock = Clock()
+        first = frame(buttons=("下一页", "返回货币战争"), sequence=70, floor=69)
+        missed1 = frame(buttons=("返回货币战争",), sequence=71, floor=69)
+        missed2 = frame(buttons=("返回货币战争",), sequence=72, floor=69)
+        restored = frame(buttons=("下一页", "返回货币战争"), sequence=73, floor=69)
+        run = ConfirmedReplay(clock, [
+            (40, 0, missed1, None), (49, 0, missed2, None),
+            (1, 0, restored, None), (1, 0, frame(shared.Page.HOME), None),
+        ])
+        with self.assertRaisesRegex(shared.CurrencyWarsUnavailable, "已保留现场"):
+            run.run(first)
+        self.assertEqual([accepted for _, accepted in run.observations], [False, True])
+        self.assertEqual(clock.wall, 90)
+        self.assertEqual(run.calls, 2)
+        self.assertTrue(run.result)
+        self.assertTrue(run.weekly_reward_pending)
+
+    def test_touch_secondary_only_fallback_keeps_retry_eligibility_not_receipt(self):
+        first = frame(buttons=("下一页", "返回货币战争"), sequence=70, floor=69)
+        missed1 = frame(buttons=("返回货币战争",), sequence=71, floor=69)
+        missed2 = frame(buttons=("返回货币战争",), sequence=72, floor=69)
+        run = ConfirmedReplay(Clock(), [(1, 0, missed1, None), (1, 0, missed2, None)])
+        self.assertIs(run._result_page(first), missed2)
+        self.assertEqual([accepted for _, accepted in run.observations], [False, True])
+        self.assertIsNone(getattr(run, "_confirmed_touch_result", None))
+
+    def test_touch_secondary_only_fallback_rejects_duplicate_and_old_display(self):
+        first = frame(buttons=("下一页", "返回货币战争"), sequence=70, floor=69)
+        missed = frame(buttons=("返回货币战争",), sequence=71, floor=69)
+        for stale in (
+            frame(buttons=("返回货币战争",), sequence=71, floor=69),
+            frame(buttons=("返回货币战争",), sequence=72, floor=72),
+            frame(buttons=("下一页", "返回货币战争"), sequence=72, floor=69),
+        ):
+            with self.subTest(metadata=stale.image.info, buttons=stale.result_buttons((520, 735, 1900, 1055))):
+                run = ConfirmedReplay(Clock(), [(1, 0, missed, None), (1, 0, stale, None)])
+                with self.assertRaisesRegex(shared.CurrencyWarsUnavailable, "已保留现场"):
+                    run._result_page(first)
+                self.assertEqual([accepted for _, accepted in run.observations], [False, False])
+                self.assertIsNone(getattr(run, "_confirmed_touch_result", None))
+                self.assertTrue(run.result)
+                self.assertTrue(run.weekly_reward_pending)
+
+    def test_touch_positive_new_control_gets_fresh_window(self):
+        clock = Clock()
+        first = frame(buttons=("下一页", "返回货币战争"), sequence=70, floor=69)
+        advanced = frame(buttons=("前往结算",), sequence=71, floor=69)
+        home = frame(shared.Page.HOME)
+        run = ConfirmedReplay(clock, [
+            (89, 0, advanced, None), (11, 0, advanced, None), (78, 0, home, None),
+        ])
+        self.assertIs(run.run(first), home)
+        self.assertEqual(clock.wall, 178)
+        self.assertFalse(run.weekly_reward_pending)
+        self.assertTrue(run.result)
+
+    def test_touch_delayed_secondary_fallback_is_not_progress(self):
+        first = frame(buttons=("下一页", "返回货币战争"), sequence=70, floor=69)
+        missed1 = frame(buttons=("返回货币战争",), sequence=71, floor=69)
+        missed2 = frame(buttons=("返回货币战争",), sequence=72, floor=69)
+        run = ConfirmedReplay(Clock(), [(1, 0, missed1, None), (1, 0, missed2, None)])
+        with patch.object(run, "_click_to", side_effect=shared.CurrencyWarsReceiptTimeout("late")):
+            self.assertIs(run._result_page(first), missed2)
+        self.assertIsNone(getattr(run, "_confirmed_touch_result", None))
+        self.assertEqual([accepted for _, accepted in run.observations], [False, True])
+
+    def test_touch_new_heading_with_known_secondary_is_positive_progress(self):
+        first = frame(buttons=("下一页", "返回货币战争"), sequence=70, floor=69)
+        advanced = frame(heading="职级提升", buttons=("返回货币战争",), sequence=71, floor=69)
+        run = ConfirmedReplay(Clock(), [(1, 0, advanced, None)])
+        self.assertIs(run._result_page(first), advanced)
+        self.assertIs(run._confirmed_touch_result, advanced)
 
     def test_touch_recovery_heading_restoration_is_not_receipt(self):
         clock = Clock()
