@@ -41,6 +41,28 @@ def test_startup_restores_saved_theme_or_defaults_to_system(startup_theme, windo
         './assets/logo/March7th.ico').pixmap(window.titleBar.iconLabel.size()).toImage()
 
 
+@pytest.fixture
+def christmas_with_regular_system_icon(christmas_day, monkeypatch):
+    from app.common.theme_assets import application_icon_path
+
+    christmas_day(24)
+    monkeypatch.setattr("app.main_window.runtime_icon_path", application_icon_path)
+
+
+@pytest.mark.parametrize('window', [
+    {'ui_theme': 'light'}, {'ui_theme': 'evernight', 'evernight_unlocked': True},
+], indirect=True)
+def test_christmas_splash_keeps_the_system_icon_untouched(christmas_with_regular_system_icon, window):
+    from app.common.theme_assets import application_icon_path
+
+    regular = Path(application_icon_path(window._evernight_active))
+    original = QIcon(str(regular)).pixmap(256, 256)
+    assert window.windowIcon().pixmap(256, 256).toImage() == original.toImage()
+    splash = window.splashScreen.icon().pixmap(256, 256).toImage()
+    assert splash != original.toImage()
+    assert splash == QIcon(str(regular.with_name('christmas.ico'))).pixmap(256, 256).toImage()
+
+
 def test_standalone_theme_card_saves_and_applies_regular_themes(qtbot, monkeypatch):
     from app.card.comboboxsettingcard2 import ComboBoxSettingCardTheme
 
@@ -59,6 +81,71 @@ def test_standalone_theme_card_saves_and_applies_regular_themes(qtbot, monkeypat
             assert isDarkTheme() is (mode == 'dark')
     finally:
         setTheme(previous)
+
+
+@pytest.mark.parametrize('window', [
+    {'test_tray': True, 'ui_theme': 'light'},
+    {'test_tray': True, 'ui_theme': 'evernight', 'evernight_unlocked': True},
+], indirect=True)
+def test_christmas_icons_roll_over_while_hidden(window, christmas_day):
+    from PySide6.QtWidgets import QApplication
+    from app.common.theme_assets import application_icon_path
+
+    window.hide()
+    native = int(window.winId())
+    original = Path(application_icon_path(window._evernight_active))
+    tray, label = window.tray_icon, window.titleBar.iconLabel
+    tooltip, menu = tray.toolTip(), tray.contextMenu()
+    path = original.with_name('christmas.ico')
+    assert QIcon(str(path)).availableSizes() == QIcon(str(original)).availableSizes()
+    icons = {}
+    for day in (23, 24, 25, 26, 27, 28):
+        christmas_day(day)
+        holiday = 24 <= day <= 27
+        expected_path = path if holiday and sys.platform == 'win32' else original
+        expected = QIcon(str(expected_path)).pixmap(32, 32).toImage()
+        for icon in window.windowIcon(), QApplication.windowIcon(), tray.icon():
+            assert icon.pixmap(32, 32).toImage() == expected
+        logo = QIcon(str(path if holiday else original)).pixmap(label.size())
+        assert label.pixmap().toImage() == logo.toImage()
+        assert not window.isVisible() and int(window.winId()) == native
+        assert tray.toolTip() == tooltip and tray.contextMenu() is menu
+        if sys.platform == 'win32':
+            from win32com.propsys import propsys, pscon
+            store = propsys.SHGetPropertyStoreForWindow(native)
+            resource = store.GetValue(pscon.PKEY_AppUserModel_RelaunchIconResource).GetValue()
+            assert resource == str(expected_path.resolve()) + ',0'
+            identity = store.GetValue(pscon.PKEY_AppUserModel_ID).GetValue()
+            assert icons.setdefault(holiday, identity) == identity
+    if sys.platform == 'win32':
+        assert icons[True] != icons[False]
+
+
+@pytest.mark.parametrize('evernight', [False, True])
+def test_holiday_icon_falls_back_for_missing_and_broken_ico(qtbot, evernight, tmp_path, monkeypatch):
+    from app.common import window_icon
+    from utils.holiday import HolidayKey
+
+    original = window_icon.application_icon_path(evernight)
+    base = Path(original).with_name('christmas.ico')
+    variant = base.with_name('christmas_example.ico')
+    image = base.read_bytes()
+    monkeypatch.setattr(window_icon, 'current_holiday_key', lambda: HolidayKey('christmas', 'example'))
+    monkeypatch.chdir(tmp_path)
+    base.parent.mkdir(parents=True)
+
+    def check(expected):
+        assert window_icon.in_app_icon_path(evernight) == expected
+        assert window_icon.runtime_icon_path(evernight) == (expected if sys.platform == 'win32' else original)
+
+    check(original)
+    variant.write_bytes(b'broken')
+    base.write_bytes(b'broken')
+    check(original)
+    base.write_bytes(image)
+    check(base.as_posix())
+    variant.write_bytes(image)
+    check(variant.as_posix())
 
 
 def test_theme_preferences_follow_system_only_in_auto_without_icon_refresh(window, qtbot, monkeypatch):
@@ -208,6 +295,34 @@ def test_taskbar_update_follows_the_visible_frame_when_retargeted_or_interrupted
     window.hide()
     update.assert_called_with('last')
     assert window._theme_transition is None
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows 主窗口消息')
+def test_hidden_christmas_art_rechecks_on_clock_change_resume_and_show(window, qtbot, monkeypatch):
+    from ctypes import addressof
+    from ctypes.wintypes import MSG
+    from datetime import datetime
+    from PySide6.QtWidgets import QApplication
+    from shiboken6 import VoidPtr
+    import win32con
+    from app.common import holiday
+
+    window.hide()
+    pom = window._evey_settings_decoration
+    assert pom.isHidden()
+    for message, state, day in ((win32con.WM_TIMECHANGE, 0, 24),
+                                (win32con.WM_POWERBROADCAST, win32con.PBT_APMRESUMEAUTOMATIC, 28)):
+        monkeypatch.setattr(holiday, '_local_now', lambda day=day: datetime(2026, 12, day))
+        msg = MSG(hWnd=int(window.winId()), message=message, wParam=state)
+        window.nativeEvent(b'windows_generic_MSG', VoidPtr(addressof(msg)))
+        qtbot.waitUntil(lambda: pom.isHidden() == (day == 28))
+        assert window.isHidden()
+    monkeypatch.setattr(holiday, '_local_now', lambda: datetime(2026, 12, 25))
+    window.show()
+    QApplication.processEvents()
+    assert pom.isVisible()
+    logo = window.titleBar.iconLabel
+    assert logo.pixmap().toImage() == QIcon('assets/logo/christmas.ico').pixmap(logo.size()).toImage()
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows 主窗口消息')
@@ -430,7 +545,7 @@ def test_sponsor_code_follows_theme(window, monkeypatch, theme, image):
 def test_evernight_information_notices_match_help_card(window):
     from PySide6.QtGui import QImage
     from PySide6.QtWidgets import QWidget
-    from app.common.design_tokens import EVERNIGHT_RED
+    from app.common.design_tokens import EVERNIGHT_LAVENDER, EVERNIGHT_RED
     from app.card.adb_setting_cards import _StatusRow
     from app.content.special_model import Check as Requirement
     from app.components.notice_bar import NoticeBar
@@ -455,7 +570,7 @@ def test_evernight_information_notices_match_help_card(window):
     strip = NoticeStrip(window)
     requirements = RequirementStrip(window)
     requirements.setChecks([Requirement('note', '游戏语言用简体中文')])
-    check = CheckItem(Check('push', 'info', '', '', ''), evernight=True, parent=window)
+    check = CheckItem(Check('push', 'info', '', '', 'setting:notification_enable'), evernight=True, parent=window)
     callout = CalloutView(Callout('info', (), ()), None, window)
     status = _StatusRow(window)
     bars = [NoticeBar(parent=window, accent=accent) for accent in (False, True)]
@@ -465,7 +580,8 @@ def test_evernight_information_notices_match_help_card(window):
         icon = widget.icon if widget in (callout, status) else widget.iconWidget
         image = icon.grab().toImage()
         scale = image.devicePixelRatio()
-        assert image.pixelColor(round(3 * scale), round(8 * scale)).name() == EVERNIGHT_RED
+        assert image.pixelColor(round(3 * scale), round(8 * scale)).name() == EVERNIGHT_LAVENDER
+    assert check.link.palette().color(QPalette.ColorRole.ButtonText).name() == EVERNIGHT_RED
 
     strip.setKind('warning', True)
     assert len({color.name() for color in background_samples(strip)}) == 1
@@ -477,11 +593,12 @@ def test_evernight_information_notices_match_help_card(window):
 
 
 @pytest.mark.parametrize('window', [{'evernight_unlocked': True, 'ui_theme': 'evernight'}], indirect=True)
-def test_floating_info_bar_follows_open_window_theme(window):
-    from qfluentwidgets import InfoBarPosition, setThemeColor, themeColor
-    from app.common.design_tokens import EVERNIGHT_RED, MARCH7TH_PINK
+def test_floating_info_bar_follows_open_window_theme(window, monkeypatch):
+    from qfluentwidgets import InfoBarPosition
+    from app.common.design_tokens import DARK, EVERNIGHT_LAVENDER, LIGHT_INFO_ICON
     from app.components.notice_bar import InfoBar
 
+    monkeypatch.setattr(cfg, 'set_value', cfg.config.__setitem__)
     bar = InfoBar.info('提示', '可以在设置中重新打开向导', duration=-1, position=InfoBarPosition.NONE, parent=window)
 
     def samples():
@@ -493,10 +610,11 @@ def test_floating_info_bar_follows_open_window_theme(window):
 
     left, right, icon = samples()
     assert left.red() > right.red() and right.blue() > left.blue()
-    assert icon == EVERNIGHT_RED
-    setThemeColor(MARCH7TH_PINK, save=False)
-    left, right, icon = samples()
-    assert left == right and icon == themeColor().name()
+    assert icon == EVERNIGHT_LAVENDER
+    for mode, color in (('dark', DARK.info), ('light', LIGHT_INFO_ICON)):
+        assert window.set_ui_theme(mode)
+        left, right, icon = samples()
+        assert left == right and icon == color
     bar.close()
 
 
@@ -657,3 +775,185 @@ def test_light_and_dark_themes_unify_fluent_accent_and_html(window, monkeypatch)
     assert not isDarkTheme()
     assert qconfig.get(qconfig.themeColor).name() == LIGHT.deep_pink
     assert run.grab().toImage().pixelColor(9, 7).name() == LIGHT.deep_pink
+
+
+@pytest.mark.parametrize('window', [{'ui_theme': 'light', 'evernight_unlocked': True, 'test_tray': True}],
+                         indirect=True)
+def test_holiday_dropdown_updates_all_artwork_live_and_independently_of_theme(window, qtbot, monkeypatch, christmas_day):
+    from PySide6.QtWidgets import QApplication
+    from app.common.theme_assets import application_icon_path
+    from utils.holiday import HOLIDAY_THEMES
+
+    monkeypatch.setattr(cfg, 'set_value', Mock(side_effect=lambda key, value: cfg.config.__setitem__(key, value)))
+    settings = window.settingInterface
+    theme_combo = settings.themeCard.comboBox
+    holiday_combo = settings.holidayThemeCard.comboBox
+    options = [(holiday_combo.itemData(i), holiday_combo.itemText(i)) for i in range(holiday_combo.count())]
+    assert options[:2] == [('auto', '跟随节日'), ('off', '关闭')]
+    assert options[2:] == [(theme.id, theme.name) for theme in HOLIDAY_THEMES]
+    assert ('christmas', '圣诞节') in options
+    assert holiday_combo.currentData() == 'auto'
+
+    settings.showCategory('about')
+    about_header = settings.pages['about'].host.aboutCard
+    greeting = window.homeInterface.greeting
+    crown = window._evey_title_decoration
+    pom = window._evey_settings_decoration
+    sidebar_btn = window.sidebar.button
+
+    # 基线：12 月 23 日（普通日）自动模式，日常外观
+    christmas_day(23)
+    QApplication.processEvents()
+    regular_icon = QIcon(application_icon_path(False)).pixmap(32, 32).toImage()
+    plain_greeting = greeting._surfaceImage()
+    plain_mascot = greeting.mascot._pixmap.toImage()
+    plain_sidebar = sidebar_btn.icon().pixmap(28, 28).toImage()
+    assert crown.isHidden() and pom.isHidden() and greeting.ornament.isHidden() and about_header.ornament.isHidden()
+    assert about_header.mascot.pose() == Mascot.FULL
+    assert window.titleBar.iconLabel.pixmap().toImage() == QIcon(
+        application_icon_path(False)).pixmap(window.titleBar.iconLabel.size()).toImage()
+
+    # 普通日手动指定「圣诞节」：即时生效，所有装饰/插画/图标同步更新
+    holiday_combo.setCurrentIndex(holiday_combo.findData('christmas'))
+    QApplication.processEvents()
+    assert cfg.config['ui_holiday_theme'] == 'christmas'
+    assert crown.isVisible() and pom.isVisible()
+    assert greeting.ornament.isVisible() and not about_header.ornament.isHidden()
+    assert greeting._surfaceImage() != plain_greeting
+    assert greeting.mascot._pixmap.toImage() != plain_mascot
+    assert about_header.mascot.pose() == Mascot.GIFT
+    assert sidebar_btn.icon().pixmap(28, 28).toImage() == QIcon(
+        './assets/app/images/christmas/light-flake.webp').pixmap(28, 28).toImage()
+    christmas_ico = Path(application_icon_path(False)).with_name('christmas.ico')
+    assert window.titleBar.iconLabel.pixmap().toImage() == QIcon(
+        str(christmas_ico)).pixmap(window.titleBar.iconLabel.size()).toImage()
+
+    # 圣诞外观与浅色 / 深色 / 长夜主题自由组合、互不覆盖
+    theme_combo.setCurrentIndex(theme_combo.findData('dark'))
+    QApplication.processEvents()
+    assert isDarkTheme() and holiday_combo.currentData() == 'christmas'
+    assert crown.isVisible() and pom.isVisible() and greeting.ornament.isVisible()
+    assert sidebar_btn.icon().pixmap(28, 28).toImage() == QIcon(
+        './assets/app/images/christmas/dark-flake.webp').pixmap(28, 28).toImage()
+    assert crown._holiday.toImage() == QPixmap('./assets/app/images/christmas/dark-crown.webp').toImage()
+
+    theme_combo.setCurrentIndex(theme_combo.findData('evernight'))
+    QApplication.processEvents()
+    assert window._evernight_active and holiday_combo.currentData() == 'christmas'
+    assert not settings.themeCard.eveyDecoration._holiday.isNull()
+    assert sidebar_btn.icon().pixmap(28, 28).toImage() == QIcon(
+        './assets/app/images/christmas/evernight-flake.webp').pixmap(28, 28).toImage()
+    evernight_xmas = Path(application_icon_path(True)).with_name('christmas.ico')
+    assert window.titleBar.iconLabel.pixmap().toImage() == QIcon(
+        str(evernight_xmas)).pixmap(window.titleBar.iconLabel.size()).toImage()
+
+    theme_combo.setCurrentIndex(theme_combo.findData('light'))
+    QApplication.processEvents()
+    assert not isDarkTheme() and not window._evernight_active and holiday_combo.currentData() == 'christmas'
+    assert sidebar_btn.icon().pixmap(28, 28).toImage() == QIcon(
+        './assets/app/images/christmas/light-flake.webp').pixmap(28, 28).toImage()
+
+    # 跨日到 12 月 28 日：手动指定圣诞节仍保持不变
+    christmas_day(28)
+    QApplication.processEvents()
+    assert crown.isVisible() and pom.isVisible() and greeting.ornament.isVisible()
+
+    # 切到 12 月 24 日并选择「关闭」：强制恢复日常外观，无残留装饰或动画
+    christmas_day(24)
+    QApplication.processEvents()
+    holiday_combo.setCurrentIndex(holiday_combo.findData('off'))
+    QApplication.processEvents()
+    assert cfg.config['ui_holiday_theme'] == 'off'
+    assert crown.isHidden() and pom.isHidden() and greeting.ornament.isHidden() and about_header.ornament.isHidden()
+    assert greeting._surfaceImage() == plain_greeting
+    assert greeting.mascot._pixmap.toImage() == plain_mascot
+    assert about_header.mascot.pose() == Mascot.FULL
+    assert sidebar_btn.icon().pixmap(28, 28).toImage() == plain_sidebar
+    assert window.titleBar.iconLabel.pixmap().toImage() == QIcon(
+        application_icon_path(False)).pixmap(window.titleBar.iconLabel.size()).toImage()
+    if sys.platform == 'win32':
+        assert window.windowIcon().pixmap(32, 32).toImage() == regular_icon
+        assert window.tray_icon.icon().pixmap(32, 32).toImage() == regular_icon
+
+    # 12 月 24 日切回「跟随节日」立即恢复圣诞，跨到 28 日自动退回日常
+    holiday_combo.setCurrentIndex(holiday_combo.findData('auto'))
+    QApplication.processEvents()
+    assert crown.isVisible() and greeting.ornament.isVisible()
+    christmas_day(28)
+    QApplication.processEvents()
+    assert crown.isHidden() and greeting.ornament.isHidden() and greeting._surfaceImage() == plain_greeting
+
+    # 切换界面语言：选项文案同步翻译且保留当前选择（「关闭」译为 Off 而非 Close）
+    holiday_combo.setCurrentIndex(holiday_combo.findData('off'))
+    switch_language(qtbot, window, 'en_US')
+    rebuilt_combo = window.settingInterface.holidayThemeCard.comboBox
+    assert [rebuilt_combo.itemText(i) for i in range(rebuilt_combo.count())] == ['Follow holidays', 'Off', 'Christmas']
+    assert rebuilt_combo.currentData() == 'off'
+
+
+@pytest.mark.full_window
+@pytest.mark.parametrize('saved_value,expected_data,expected_dec24', [
+    (None, 'auto', True),
+    ('unknown_future', 'auto', True),
+    ('off', 'off', False),
+    ('christmas', 'christmas', True),
+])
+def test_holiday_config_persistence_and_legacy_compatibility(
+        qtbot, monkeypatch, tmp_path, christmas_day, saved_value, expected_data, expected_dec24):
+    from app import main_window as module
+    from module.config.config import Config
+
+    path = tmp_path / 'config.yaml'
+    if saved_value is None:
+        path.write_text('ui_theme: light\n', encoding='utf-8')
+    else:
+        path.write_text(f'ui_theme: light\nui_holiday_theme: {saved_value}\n', encoding='utf-8')
+    isolated = Config.__new__(Config)
+    Config.__init__(isolated, 'assets/config/version.txt', cfg.example_path, str(path))
+    for name in ('config', 'config_path', 'yaml'):
+        monkeypatch.setattr(cfg, name, getattr(isolated, name))
+    monkeypatch.setattr('app.card.autostart_setting_card.AutostartSettingCard.refreshState', lambda *_: None)
+    monkeypatch.setattr('utils.uac_free.is_enabled', lambda: False)
+    monkeypatch.setattr('app.tools.adb_service.list_devices', lambda *_: [])
+    monkeypatch.setattr(module, 'checkThemeChange', lambda _: Mock())
+    monkeypatch.setattr(module, 'checkUpdate', lambda *a, **k: None)
+    monkeypatch.setattr(module, 'checkAnnouncement', lambda *a, **k: None)
+    monkeypatch.setattr(module, 'disclaimer', lambda *a, **k: None)
+    monkeypatch.setattr(module.MainWindow, 'initSystemTray', lambda self: setattr(self, '_tray_actions', [Mock() for _ in range(4)]))
+    monkeypatch.setattr(module.MainWindow, 'closeEvent', lambda self, event: event.accept())
+    monkeypatch.setattr(module.RunController, '_RunController__initShortcut', lambda _: None)
+    monkeypatch.setattr(module.RunController, '_migrate_legacy_schedule', lambda _: None)
+    monkeypatch.setattr(module.RunController, '_startScheduleTimer', lambda _: None)
+    monkeypatch.setattr(module.RunController, '_initOverlayMonitor', lambda _: None)
+
+    christmas_day(24)
+    win = module.MainWindow(start_minimized_to_tray=True)
+    qtbot.addWidget(win)
+    combo = win.settingInterface.holidayThemeCard.comboBox
+    assert combo.currentData() == expected_data
+    assert (not win._evey_title_decoration.isHidden()) is expected_dec24
+
+
+def test_holiday_dropdown_reverts_when_config_is_unwritable_and_applies_external_reload(window, monkeypatch, christmas_day):
+    from qfluentwidgets import InfoBar, InfoBarIcon
+    from module import notification
+
+    christmas_day(23)
+    combo = window.settingInterface.holidayThemeCard.comboBox
+    assert combo.currentData() == 'auto' and window._evey_title_decoration.isHidden()
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(cfg, 'writes_suspended', True)
+        combo.setCurrentIndex(combo.findData('christmas'))
+    bar = window.findChild(InfoBar, 'holidayThemeChangeError')
+    assert bar is not None and bar.icon == InfoBarIcon.ERROR
+    bar.close()
+    assert combo.currentData() == 'auto' and window._evey_title_decoration.isHidden()
+
+    # 外部配置文件热重载同步更新节日外观
+    monkeypatch.setattr(notification, 'init_notifiers', lambda: None)
+    monkeypatch.setattr(cfg, '_load_config', lambda *a, **kw: cfg.config.__setitem__('ui_holiday_theme', 'christmas'))
+    window.hide()
+    window._on_config_file_changed()
+    assert window.settingInterface.holidayThemeCard.comboBox.currentData() == 'christmas'
+    assert not window._evey_title_decoration.isHidden()

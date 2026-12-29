@@ -26,7 +26,7 @@ TOUCH_RESULT_TITLE = (570 / 1280, 235 / 720, 140 / 1280, 40 / 720)
 TOUCH_CLOSE_DIALOG = (300 / 1280, 235 / 720, 680 / 1280, 295 / 720)
 TOUCH_ERROR = (245 / 1280, 428 / 720, 790 / 1280, 36 / 720)
 CLIPBOARD_PROMPT = ("请求从剪切板粘贴", "请求从剪贴板粘贴")
-RESULTS = ("兑换成功", "兑换码已过期", "无效的兑换码", "兑换码已被使用")
+RESULTS = ("兑换成功", "兑换码已过期", "无效的兑换码", "兑换码已被使用", "已使用过同类型兑换码")
 
 
 def _wait_for_paste(touch):
@@ -226,10 +226,13 @@ def load_codes_from_url(urls: list[str]) -> list[dict]:
 
 
 def valid_codes_for_server(server: str, now: Optional[datetime.datetime] = None) -> List[str]:
-    """
-    返回指定服务器的未过期兑换码列表。
-    expires_at 使用 ISO 8601 格式；为 null 表示不过期。
-    """
+    """返回指定服务器的未过期兑换码列表。"""
+    codes, _ = query_valid_codes(server, now)
+    return codes
+
+
+def query_valid_codes(server: str, now: Optional[datetime.datetime] = None) -> tuple[List[str], bool]:
+    """返回未过期兑换码和是否回退到了内置列表。expires_at 为 null 表示不过期。"""
     url = [
         "https://m7a.top/assets/config/redemption_codes.json",
         "https://github.kotori.top/https://m7a.top/assets/config/redemption_codes.json",
@@ -238,9 +241,11 @@ def valid_codes_for_server(server: str, now: Optional[datetime.datetime] = None)
     path = "assets/config/redemption_codes.json"
     try:
         codes = load_codes_from_url(url)
+        used_builtin = False
     except Exception as e:
         log.warning(f"获取最新兑换码失败: {e}")
         codes = load_codes(path)
+        used_builtin = True
 
     if now is None:
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -263,7 +268,7 @@ def valid_codes_for_server(server: str, now: Optional[datetime.datetime] = None)
             dt = dt.replace(tzinfo=datetime.timezone.utc)
         if dt > now:
             res.append(c.get("code"))
-    return res
+    return res, used_builtin
 
 
 GLOBAL_USED_CODE_PREFIX = "global:"

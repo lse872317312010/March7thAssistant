@@ -1,7 +1,10 @@
 """帮助阅读器的字号、行高和配色。颜色跟随主题和长夜彩蛋，每次绘制或重建时重新取值。"""
+import sys
+
 from PySide6.QtGui import QColor, QFont
 from qfluentwidgets import getFont, isDarkTheme
 
+from app.common.fonts import mono_font_families
 from app.overview.style import accent, notice_colors, tone, with_alpha
 from app.pages.common import is_evernight
 
@@ -9,7 +12,15 @@ READING_WIDTH = 680
 BODY = 14
 SMALL = 13
 LINE = 1.75
-MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Microsoft YaHei UI", "Microsoft YaHei"]
+
+
+def _mono_families():
+    default = ["Menlo", "PingFang SC"] if sys.platform == "darwin" else [
+        "Cascadia Mono", "Consolas", "Microsoft YaHei UI", "Microsoft YaHei",
+    ]
+    return list(mono_font_families(default))
+
+
 CALLOUT_TONES = {"info": "info", "tip": "success", "warning": "warning", "danger": "error", "declaration": "neutral"}
 
 # 代码块在浅色和深色主题下都用深色底，和效果图一致。
@@ -24,7 +35,7 @@ def font(size=BODY, weight=QFont.Weight.Normal):
 
 def mono(size=SMALL):
     value = QFont()
-    value.setFamilies(MONO_FAMILIES)
+    value.setFamilies(_mono_families())
     value.setPixelSize(size)
     value.setStyleHint(QFont.StyleHint.Monospace)
     return value

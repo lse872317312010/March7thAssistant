@@ -1,7 +1,6 @@
 """从兑换入口注入关闭故障，导航、模板匹配和 ADB 输入沿用实际实现。"""
 import importlib
 from pathlib import Path
-from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -83,6 +82,8 @@ def closing(monkeypatch):
             engine.screenshot = frame.crop((x, y, x + w, y + h))
             engine.screenshot_pos = (x, y, w, h)
             engine.screenshot_scale_factor = 1
+            # 模拟截图绕过 capture_frame，成功取帧时也要更新设备帧号，取消手势后才能再次定位。
+            controller._frame_seq += 1
             return engine.screenshot, engine.screenshot_pos, 1
 
         def perform_ocr():
@@ -101,15 +102,9 @@ def closing(monkeypatch):
 
         engine.take_screenshot = capture
         engine.perform_ocr = perform_ocr
-        controller = object.__new__(AdbGameController)
-        controller._lock = RLock()
-        controller._pointer_down = False
-        controller._failure = None
-        controller._interactive = True
+        controller = AdbGameController(config)
         controller._display_id = 87
-        controller._tap_ms = 50
-        controller._frame_seq = controller._min_seq = 0
-        controller._poll_events = lambda: None
+        controller._poll_events = lambda *, force=False: None
 
         def available():
             if fault == "deadline-dispatch":

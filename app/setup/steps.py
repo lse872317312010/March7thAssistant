@@ -9,11 +9,13 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, Indet
                             ScrollArea, SimpleCardWidget, StrongBodyLabel, SubtitleLabel, TimePicker, setFont)
 
 from app.common.mascot import Mascot
+from app.common.notice import NoticeLevel
 from app.gacha.chips import Chip
 from app.overview.widgets import ElidedLabel, IconTile, LinkButton
 from app.pages import style
 from app.pages.common import Divider, NoticeStrip, bare_switch, icon_of, is_evernight, secondary
 from module.localization import tr
+from module.overview.run_data import Outcome
 from .widgets import CandidateRow, Choice, ElidedComboBox, FieldRow, Group, Notes, PowerTile, TaskTile
 
 
@@ -28,6 +30,9 @@ def mode_notes(value):
         "adb": (("check", tr("用数据线或网络连接手机、模拟器，手机屏幕可以照常使用")),
                 ("alert", tr("只支持清体力、每日实训、领取奖励和历战余响")),
                 ("alert", tr("需要安卓 10 以上、国服客户端，并打开 USB 调试"))),
+        "playcover": (("check", tr("在 Mac 上运行 iOS 版游戏，不占用鼠标，游戏窗口可以被遮挡")),
+                      ("alert", tr("实验性功能，只支持清体力、每日实训、领取奖励和历战余响")),
+                      ("alert", tr("需要支持 MaaTools 的 PlayCover 版本，任务期间游戏窗口不能最小化"))),
     }.get(value, ())
 
 
@@ -85,8 +90,8 @@ class Step(QWidget):
         self.leadLabel.setText(lead)
         self.leadLabel.setVisible(bool(lead))
 
-    def showError(self, text):
-        self.errorStrip.setKind("error", is_evernight())
+    def showError(self, text, level=NoticeLevel.ERROR):
+        self.errorStrip.setKind(level.value, is_evernight())
         self.errorStrip.setText(text)
         self.errorStrip.setVisible(bool(text))
         self.errorRow.setContentsMargins(0, 8 if text else 0, 28, 12 if text else 0)
@@ -95,8 +100,8 @@ class Step(QWidget):
         """每次走到这一步时调用。"""
 
     def leave(self):
-        """点「下一步」时保存。返回 (成功, 说明)。"""
-        return True, ""
+        """点「下一步」时保存，保留结果类型供提示条判级。"""
+        return Outcome(True)
 
     def pose(self):
         return Mascot.OK
@@ -106,10 +111,6 @@ class Step(QWidget):
 
     def nextEnabled(self):
         return True
-
-
-def outcome(result):
-    return result.ok, result.text
 
 
 class RunModeStep(Step):
@@ -159,7 +160,10 @@ class RunModeStep(Step):
             value = self.model.backend()
             card = self.cards.get(value)
             if card is None or not card.option.available:
-                value = next((v for v, c in self.cards.items() if c.option.available), value)
+                # 当前方式在这台电脑上不能用时，默认选第一个可用的正式方式，不替用户选实验性的 PlayCover。
+                available = [v for v, c in self.cards.items() if c.option.available]
+                stable = [v for v in available if not self.cards[v].option.experimental]
+                value = next(iter(stable or available), value)
             self._select(value)
 
     def value(self):
@@ -178,7 +182,7 @@ class RunModeStep(Step):
         return Mascot.CLOUD if self._value == "cloud" else Mascot.OK
 
     def leave(self):
-        return outcome(self.model.set_backend(self._value))
+        return self.model.set_backend(self._value)
 
 
 class LocalGame(QWidget):
@@ -322,7 +326,7 @@ class LocalGame(QWidget):
         item = self.model.inspect(path)
         problem = self.model.check_game(item.path)
         if problem:
-            self.missing.setKind("error", is_evernight())
+            self.missing.setKind("warning", is_evernight())
             self.missing.setText(problem)
             self.missing.show()
             return
@@ -338,8 +342,8 @@ class LocalGame(QWidget):
 
     def leave(self):
         if not self._path:
-            return True, ""
-        return outcome(self.model.set_game(self._path, self._epic))
+            return Outcome(True)
+        return self.model.set_game(self._path, self._epic)
 
 
 class CloudGame(QWidget):
@@ -351,7 +355,13 @@ class CloudGame(QWidget):
         self.browserCombo = ComboBox(self.group)
         self.browserCombo.setMinimumWidth(240)
         self.headlessSwitch = bare_switch(self.group)
-        self.group.addRow(FieldRow(tr("浏览器"), tr("集成浏览器会在第一次运行时自动下载，效果最好"), self.browserCombo, self.group))
+        from module.game.cloud_webkit import is_webkit_supported_platform
+        browser_note = (
+            tr("推荐选择系统内置（WebKit），无需额外下载；集成浏览器会在首次运行时自动下载")
+            if is_webkit_supported_platform()
+            else tr("集成浏览器会在第一次运行时自动下载，效果最好")
+        )
+        self.group.addRow(FieldRow(tr("浏览器"), browser_note, self.browserCombo, self.group))
         self.group.addRow(FieldRow(tr("无窗口运行"), tr("在后台运行，看不到画面；锄大地和模拟宇宙不支持"), self.headlessSwitch, self.group))
         self.noteTitle = StrongBodyLabel(tr("第一次运行"), self)
         self.notes = Notes(self)
@@ -387,7 +397,7 @@ class CloudGame(QWidget):
             widget.blockSignals(False)
 
     def leave(self):
-        return outcome(self.model.set_cloud(self.browserCombo.currentData(), self.headlessSwitch.isChecked()))
+        return self.model.set_cloud(self.browserCombo.currentData(), self.headlessSwitch.isChecked())
 
 
 class AndroidGame(QWidget):
@@ -419,11 +429,43 @@ class AndroidGame(QWidget):
         self.deviceCard.refreshIfNeeded()
 
     def leave(self):
-        return True, ""
+        return Outcome(True)
+
+
+class PlayCoverGame(QWidget):
+    """PlayCover 不需要选择游戏路径，这一步说明准备工作并做一次环境检查。"""
+
+    def __init__(self, step):
+        super().__init__(step.view)
+        from app.card.playcover_setting_cards import PlayCoverEnvironmentCard
+        from app.content.backend import block_while_running
+        self.environmentCard = PlayCoverEnvironmentCard(
+            blocker=lambda: block_while_running(step.dialog, tr("环境检查会连接游戏，请等任务结束后再检查")), parent=self)
+        self.notes = Notes(self)
+        self.notes.setNotes((("dot", tr("安装支持 MaaTools 的 PlayCover 版本（hguandl/PlayCover），在其中安装星穹铁道 iOS 版并手动登录一次")),
+                             ("dot", tr("在 PlayCover 中右键游戏 › 设置，开启 MaaTools，分辨率选 1280×720，关闭键位映射")),
+                             ("dot", tr("运行任务时会自动在后台启动游戏；国服和国际服都装了时，请先打开要运行的那一个"))))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(self.environmentCard)
+        layout.addSpacing(6)
+        layout.addWidget(self.notes)
+        layout.addStretch(1)
+        self._checked = False
+
+    def enter(self):
+        # 检查只读文件、最多连一次本机端口，几秒内完成；第一次进入时自动检查一次。
+        if not self._checked and not self.environmentCard.isBusy():
+            self._checked = True
+            self.environmentCard.start()
+
+    def leave(self):
+        return Outcome(True)
 
 
 class GameStep(Step):
-    PAGES = {"local": LocalGame, "cloud": CloudGame, "adb": AndroidGame}
+    PAGES = {"local": LocalGame, "cloud": CloudGame, "adb": AndroidGame, "playcover": PlayCoverGame}
 
     def __init__(self, dialog):
         super().__init__(dialog)
@@ -431,7 +473,8 @@ class GameStep(Step):
         self._backend = None
 
     def title(self):
-        return {"cloud": tr("准备云游戏"), "adb": tr("连接设备")}.get(self.model.backend(), tr("找到游戏"))
+        return {"cloud": tr("准备云游戏"), "adb": tr("连接设备"), "playcover": tr("准备 PlayCover")}.get(
+            self.model.backend(), tr("找到游戏"))
 
     def enter(self):
         self._backend = backend = self.model.backend()
@@ -439,6 +482,8 @@ class GameStep(Step):
             self.setHeading(tr("准备云游戏"), tr("云·星穹铁道在浏览器里运行，登录一次就能一直用。"))
         elif backend == "adb":
             self.setHeading(tr("连接设备"), tr("连接要运行游戏的手机或模拟器。"))
+        elif backend == "playcover":
+            self.setHeading(tr("准备 PlayCover"), tr("小助手通过 PlayCover 的 MaaTools 接口截图和点击，不需要选择游戏路径。"))
         else:
             self.setHeading(tr("游戏安装在哪里？"), tr("小助手需要知道 StarRail.exe 的位置，才能替你启动游戏。"))
         if backend not in self.pages:
@@ -577,7 +622,7 @@ class TasksStep(Step):
         return Mascot.SERIOUS
 
     def leave(self):
-        return outcome(self.model.save_tasks(self._draft & frozenset(self.tiles), self._instance))
+        return self.model.save_tasks(self._draft & frozenset(self.tiles), self._instance)
 
 
 class ScheduleStep(Step):
@@ -714,7 +759,7 @@ class ScheduleStep(Step):
         result = self.model.save_run_plan(self._draft)
         if result.ok:
             self._draft = None
-        return outcome(result)
+        return result
 
 
 class NotifyStep(Step):

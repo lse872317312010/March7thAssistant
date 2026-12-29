@@ -5,10 +5,12 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, DropDownPushButton, FluentIcon, IconWidget,
-                            InfoBar, PrimaryPushButton, PrimarySplitPushButton, RoundMenu,
+                            PrimaryPushButton, PrimarySplitPushButton, RoundMenu,
                             SearchLineEdit, SimpleCardWidget, StrongBodyLabel, SubtitleLabel, isDarkTheme)
 
+from app.common.notice import NoticeLevel
 from app.common.scroll_area import PageScrollArea
+from app.components.notice_bar import show_notice
 from app.overview.style import accent, brand, primary_button_qss, text_color, tone
 from app.overview.widgets import ElidedLabel, IconTile, LinkButton, TaskStatusPill
 from module.localization import tr
@@ -377,14 +379,30 @@ class TaskHeader(SideActions, SimpleCardWidget):
             row.setValue(values.get(row.key))
         self.fitWidth()  # 状态和进度行变了，宽版需要的宽度也跟着变
 
+    def openPresetMenu(self):
+        if self.presetButton is None or not self.presetButton.isEnabled():
+            return False
+        self.presetButton._showMenu()
+        return True
+
     def _toggled(self, enabled):
         if not self.model.set_enabled(self.task.id, enabled):
             self.refresh()
 
     def _run(self, action):
+        target = action or self.task.action
+        if target == "challenge" and self.model.can_run(self.task.id, action) and not self.model.enabled("challenge"):
+            show_notice(
+                NoticeLevel.WARNING,
+                tr("请先在下方启用混沌回忆、虚构叙事或末日幻影中的至少一个模式"),
+                title=tr("请至少启用一个模式"),
+                duration=3000,
+                parent=self.window_,
+            )
+            return
         if not self.model.run(self.task.id, action):
-            InfoBar.warning(tr("现在无法运行"), tr("当前运行方式不支持这项任务，或者已有任务正在运行"),
-                            duration=3000, parent=self.window_)
+            show_notice(NoticeLevel.WARNING, tr("当前运行方式不支持这项任务，或者已有任务正在运行"),
+                        title=tr("现在无法运行"), duration=3000, parent=self.window_)
 
 
 class ChecksCard(SimpleCardWidget):

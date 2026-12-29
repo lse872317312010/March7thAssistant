@@ -19,9 +19,12 @@ import androidx.compose.ui.unit.sp
 /** 外观设置。只影响界面，保存在界面自己的偏好里。 */
 enum class ThemeMode { SYSTEM, LIGHT, DARK, EVERNIGHT }
 
-/** Material 配色之外的品牌色和状态色。 */
+/** 跟随系统和长夜过场都已解析，和当前实际显示的配色同步。 */
+internal enum class DisplayMode { LIGHT, DARK, EVERNIGHT }
+
 @Immutable
 internal data class BrandColors(
+    val mode: DisplayMode,
     val card: Color,
     val heroStart: Color,
     val heroEnd: Color,
@@ -110,6 +113,7 @@ private val DarkScheme = darkColorScheme(
 )
 
 private val LightBrand = BrandColors(
+    mode = DisplayMode.LIGHT,
     card = Color.White,
     heroStart = Color(0xFFFFE0EB),
     heroEnd = Color(0xFFE2EDFF),
@@ -125,6 +129,7 @@ private val LightBrand = BrandColors(
 )
 
 private val DarkBrand = BrandColors(
+    mode = DisplayMode.DARK,
     card = Color(0xFF211B24),
     heroStart = Color(0xFF4B2139),
     heroEnd = Color(0xFF1F2F52),
@@ -155,6 +160,7 @@ private val EvernightScheme = DarkScheme.copy(
     error = Color(0xFFFF99A4),
 )
 private val EvernightBrand = DarkBrand.copy(
+    mode = DisplayMode.EVERNIGHT,
     heroStart = Color(0xFF1C1A2C),
     heroEnd = Color(0xFF321A2B),
     actionStart = EvernightRed,
@@ -166,6 +172,9 @@ private val EvernightBrand = DarkBrand.copy(
 
 internal val LocalEvernight = staticCompositionLocalOf { false }
 internal val LocalBrand = staticCompositionLocalOf { LightBrand }
+
+internal fun brandColors(dark: Boolean, evernight: Boolean) =
+    if (evernight) EvernightBrand else if (dark) DarkBrand else LightBrand
 
 private val Base = Typography()
 private val AppTypography = Typography(
@@ -192,9 +201,13 @@ private val AppShapes = Shapes(
 @Composable
 internal fun M7ATheme(dark: Boolean, appearance: Appearance, content: @Composable () -> Unit) {
     val evernight = appearance.evernightActive
-    val brand = if (evernight) EvernightBrand else if (dark) DarkBrand else LightBrand
+    val brand = brandColors(dark, evernight)
     val scheme = if (evernight) EvernightScheme else if (dark) DarkScheme else LightScheme
-    CompositionLocalProvider(LocalAppearance provides appearance, LocalEvernight provides evernight, LocalBrand provides brand) {
+    val holiday = rememberActiveHoliday(appearance.holidayTheme)
+    CompositionLocalProvider(
+        LocalAppearance provides appearance, LocalEvernight provides evernight, LocalBrand provides brand,
+        LocalHoliday provides holiday,
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             typography = AppTypography,

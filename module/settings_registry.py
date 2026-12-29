@@ -30,9 +30,13 @@ class Setting:
 
     role: str = 'card'
     doc: str = ''
+    # 只管字典配置里的这一项（例如 instance_names 里的历战余响），这个键的其余部分仍归它的主设置。
+    subkey: str = ''
 
     @property
     def id(self):
+        if self.subkey:
+            return f'{self.keys[0]}.{self.subkey}'
         return self.keys[0] if self.keys else (self.link_id or self.widget)
 
     @property
@@ -105,6 +109,8 @@ SETTINGS = (
     _plan('buildTargetUseUserInstanceWhenOnlyErosionAndOrnamentCard', '仅识别到侵蚀隧洞/饰品提取时使用自定义副本', 'power', 'instances',
         ('build_target_use_user_instance_when_only_erosion_and_ornament',)),
     _plan('', '启用历战余响', 'echo', 'header', ('echo_of_war_enable',), role='header', doc='doc:Reference#历战余响'),
+    _plan('echoInstanceCard', '历战余响副本', 'echo', 'instance', ('instance_names',), subkey='历战余响',
+        keywords=('周本', '副本名称'), doc='doc:Reference#历战余响'),
     _plan('echoStartDayCard', '周几开始执行历战余响', 'echo', 'schedule', ('echo_of_war_start_day_of_week',)),
     _plan('', '上次完成历战余响的时间', 'echo', 'header', ('echo_of_war_timestamp',),
         scope=Scope.STATE, role='state'),
@@ -170,6 +176,12 @@ SETTINGS = (
     _plan('weeklyDivergentTypeCard', '类别', 'universe', 'points', ('weekly_divergent_type',)),
     _plan('weeklyDivergentBonusEnableCard', '自动执行饰品提取', 'universe', 'points', ('weekly_divergent_bonus_enable',)),
     _plan('weeklyDivergentLevelCard', '难度等级', 'universe', 'points', ('weekly_divergent_level',)),
+    _plan('divergentGuideCard', '自动应用局内攻略', 'universe', 'points', ('divergent_guide_enable',)),
+    _plan('divergentGuideTeamCard', '使用推荐编队', 'universe', 'points', ('divergent_guide_use_team',)),
+    _plan('divergentNewCard', '优先选择未收集的卡片', 'universe', 'points', ('divergent_prefer_new',)),
+    _plan('divergentExpandedCard', '优先选择已展开的方程', 'universe', 'points', ('divergent_prefer_expanded',)),
+    _plan('divergentRecommendationCard', '优先选择推荐卡片', 'universe', 'points', ('divergent_prefer_recommended',)),
+    _plan('divergentQualityCard', '优先选择高品质卡片', 'universe', 'points', ('divergent_prefer_quality',)),
     _plan('stationPriorityCard', '站点优先级', 'universe', 'points',
         ('divergent_station_priority_enable', 'divergent_station_priority', 'divergent_station_disabled')),
     _plan('weeklyDivergentStableModeCard', '启用低性能兼容模式', 'universe', 'points', ('weekly_divergent_stable_mode',)),
@@ -210,23 +222,38 @@ SETTINGS = (
     _plan('fightAllowMemoryTokenCard', '获得翁法罗斯记忆代币', 'fight', 'rewards', ('fight_allow_memory_token',)),
 
     # 逐光捡金
+    _plan('challengePresetAutoSyncCard', '进入游戏时自动同步预设编队', 'challenge', 'presets',
+        ('challenge_preset_auto_sync_enable',),
+        keywords=('预设编队', '自动同步', '编队', '逐光捡金', '识别')),
+    _plan('challengePresetTeamsCard', '游戏内预设编队库', 'challenge', 'presets',
+        ('challenge_preset_teams', 'challenge_preset_sync_timestamp'),
+        state_keys=('challenge_preset_sync_timestamp',),
+        keywords=('预设编队', '编队', '逐光捡金', '配队', '秘技')),
     _plan('forgottenhallEnableCard', '启用混沌回忆', 'challenge', 'forgottenhall',
         ('forgottenhall_enable', 'forgottenhall_timestamp'), state_keys=('forgottenhall_timestamp',)),
     _plan('forgottenhallConfigCard', '混沌回忆配置', 'challenge', 'forgottenhall',
-        ('forgottenhall_level', 'forgottenhall_stellar_enable', 'forgottenhall_team1',
-         'forgottenhall_team2', 'forgottenhall_team3',)),
+        ('forgottenhall_level', 'forgottenhall_stellar_enable',
+         'forgottenhall_preset_enable', 'forgottenhall_preset_team1',
+         'forgottenhall_preset_team2', 'forgottenhall_preset_team3',
+         'forgottenhall_team1', 'forgottenhall_team2', 'forgottenhall_team3',)),
     _plan('purefictionEnableCard', '启用虚构叙事', 'challenge', 'purefiction',
         ('purefiction_enable', 'purefiction_timestamp'), state_keys=('purefiction_timestamp',)),
     _plan('purefictionConfigCard', '虚构叙事配置', 'challenge', 'purefiction',
-        ('purefiction_level', 'purefiction_stellar_enable', 'purefiction_team1',
-         'purefiction_team2', 'purefiction_team3',)),
+        ('purefiction_level', 'purefiction_stellar_enable',
+         'purefiction_preset_enable', 'purefiction_preset_team1',
+         'purefiction_preset_team2', 'purefiction_preset_team3',
+         'purefiction_team1', 'purefiction_team2', 'purefiction_team3',)),
     _plan('ApocalypticEnableCard', '启用末日幻影', 'challenge', 'apocalyptic',
         ('apocalyptic_enable', 'apocalyptic_timestamp'), state_keys=('apocalyptic_timestamp',)),
     _plan('ApocalypticConfigCard', '末日幻影配置', 'challenge', 'apocalyptic',
-        ('apocalyptic_level', 'apocalyptic_stellar_enable', 'apocalyptic_team1',
-         'apocalyptic_team2', 'apocalyptic_team3',)),
+        ('apocalyptic_level', 'apocalyptic_stellar_enable',
+         'apocalyptic_preset_enable', 'apocalyptic_preset_team1',
+         'apocalyptic_preset_team2', 'apocalyptic_preset_team3',
+         'apocalyptic_team1', 'apocalyptic_team2', 'apocalyptic_team3',)),
 
     # 专项任务
+    _plan('', '已领完', 'dreamland', 'header', ('dreamland_done_at',), scope=Scope.STATE, role='state'),
+    _plan('dreamlandSkipStoryCard', '跳过剧情', 'dreamland', 'options', ('dreamland_skip_story',)),
     _plan('', '已领完', 'kitchen', 'header', ('kitchen_done_at',), scope=Scope.STATE, role='state'),
     _plan('', '已领完', 'unknowable', 'header', ('unknowable_done_at',), scope=Scope.STATE, role='state'),
     _plan('unknowableModeCard', '玩法', 'unknowable', 'mode', ('unknowable_mode',)),
@@ -256,6 +283,10 @@ SETTINGS = (
     _global('overviewBackgroundCard', '问候区背景图', 'appearance', 'appearance', ('banner_path',)),
     _global('overviewMascotCard', '显示 Q 版小人', 'appearance', 'appearance', ('overview_show_mascot',)),
     _global('themeCard', '界面主题', 'appearance', 'appearance', ('ui_theme',)),
+    _global('holidayThemeCard', '节日限定外观', 'appearance', 'appearance', ('ui_holiday_theme',),
+            keywords=('节日', '节日主题', '圣诞节', '限定外观')),
+    _global('uiFontCard', '界面字体', 'appearance', 'appearance', ('ui_font',)),
+    _global('codeFontCard', '代码字体', 'appearance', 'appearance', ('code_font',)),
     _global('closeWindowActionCard', '关闭窗口时', 'appearance', 'window', ('close_window_action',)),
     _global('windowMemoryCard', '窗口记忆', 'appearance', 'window', ('window_memory',)),
 
@@ -295,6 +326,7 @@ SETTINGS = (
     _global('cloudGameUseMobileDataCard', '允许使用移动数据', 'run_mode', 'cloud', ('cloud_game_use_mobile_data',),
         keywords=('流量', '移动网络', 'Wi-Fi')),
     _global('cloudGameLoginTimeoutCard', '登录超时时间（分钟）', 'run_mode', 'cloud', ('cloud_game_login_timeout',)),
+    _global('playCoverEnvironmentCard', '环境检查', 'run_mode', 'playcover', keywords=('PlayCover', 'MaaTools', 'Mac')),
     _global('adbDeviceCard', 'Android 设备', 'run_mode', 'adb'),
     _global('adbGameClientCard', '游戏客户端', 'run_mode', 'adb', ('adb_game_client',),
         keywords=('云·星穹铁道', '云游戏', '官服', 'B 服', '国际服')),
@@ -363,8 +395,40 @@ SETTINGS = (
 )
 
 _BY_ID = {setting.id: setting for setting in SETTINGS}
-_BY_KEY = {key: setting for setting in SETTINGS for key in setting.keys}
+_BY_KEY = {key: setting for setting in SETTINGS if not setting.subkey for key in setting.keys}
+_PARTS = {key: {s.subkey: s for s in SETTINGS if s.subkey and s.keys[0] == key}
+          for key in {s.keys[0] for s in SETTINGS if s.subkey}}
 
 
 def find_setting(key: str) -> Setting | None:
     return _BY_ID.get(key) or _BY_KEY.get(key)
+
+
+def find_part(key: str, subkey) -> Setting | None:
+    """字典配置里单独登记的一项；没有单独登记的项由这个键的主设置管理。"""
+    return _PARTS.get(key, {}).get(subkey)
+
+
+def part_value(item: Setting, key: str, value):
+    """设置卡管理的那部分值：单项设置只看自己那一项，主设置不含已单独登记的项。"""
+    if item.subkey:
+        return value.get(item.subkey) if isinstance(value, dict) else None
+    parts = _PARTS.get(key)
+    if parts and isinstance(value, dict):
+        return {k: v for k, v in value.items() if k not in parts}
+    return value
+
+
+def merge_part(item: Setting, key: str, current, value):
+    """把 value 里这个设置管理的部分写进 current，其余部分保持 current 原样。"""
+    if item.subkey:
+        merged = dict(current) if isinstance(current, dict) else {}
+        if isinstance(value, dict) and item.subkey in value:
+            merged[item.subkey] = value[item.subkey]
+        else:
+            merged.pop(item.subkey, None)
+        return merged
+    parts = _PARTS.get(key)
+    if parts and isinstance(value, dict) and isinstance(current, dict):
+        return {**value, **{k: v for k, v in current.items() if k in parts}}
+    return value

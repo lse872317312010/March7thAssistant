@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QPushButton
 from qfluentwidgets import MessageBox
 
 from app import tools_interface as tools
+from app.common.notice import NoticeLevel
 from module import localization
 from tools.i18n import LOCALES
 
@@ -57,6 +58,7 @@ def test_grid_packs_all_visibility_combinations(toolbox):
     ("local", "pc_1080", None, "11111111"),
     ("cloud", "pc_1080", None, "11111111"),
     ("adb", "touch_720", None, "00011101"),
+    ("playcover", "touch_720", None, "00011001"),  # 与 ADB 相同，但没有兑换码
     ("cloud", "touch_720", None, "11110001"),
     ("local", "pc_1080", "invalid", "01111111"),
 ])
@@ -71,7 +73,7 @@ def test_backend_cards_and_groups(toolbox, backend, profile, error, visible):
     assert [not c.isHidden() for _, cards, _ in groups for c in cards] == [c == "1" for c in visible]
     assert [not label.isHidden() for label, cards, _ in groups] == [any(not c.isHidden() for c in cards)
                                                                     for _, cards, _ in groups]
-    assert page.gameScreenshotCard.button.isHidden() == (backend == "adb" or bool(error))
+    assert page.gameScreenshotCard.button.isHidden() == (backend in ("adb", "playcover") or bool(error))
     visibility = Visibility(backend=backend, touch=profile == "touch_720", windows=True,
                             invalid=bool(error), known_strategy=True, twin=False)
     for item in TOOLS:
@@ -205,6 +207,36 @@ def test_touch_mode_confirms_all_three_steps_before_starting(toolbox, monkeypatc
         else:
             config.set_value.assert_not_called()
             start.assert_not_called()
+
+
+@pytest.mark.skipif(tools.sys.platform != "win32", reason="触屏模式工具只在 Windows 上启用")
+@pytest.mark.parametrize(("failure", "level"), [
+    ("launch", NoticeLevel.ERROR),
+    ("copy", NoticeLevel.WARNING),
+    (None, NoticeLevel.SUCCESS),
+])
+def test_touch_tool_distinguishes_launch_and_copy_results(toolbox, monkeypatch, tmp_path, failure, level):
+    page, _ = toolbox
+    for name in ("game", "unlocker.exe"):
+        (tmp_path / name).touch()
+    monkeypatch.setattr(tools, "cfg", SimpleNamespace(
+        genshin_starRail_fps_unlocker_path=str(tmp_path), game_path=str(tmp_path / "game"),
+        genshin_starRail_fps_unlocker_allow=True,
+    ))
+    launch = Mock(side_effect=OSError("launch") if failure == "launch" else None)
+    copy = Mock(side_effect=tools.clipboard.ClipboardError("copy") if failure == "copy" else None)
+    notice = Mock()
+    monkeypatch.setattr(tools.subprocess, "Popen", launch)
+    monkeypatch.setattr(tools.clipboard, "copy", copy)
+    monkeypatch.setattr(tools, "show_notice", notice)
+    page.cloudTouchCard.button.click()
+    launch.assert_called_once()
+    assert copy.call_count == (0 if failure == "launch" else 1)
+    notice.assert_called_once()
+    assert notice.call_args.args[0] == level
+    assert notice.call_args.kwargs["duration"] == (5000 if failure else 2000)
+    if failure:
+        assert notice.call_args.args[1] == failure
 
 
 @pytest.mark.skipif(tools.sys.platform != "win32", reason="自动对话在 Windows 上运行")

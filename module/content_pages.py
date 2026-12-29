@@ -23,6 +23,7 @@ PAGES = (
     Page("run_mode", "运行方式", "setting", "FIF.CONNECT", "", (
         Group("header", "运行方式"),
         Group("local", "本地客户端"),
+        Group("playcover", "PlayCover"),
         Group("adb", "安卓设备"),
         # 安卓设备选了云·星穹铁道时，这一组接在安卓设备下面，只显示云 App 也用的几项。
         Group("cloud", "云·星穹铁道"),
@@ -90,6 +91,7 @@ PAGES = (
     )),
     Page("echo", "历战余响", "task", "UiIcon.CROWN", "每周", (
         Group("header", "加入完整运行"),
+        Group("instance", "打哪个"),
         Group("schedule", "执行时间"),
     )),
     Page("currencywars", "货币战争", "task", "UiIcon.COIN_STACK", "每周", (
@@ -103,6 +105,7 @@ PAGES = (
         Group("external", "模拟宇宙（外部工具，停止维护）", True),
     )),
     Page("challenge", "逐光捡金", "task", "UiIcon.TROPHY", "每周", (
+        Group("presets", "预设编队"),
         Group("forgottenhall", "混沌回忆"),
         Group("purefiction", "虚构叙事"),
         Group("apocalyptic", "末日幻影"),
@@ -112,6 +115,10 @@ PAGES = (
         Group("monthly", "每月兑换"),
         Group("materials", "资产处理"),
         Group("relics", "遗器清理", True),
+    )),
+    Page("dreamland", "二相乐园游梦记", "special", "UiIcon.SOUND_WAVE", "限时", (
+        Group("header", "领奖进度"),
+        Group("options", "活动选项"),
     )),
     Page("kitchen", "欢闹厨房", "special", "UiIcon.FOOD", "限时", (
         Group("header", "领奖进度"),

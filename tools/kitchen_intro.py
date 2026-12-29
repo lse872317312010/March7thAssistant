@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from tools.kitchen_controls import CookingAction, desktop_key, send_desktop_action
 from tools.kitchen import (
     FRIEND_INTRO_TITLE, ICE_CREAM_TRAY, MIXER_LABEL, PARFAIT, PREP_PLATE, GameUnavailable, _counter_parfaits,
     _finished_prep_recipe, _pink_area,
@@ -164,7 +165,7 @@ def _hold_mixer(hwnd):
     deadline = time.monotonic() + 5.5
     next_read = time.monotonic() + .45
     try:
-        if _send_input("press_key_down", "1") is False:
+        if send_desktop_action(_send_input, CookingAction.MIX, phase="down") is False:
             raise _PageActionUnconfirmed("搅拌教学按键未发送")
         while time.monotonic() < deadline:
             pause_ctl.check_stop()
@@ -179,7 +180,7 @@ def _hold_mixer(hwnd):
                 next_read = time.monotonic() + .40
             time.sleep(.05)
     finally:
-        auto.input_handler.press_key_up("1")
+        auto.input_handler.press_key_up(desktop_key(CookingAction.MIX))
     # 搅拌中途收到暂停：按键已松开，在这里等到恢复，然后要求重新识别。
     _hold_for_pause()
 

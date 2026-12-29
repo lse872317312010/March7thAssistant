@@ -1,10 +1,15 @@
 import os
+from pathlib import Path
 import subprocess
+import time
+import psutil
 import win32gui
+import win32process
 from typing import Optional
 from module.game.base import GameControllerBase
 from module.game.local import LocalGameController
 from utils.logger.logger import Logger
+from utils.pause import pause_ctl
 
 
 class LauncherController(GameControllerBase):
@@ -23,6 +28,14 @@ class LauncherController(GameControllerBase):
         if not os.path.exists(self.game_path):
             self.log_error(f"启动器路径不存在：{self.game_path}")
             return False
+
+        from utils.desktop_twin import in_desktop_twin
+        if in_desktop_twin():
+            from utils.desktop_twin import check_launcher_not_running_elsewhere
+            from utils.windows_session import process_session_id
+            check_launcher_not_running_elsewhere(
+                self.process_name, process_session_id(), executable=self.game_path
+            )
 
         game_folder = self.game_path.rpartition('\\')[0]
         args_str = f' {args.strip()}' if args else ''
@@ -53,17 +66,58 @@ class LauncherController(GameControllerBase):
     def stop_game(self) -> bool:
         """终止启动器"""
         try:
-            # os.system(f'taskkill /f /im {self.process_name}')
-            self.terminate_named_process(self.process_name)
+            proc_lower = (self.process_name or "").strip().lower()
+            exe = self.game_path if proc_lower in ("launcher", "launcher.exe") else None
+            self.terminate_named_process(self.process_name, executable=exe)
             self.log_info(f"启动器终止：{self.process_name}")
             return True
         except Exception as e:
             self.log_error(f"终止启动器时发生错误：{e}")
             return False
 
+    def get_process_id(self, hwnd: Optional[int] = None) -> Optional[int]:
+        """读取启动器窗口对应的进程 PID。"""
+        target = self.get_window_handle() if hwnd is None else hwnd
+        if not target:
+            return None
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(target)
+            return int(pid) if pid else None
+        except Exception:
+            return None
+
     def get_window_handle(self):
-        result = self.get_window_handles()
-        return result[0] if result else None
+        """定位属于配置启动器进程的可见窗口，避免误匹配同名浏览器或文件夹窗口。"""
+        candidates = self.get_window_handles()
+        if not candidates:
+            return None
+        expected_stem = Path(self.process_name).stem.casefold() if self.process_name else ""
+        if not expected_stem:
+            return candidates[0]
+        for hwnd in candidates:
+            try:
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                proc_stem = Path(psutil.Process(pid).name()).stem.casefold()
+            except (psutil.Error, OSError):
+                continue
+            if proc_stem == expected_stem:
+                return hwnd
+        return None
+
+    def wait_for_window(self, timeout: float = 30.0, poll_interval: float = 0.5) -> Optional[int]:
+        """等待启动器窗口出现（不强制切换到前台，暂停期间不计入超时）。"""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            before_pause = time.monotonic()
+            pause_ctl.checkpoint()
+            deadline += time.monotonic() - before_pause
+            hwnd = self.get_window_handle()
+            if hwnd:
+                return hwnd
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            time.sleep(min(poll_interval, remaining))
 
     def get_window_handles(self, window_names=None):
         """

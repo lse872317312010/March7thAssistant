@@ -115,9 +115,9 @@ final class InputInjector {
      *
      * @param action MotionEvent.ACTION_DOWN、ACTION_MOVE 或 ACTION_UP
      * @param targetUid 按下时指定目标。移动、抬起和取消沿用手势开始时的 UID。
-     * @return 事件是否派发到了窗口。移动或抬起失败时取消该屏上的手势。
+     * @return 分别报告事件派发和触点释放。
      */
-    boolean touch(int displayId, int action, int pointerId, float x, float y, int owner, Integer targetUid)
+    TouchReceipt touch(int displayId, int action, int pointerId, float x, float y, int owner, Integer targetUid)
             throws CommandException {
         synchronized (this) {
             requireOpen();
@@ -168,33 +168,28 @@ final class InputInjector {
                     eventAction = MotionEvent.ACTION_POINTER_UP | (index << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
                 }
             }
-            boolean delivered;
+            Touches gesture = touches;
+            int actionIndex = index;
+            TouchReceipt receipt;
             try {
-                MotionEvent event = buildEvent(touches, eventAction, index, now);
-                try {
-                    delivered = inject(event, displayId, touches.targetUid);
-                } finally {
-                    event.recycle();
-                }
-            } catch (CommandException | RuntimeException e) {
-                if (action == MotionEvent.ACTION_DOWN) {
+                receipt = TouchReceipt.send(action == MotionEvent.ACTION_DOWN, action == MotionEvent.ACTION_UP,
+                        displayId, () -> {
+                            MotionEvent event = buildEvent(gesture, eventAction, actionIndex, now);
+                            try {
+                                return inject(event, displayId, gesture.targetUid);
+                            } finally {
+                                event.recycle();
+                            }
+                        }, () -> cancelDisplay(displayId, gesture));
+            } catch (CommandException e) {
+                // 被明确拒绝的 DOWN 尚未派发，此时清除预登记的触点即可。
+                if (action == MotionEvent.ACTION_DOWN && displays.get(displayId) == touches) {
                     removePointer(displayId, touches, index);
-                } else {
-                    cancelDisplay(displayId, touches);
                 }
                 throw e;
             }
-            if (!delivered) {
-                if (action == MotionEvent.ACTION_DOWN) {
-                    removePointer(displayId, touches, index);
-                    throw new CommandException(Protocol.E_INJECT_FAILED,
-                            "no window accepted the touch on display " + displayId);
-                }
-                cancelDisplay(displayId, touches);
-            } else if (action == MotionEvent.ACTION_UP) {
-                removePointer(displayId, touches, index);
-            }
-            return delivered;
+            if (receipt == TouchReceipt.UP) removePointer(displayId, touches, index);
+            return receipt;
         }
     }
 
@@ -239,23 +234,23 @@ final class InputInjector {
     }
 
     /** 点按：按下，保持 durationMs，抬起。 */
-    boolean tap(int displayId, int pointerId, float x, float y, long durationMs, int owner, Integer targetUid)
-            throws CommandException, InterruptedException {
+    TouchReceipt tap(int displayId, int pointerId, float x, float y, long durationMs, int owner, Integer targetUid)
+            throws CommandException {
         touch(displayId, MotionEvent.ACTION_DOWN, pointerId, x, y, owner, targetUid);
         try {
             if (durationMs > 0) {
                 Thread.sleep(durationMs);
             }
         } catch (InterruptedException e) {
-            cancelPointerGesture(displayId, pointerId, owner);
-            throw e;
+            Thread.currentThread().interrupt();
+            throw TouchReceipt.cancel(() -> cancelPointerGesture(displayId, pointerId, owner)).failure(e, displayId);
         }
         return touch(displayId, MotionEvent.ACTION_UP, pointerId, x, y, owner, null);
     }
 
     /** 滑动：在起点按下，沿折线匀速移动 durationMs，在终点抬起；两端可以各停留一段时间。 */
-    boolean swipe(int displayId, int pointerId, TouchPath path, long durationMs, long holdStartMs, long holdEndMs,
-                  int owner, Integer targetUid) throws CommandException, InterruptedException {
+    TouchReceipt swipe(int displayId, int pointerId, TouchPath path, long durationMs, long holdStartMs, long holdEndMs,
+                       int owner, Integer targetUid) throws CommandException {
         float[] start = path.at(0);
         float[] end = path.at(1);
         touch(displayId, MotionEvent.ACTION_DOWN, pointerId, start[0], start[1], owner, targetUid);
@@ -270,47 +265,44 @@ final class InputInjector {
                     break;
                 }
                 float[] point = path.at((double) elapsed / durationMs);
-                if (!touch(displayId, MotionEvent.ACTION_MOVE, pointerId, point[0], point[1], owner, null)) {
-                    return false;
-                }
+                TouchReceipt move = touch(displayId, MotionEvent.ACTION_MOVE, pointerId, point[0], point[1], owner, null);
+                if (!move.delivered) return move;
                 Thread.sleep(Math.max(1, Math.min(MOVE_INTERVAL_MS, durationMs - elapsed)));
             }
-            if (!touch(displayId, MotionEvent.ACTION_MOVE, pointerId, end[0], end[1], owner, null)) {
-                return false;
-            }
+            TouchReceipt move = touch(displayId, MotionEvent.ACTION_MOVE, pointerId, end[0], end[1], owner, null);
+            if (!move.delivered) return move;
             if (holdEndMs > 0) {
                 Thread.sleep(holdEndMs);
             }
-        } catch (CommandException | InterruptedException | RuntimeException e) {
-            cancelPointerGesture(displayId, pointerId, owner);
-            throw e;
+        } catch (InterruptedException | RuntimeException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw TouchReceipt.cancel(() -> cancelPointerGesture(displayId, pointerId, owner)).failure(e, displayId);
         }
         return touch(displayId, MotionEvent.ACTION_UP, pointerId, end[0], end[1], owner, null);
     }
 
-    private synchronized void cancelPointerGesture(int displayId, int pointerId, int owner) {
+    private synchronized boolean cancelPointerGesture(int displayId, int pointerId, int owner) {
         Touches touches = displays.get(displayId);
         int index = touches == null ? -1 : touches.indexOf(pointerId);
-        if (index >= 0 && touches.pointers.get(index).owner == owner) {
-            cancelDisplay(displayId, touches);
-        }
+        return index >= 0 && touches.pointers.get(index).owner == owner && cancelDisplay(displayId, touches);
     }
 
-    private void cancelDisplay(int displayId, Touches touches) {
+    private boolean cancelDisplay(int displayId, Touches touches) {
         displays.remove(displayId);
-        sendCancel(displayId, touches);
+        return sendCancel(displayId, touches);
     }
 
-    private void sendCancel(int displayId, Touches touches) {
+    private boolean sendCancel(int displayId, Touches touches) {
         try {
             MotionEvent cancel = buildEvent(touches, MotionEvent.ACTION_CANCEL, 0, SystemClock.uptimeMillis());
             try {
-                inject(cancel, displayId, touches.targetUid);
+                return inject(cancel, displayId, touches.targetUid);
             } finally {
                 cancel.recycle();
             }
         } catch (CommandException | RuntimeException e) {
             Logger.w("cannot cancel gesture on display " + displayId, e);
+            return false;
         }
     }
 

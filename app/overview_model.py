@@ -1,12 +1,13 @@
 """总览页的 Qt 入口。由主窗口在运行页就绪后创建。"""
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
+from app.common.holiday import holiday_clock
 from app.common.signal_bus import signalBus
 from module.localization import tr
-from module.overview import plan
 from module.overview.snapshot import build_snapshot
 from module.overview.types import LiveRun
 from utils import runs
@@ -38,8 +39,11 @@ class OverviewModel(QObject):
         self.page.taskStarted.connect(self.request_refresh)
         self.page.taskFinished.connect(self.request_refresh)
         self.page.pauseStateChanged.connect(self.request_refresh)
+        if history := getattr(window, "runHistory", None):
+            history.changed.connect(self.request_refresh)
         signalBus.uiLanguageChanged.connect(self.request_refresh)
         self._minute = QTimer(self, interval=60_000)
+        self._minute.timeout.connect(holiday_clock().refresh)
         self._minute.timeout.connect(self.refresh)
         self._minute.start()
         self.refresh()
@@ -102,10 +106,15 @@ class OverviewModel(QObject):
         account = getattr(self.config, "bound_account", None)
         self.snapshot = build_snapshot(self.config, now=self.clock(), live=live,
                                        dismissed_result=self._dismissed_results.get(account))
+        greeting = self.snapshot.greeting
+        if greeting and any(button.id == "retry_run" for button in greeting.buttons):
+            history = getattr(self.window, "runHistory", None)
+            buttons = tuple(button for button in greeting.buttons if button.id != "retry_run" or
+                            (history and (entry := history.entry(button.target)) and history.retry_text(entry)))
+            self.snapshot = replace(self.snapshot, greeting=replace(greeting, buttons=buttons))
         accounts = getattr(self.window, "accountModel", None)
         if (accounts and self.snapshot.greeting and self.snapshot.greeting.state == "ready" and accounts.active()
                 and sum(a.rotate for a in accounts.accounts()) >= 2):
-            from dataclasses import replace
             from module.overview.types import Button
             greeting = self.snapshot.greeting
             self.snapshot = replace(self.snapshot, greeting=replace(greeting, buttons=(*greeting.buttons,
@@ -147,12 +156,11 @@ class OverviewModel(QObject):
             return self.start_task(action_id)
         return True
 
-    def retry_step(self, step_id):
-        if step_id not in plan.STEPS or step_id == "prepare":
-            return False
-        self.window._onStartTask({"program": "self", "args": "routine", "retry_step": step_id,
-                                  "name": tr(plan.STEP_NAMES[step_id])})
-        return True
+    def retry_run(self, run_id):
+        # 渲染后设备、账号或记录可能变化，点击时由历史页再次核对。
+        history = self.window.runHistory
+        entry = history.entry(run_id)
+        return entry is not None and history.retry(entry)
 
     def _control(self, stop):
         if not self.page.isTaskRunning():

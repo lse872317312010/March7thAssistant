@@ -1,6 +1,7 @@
 """原生接口的离线故障注入；不会注册应用或向本机发送通知。"""
 from contextlib import contextmanager, nullcontext
 import ctypes
+from datetime import date
 from pathlib import Path
 import sys
 import threading
@@ -10,7 +11,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from utils import windows_toast as toast
+from utils import christmas, holiday, windows_toast as toast
 
 
 class NativeObject:
@@ -222,6 +223,41 @@ def test_native_send_and_release(native):
     assert ET.fromstring(native.xml).find("./visual/binding/text").text == '标题 "<&$`😀'
     assert len(native.tag) == 16
     assert native.calls.count("setting") == 1
+
+
+@pytest.mark.parametrize("day", [23, 24, 25, 26, 27, 28])
+def test_notification_artwork_follows_send_date(native, monkeypatch, day):
+    monkeypatch.setattr(holiday, "date", SimpleNamespace(today=lambda: date(2026, 12, day)))
+    name = "assets/app/images/christmas/notification.png" if 24 <= day < 28 else "assets/screenshot/March7th.png"
+    assert holiday.notification_logo() == Path(name)
+    toast.send_toast("标题", "正文")
+    image = ET.fromstring(native.xml).find("./visual/binding/image")
+    assert image.get("src") == (toast._install_root() / name).as_uri()
+
+
+def test_notification_falls_back_to_regular_logo(monkeypatch, tmp_path):
+    monkeypatch.setattr(holiday, "date", SimpleNamespace(today=lambda: date(2026, 12, 24)))
+    assert holiday.notification_logo(tmp_path) == tmp_path / "assets/screenshot/March7th.png"
+
+
+@pytest.mark.parametrize("day,preference,festive", [
+    (24, "off", False),
+    (23, "christmas", True),
+    (28, "christmas", True),
+    (24, "auto", True),
+    (23, "auto", False),
+])
+def test_notification_artwork_respects_holiday_preference(native, monkeypatch, day, preference, festive):
+    from module.config import cfg
+
+    today = date(2026, 12, day)
+    monkeypatch.setattr(holiday, "date", SimpleNamespace(today=lambda: today))
+    monkeypatch.setitem(cfg.config, "ui_holiday_theme", preference)
+    name = "assets/app/images/christmas/notification.png" if festive else "assets/screenshot/March7th.png"
+    assert christmas.notification_logo(day=today) == holiday.notification_logo() == Path(name)
+    toast.send_toast("标题", "正文")
+    image = ET.fromstring(native.xml).find("./visual/binding/image")
+    assert image.get("src") == (toast._install_root() / name).as_uri()
 
 
 @pytest.mark.parametrize("setting, code", list(toast._SETTINGS.items()) + [(99, "windows_failed")])

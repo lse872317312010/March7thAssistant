@@ -18,6 +18,7 @@ from module.notification.notification import NotificationLevel
 from module.localization import get_raw_instance_names
 from tasks.base.base import Base
 from tasks.base.list_drag import drag_list
+from utils import paths
 from utils.image_utils import ImageUtils
 
 
@@ -102,22 +103,29 @@ class DefaultHandler(BuildTargetHandler):
     def collect(self) -> list[tuple[str, str]]:
         results = []
         page_crop = self.PAGE_CROP
-
-        for instance in self._iter_scroll_windows(page_crop, self._capture_items_in_window):
-            if not instance:
-                Base.send_notification_with_screenshot(
-                    "获取培养目标副本时出错，已提前返回当前已获取列表。\n详细情况请检查日志，如果持续出现错误可尝试切换识别方案", NotificationLevel.ERROR
-                )
-                break
-
-            validated = self._is_valid_instance(instance)
-            if validated:
-                log.debug(f"副本名称 {validated} 检验通过，加入目标列表")
-                results.append(validated)
-                if "饰品提取" in validated[0]:
+        incomplete = False
+        windows = iter(self._iter_scroll_windows(page_crop, self._capture_items_in_window))
+        try:
+            for instance in windows:
+                if not instance:
+                    incomplete = True
                     break
-            else:
-                log.warning(f"目标副本识别错误，{instance} 不在任何已知副本列表中")
+
+                validated = self._is_valid_instance(instance)
+                if validated:
+                    log.debug(f"副本名称 {validated} 检验通过，加入目标列表")
+                    results.append(validated)
+                    if "饰品提取" in validated[0]:
+                        break
+                else:
+                    log.warning(f"目标副本识别错误，{instance} 不在任何已知副本列表中")
+        finally:
+            if hasattr(windows, "close"):
+                windows.close()
+        if incomplete:
+            Base.send_notification_with_screenshot(
+                "获取培养目标副本时出错，已提前返回当前已获取列表。\n详细情况请检查日志，如果持续出现错误可尝试切换识别方案", NotificationLevel.ERROR
+            )
 
         return results
 
@@ -316,13 +324,20 @@ class DropHandler(BuildTargetHandler):
     def collect(self) -> list[tuple[str, str]]:
         results = []
         page_crop = self.PAGE_CROP
+        incomplete = False
+        windows = iter(self._iter_scroll_windows(page_crop, self._capture_items_in_window))
+        try:
+            for instance in windows:
+                if not instance:
+                    incomplete = True
+                    break
 
-        for instance in self._iter_scroll_windows(page_crop, self._capture_items_in_window):
-            if not instance:
-                Base.send_notification_with_screenshot("获取培养目标副本时出错，已提前返回当前已获取列表。\n详细情况请检查日志。", NotificationLevel.ERROR)
-                break
-
-            results.append(instance)
+                results.append(instance)
+        finally:
+            if hasattr(windows, "close"):
+                windows.close()
+        if incomplete:
+            Base.send_notification_with_screenshot("获取培养目标副本时出错，已提前返回当前已获取列表。\n详细情况请检查日志。", NotificationLevel.ERROR)
 
         return results
 
@@ -331,10 +346,7 @@ class DropHandler(BuildTargetHandler):
         if self._instance_drops:
             return self._instance_drops
 
-        if getattr(sys, "frozen", False):
-            file_path = os.path.join(os.path.dirname(sys.executable), "assets", "config", "instance_drops.json")
-        else:
-            file_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "assets", "config", "instance_drops.json")
+        file_path = str(paths.resource_dir() / "assets" / "config" / "instance_drops.json")
 
         try:
             with open(file_path, "r", encoding="utf-8") as f:

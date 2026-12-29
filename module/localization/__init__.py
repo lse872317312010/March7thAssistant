@@ -13,6 +13,8 @@ import os
 import re
 import sys
 
+from utils import paths
+
 PLURAL_SUFFIX = "|plural"  # tn() 复数形目录键后缀（tools.i18n 共用）
 
 _current_lang = "zh_CN"
@@ -26,10 +28,7 @@ _catalog_logged = set()
 # logger 就绪前记下的目录提示：{语言: (级别, 消息)}，由 flush_catalog_notices() 补写
 _pending_catalog_notices = {}
 
-if getattr(sys, 'frozen', False):
-    _locale_dir = os.path.join(os.path.dirname(sys.executable), "assets", "locales")
-else:
-    _locale_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "assets", "locales")
+_locale_dir = str(paths.resource_dir() / "assets" / "locales")
 
 # 简体转繁体转换器（OpenCC）缓存实例。
 # OpenCC 实例的构造/析构开销在百毫秒级（每次都要加载词库），而 convert() 是微秒级；
@@ -62,6 +61,8 @@ def _s2t(text: str):
 
 
 # cache for character names
+_character_names_cache_raw = None
+_character_names_cache_path = None
 _character_names_cache = None
 
 
@@ -316,6 +317,23 @@ def get_available_languages() -> dict:
     return available_languages()
 
 
+def get_raw_character_names() -> dict:
+    """Load raw Chinese character names from assets/config/character_names.json (no localization)."""
+    global _character_names_cache_raw, _character_names_cache_path
+    names_path = str(paths.resource_dir() / "assets" / "config" / "character_names.json")
+    if _character_names_cache_raw is None or _character_names_cache_path != names_path:
+        try:
+            if os.path.exists(names_path):
+                with open(names_path, 'r', encoding='utf-8') as f:
+                    _character_names_cache_raw = json.load(f)
+            else:
+                _character_names_cache_raw = {}
+        except Exception:
+            _character_names_cache_raw = {}
+        _character_names_cache_path = names_path
+    return dict(_character_names_cache_raw)
+
+
 def get_character_names(include_none: bool = False) -> dict:
     """
     Load character names from assets/config/character_names.json and wrap values with `tr()`.
@@ -324,20 +342,11 @@ def get_character_names(include_none: bool = False) -> dict:
     :param include_none: whether to include a 'None' -> '无' mapping
     :return: dict of character_key -> translated_name
     """
-    global _character_names_cache
-    if _character_names_cache is None:
-        if getattr(sys, 'frozen', False):
-            names_path = os.path.join(os.path.dirname(sys.executable), "assets", "config", "character_names.json")
-        else:
-            names_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "assets", "config", "character_names.json")
-        try:
-            if os.path.exists(names_path):
-                with open(names_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-            else:
-                data = {}
-        except Exception:
-            data = {}
+    global _character_names_cache, _character_names_cache_raw
+    names_path = str(paths.resource_dir() / "assets" / "config" / "character_names.json")
+    if _character_names_cache is None or _character_names_cache_path != names_path:
+        _character_names_cache_raw = None
+        data = get_raw_character_names()
 
         # Wrap values with tr() so they are localized at runtime
         try:
@@ -364,10 +373,7 @@ def get_raw_instance_names() -> dict:
     """Load raw instance names mapping from JSON file (no localization)."""
     global _instance_names_cache_raw
     if _instance_names_cache_raw is None:
-        if getattr(sys, 'frozen', False):
-            names_path = os.path.join(os.path.dirname(sys.executable), "assets", "config", "instance_names.json")
-        else:
-            names_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "assets", "config", "instance_names.json")
+        names_path = str(paths.resource_dir() / "assets" / "config" / "instance_names.json")
         try:
             if os.path.exists(names_path):
                 with open(names_path, 'r', encoding='utf-8') as f:

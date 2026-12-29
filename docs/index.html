@@ -22,7 +22,10 @@
   </script>
   <!-- 主题样式不阻塞首次绘制：先显示下方的加载占位，脚本（约 48 KB）到达前样式早已就绪 -->
   <link rel="stylesheet" href="/assets/docsify/theme-simple.css" media="print" onload="this.media='all'">
-  <noscript><link rel="stylesheet" href="/assets/docsify/theme-simple.css"></noscript>
+  <noscript>
+    <link rel="stylesheet" href="/assets/docsify/theme-simple.css">
+    <style>#app .boot { display: none; }</style>
+  </noscript>
   <style>
     /* 品牌配色与字体：必须写在主题样式之后，同为 :root 时后者生效 */
     :root {
@@ -107,6 +110,24 @@
     .markdown-section .not-found-links a:first-child { background: #c93a76; border-color: #c93a76; color: #fff; }
     .markdown-section .not-found-links a:hover { border-color: var(--theme-color); }
     .markdown-section .page-foot { margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--sidebar-border-color); font-size: .875rem; opacity: .8; }
+    /* GFM Alerts（> [!WARNING] 等）：与桌面端 NoticeStrip / 安卓端 Notice 保持同款圆角提示条风格 */
+    .markdown-section .m7a-alert { display: flex; align-items: flex-start; gap: 10px; margin: 1rem 0; padding: 11px 14px; border-radius: 8px; border: 1px solid var(--alert-border); background: var(--alert-bg); color: var(--base-color); }
+    .markdown-section .m7a-alert-icon { flex: none; width: 18px; height: 18px; margin-top: 3px; color: var(--alert-accent); display: inline-flex; align-items: center; justify-content: center; }
+    .markdown-section .m7a-alert-body { flex: 1; min-width: 0; }
+    .markdown-section .m7a-alert-body > :first-child { margin-top: 0; }
+    .markdown-section .m7a-alert-body > :last-child { margin-bottom: 0; }
+    .markdown-section .m7a-alert-note { --alert-bg: #eef6fd; --alert-border: rgba(0, 95, 184, .22); --alert-accent: #005fb8; }
+    .markdown-section .m7a-alert-tip { --alert-bg: #dff6dd; --alert-border: rgba(15, 123, 15, .22); --alert-accent: #0f7b0f; }
+    .markdown-section .m7a-alert-important { --alert-bg: #fcecf4; --alert-border: rgba(158, 36, 89, .22); --alert-accent: #c93a76; }
+    .markdown-section .m7a-alert-warning { --alert-bg: #fff4ce; --alert-border: rgba(157, 93, 0, .24); --alert-accent: #9d5d00; }
+    .markdown-section .m7a-alert-caution { --alert-bg: #fde7e9; --alert-border: rgba(196, 43, 28, .22); --alert-accent: #c42b1c; }
+    @media (prefers-color-scheme: dark) {
+      .markdown-section .m7a-alert-note { --alert-bg: rgba(153, 201, 255, .14); --alert-border: rgba(153, 201, 255, .26); --alert-accent: #99c9ff; }
+      .markdown-section .m7a-alert-tip { --alert-bg: rgba(108, 203, 95, .14); --alert-border: rgba(108, 203, 95, .26); --alert-accent: #6ccb5f; }
+      .markdown-section .m7a-alert-important { --alert-bg: rgba(245, 163, 199, .15); --alert-border: rgba(245, 163, 199, .28); --alert-accent: #ff8cc6; }
+      .markdown-section .m7a-alert-warning { --alert-bg: rgba(252, 225, 0, .14); --alert-border: rgba(252, 225, 0, .26); --alert-accent: #f5c262; }
+      .markdown-section .m7a-alert-caution { --alert-bg: rgba(255, 153, 164, .14); --alert-border: rgba(255, 153, 164, .26); --alert-accent: #ff99a4; }
+    }
 
     /* 加载占位：docsify 挂载时会整体替换 #app */
     .boot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; min-height: 80vh; color: #5f6688; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -114,6 +135,30 @@
     @keyframes boot { to { transform: translateY(-6px); } }
     @media (prefers-color-scheme: dark) { html { background: #1d1f20; } .boot { color: #9ea3a7; } }
     @media (prefers-reduced-motion: reduce) { .boot img { animation: none; } }
+
+    /* 圣诞头像沿用原图尺寸，目录和正文保持日常布局。 */
+    html.christmas .boot img, html.christmas .app-name-link img { content: var(--christmas-avatar, normal); }
+    /* 窄屏在菜单上方留白处放小冰枝，宽屏给 GitHub 右侧留出独立空间。 */
+    html.christmas nav.app-nav::after {
+      content: ""; position: absolute; bottom: calc(100% + 4px); right: -8px; width: 60px; height: 17px;
+      background: var(--christmas-crown, none) right top / contain no-repeat; pointer-events: none;
+    }
+    @media (min-width: 54em) {
+      html.christmas nav.app-nav { right: 152px; }
+      html.christmas nav.app-nav::after { bottom: auto; top: -16px; right: -144px; width: 128px; height: 36px; }
+    }
+    html.christmas .not-found picture { position: relative; display: block; width: 170px; margin: 0 auto; }
+    html.christmas .not-found .with-hat::after {
+      content: ""; position: absolute; top: -6%; left: 3.5%; width: 54%; aspect-ratio: 280/184;
+      background: url(/assets/app/images/christmas/hat.webp?v=1) center / contain no-repeat; pointer-events: none;
+    }
+    html.christmas .markdown-section .not-found {
+      background: var(--christmas-flake, none) calc(50% - 106px) 46px / 22px auto no-repeat,
+                  var(--christmas-flake, none) calc(50% + 110px) 128px / 16px auto no-repeat;
+    }
+    html.christmas .markdown-section .page-foot {
+      background: var(--christmas-flake, none) right .5rem top .125rem / 1rem 1rem no-repeat;
+    }
   </style>
 </head>
 
@@ -128,6 +173,7 @@
     </ul>
   </nav>
   <div id="app">
+    <noscript><p>文档站需要 JavaScript。也可以直接查看<a href="/assets/docs/Tutorial.md">使用教程原文</a>或<a href="/">返回官网</a>。</p></noscript>
     <div class="boot"><img src="/website/img/m7a-mark-120.webp" width="56" height="56" alt="">正在加载文档…</div>
   </div>
   <script>
@@ -148,6 +194,28 @@
         var renderTable = renderer.table;
         renderer.table = function (header, body) {
           return '<div class="table-scroll">' + renderTable.call(this, header, body) + '</div>';
+        };
+        var renderQuote = renderer.blockquote;
+        var alertIcons = {
+          note: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>',
+          tip: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>',
+          important: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>',
+          warning: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>',
+          caution: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>'
+        };
+        renderer.blockquote = function (quote) {
+          var m = /^\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:(<\/p>)|(?:<br\s*\/?>|\r?\n))/i.exec(quote);
+          if (m) {
+            var kind = m[1].toLowerCase();
+            var body = (m[2] ? quote.slice(m[0].length) : '<p>' + quote.slice(m[0].length)).trim();
+            body = body.replace(/^<p>\s*<\/p>\s*/i, '');
+            if (body) {
+              return '<div class="m7a-alert m7a-alert-' + kind + '" role="note">' +
+                '<span class="m7a-alert-icon" aria-hidden="true">' + alertIcons[kind] + '</span>' +
+                '<div class="m7a-alert-body">' + body + '</div></div>\n';
+            }
+          }
+          return renderQuote.call(this, quote);
         };
         return marked.setOptions({ renderer: renderer });
       },
@@ -174,6 +242,27 @@
         }
       ]
     }
+  </script>
+  <script type="module" fetchpriority="low">
+  // 三个静态入口用同一段日历判断，平日不请求节日资源。
+  const isChristmas = date => date.getMonth() === 11 && date.getDate() >= 24 && date.getDate() < 28;
+  let timer, theme;
+  function checkHoliday() {
+    const now = new Date();
+    const midnight = new Date(now).setHours(24, 0, 0, 0);
+    clearTimeout(timer);
+    timer = setTimeout(checkHoliday, Math.min(60000, midnight - now));
+    if (!theme && isChristmas(now)) {
+      theme = import('/website/holiday.js?v=9')
+        .then(module => module.start(isChristmas))
+        .catch(() => null); // 加载失败时沿用日常页面。
+    }
+    if (theme) theme.then(refresh => refresh?.());
+  }
+  window.addEventListener('pageshow', checkHoliday);
+  window.addEventListener('focus', checkHoliday);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkHoliday(); });
+  checkHoliday();
   </script>
   <script src="/assets/docsify/docsify.min.js"></script>
 </body>

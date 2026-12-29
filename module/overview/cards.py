@@ -1,7 +1,8 @@
 from pathlib import Path
 
 from module.connection_values import build_target_supported
-from module.localization import get_current_language, tr
+from module.instance_limits import ECHO
+from module.localization import get_current_language, get_raw_instance_names, tr
 from module.settings_registry import SETTINGS
 from module.task_catalog import step_page
 from utils.tasks import TASK_NAMES
@@ -52,9 +53,16 @@ def summary(key, cfg, touch=False):
             return tr("培养目标")
         name = cfg.instance_names.get(cfg.instance_type, "")
         return tr(name) if name else tr(cfg.instance_type)
-    if key in ("echo", "relic_cleanup"):
-        day = cfg.echo_of_war_start_day_of_week if key == "echo" else cfg.weekly_relic_cleanup_day_of_week
-        return tr("周{day}起执行").format(day=day)
+    if key == "echo":
+        # 开了培养目标时按培养目标选，所选副本只是后备。
+        when = tr("周{day}起执行").format(day=cfg.echo_of_war_start_day_of_week)
+        if cfg.build_target_enable and build_target_supported(cfg, touch=touch):
+            return f"{tr('培养目标')} · {when}"
+        name = (cfg.instance_names or {}).get(ECHO)
+        chosen = name != "无" and name in get_raw_instance_names().get(ECHO, {})
+        return f"{tr(name) if chosen else tr('未选择')} · {when}"
+    if key == "relic_cleanup":
+        return tr("周{day}起执行").format(day=cfg.weekly_relic_cleanup_day_of_week)
     if key == "weekly_currencywars":
         # 显示模式和职级难度，三种快捷配置正好在这两项上各不相同。
         from module.search.setting_text import CHOICES
@@ -128,9 +136,9 @@ REMOTE_SWITCHES = tuple(k for card in SETTINGS for k in card.keys
 
 def setup_check(config, backend, connection_error, is_file):
     if connection_error:
-        return Check("connection", "error", tr("游戏连接设置需要调整"), str(connection_error), "setting:control_backend")
+        return Check("connection", "warning", tr("游戏连接设置需要调整"), str(connection_error), "setting:control_backend")
     if backend == "local" and not (config.game_path and is_file(config.game_path)):
-        return Check("game_path", "error", tr("找不到本地游戏"), tr("选择游戏的可执行文件后即可开始。"), "setting:game_path")
+        return Check("game_path", "warning", tr("找不到本地游戏"), tr("选择游戏的可执行文件后即可开始。"), "setting:game_path")
     return None
 
 
@@ -143,7 +151,7 @@ def checks(config, now, setup, backend, last, schedule, *, schedule_available=Tr
         items.append(Check("schedule", "info", tr("没有可运行的定时计划"), tr("可以设置自动启动任务的时间。"),
                            "setting:scheduled_tasks"))
     hour = config.refresh_hour if isinstance(getattr(config, "bound_account", None), str) else 4
-    if (last and last.status in ("failed", "partial", "aborted") and backend == last.login_required
+    if (last and last.status in ("failed", "partial", "aborted", "timeout") and backend == last.login_required
             and backend in ("cloud", "local") and game_day(last.ended_at or last.started_at, hour) == game_day(now, hour)):
         cloud = backend == "cloud"
         items.append(Check("login", "warning", tr("上次运行需要登录"),

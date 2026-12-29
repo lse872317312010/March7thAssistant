@@ -9,8 +9,8 @@ internal object Json {
     fun encode(value: Any?): String = StringBuilder().also { write(it, value) }.toString()
 
     /** 整数解析为 Long，带小数点或指数的解析为 Double。格式不对时抛 IllegalArgumentException。 */
-    fun decode(text: String): Any? {
-        val parser = Parser(text)
+    fun decode(text: String, strict: Boolean = false): Any? {
+        val parser = Parser(text, strict)
         val value = parser.value()
         parser.skipSpace()
         require(parser.done) { "JSON 末尾有多余内容" }
@@ -67,7 +67,9 @@ internal object Json {
         out.append('"')
     }
 
-    private class Parser(private val text: String) {
+    private val numberFormat = Regex("-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?")
+
+    private class Parser(private val text: String, private val strict: Boolean) {
         private var pos = 0
         val done get() = pos == text.length
 
@@ -75,12 +77,14 @@ internal object Json {
             while (pos < text.length && text[pos] in " \t\r\n") pos++
         }
 
-        fun value(): Any? {
+        fun value(depth: Int = 0): Any? {
+            // 导入外部文件时拒绝过深的嵌套和重复键，避免两端对同一配置解释不同。
+            require(!strict || depth <= 16) { "JSON 嵌套过深" }
             skipSpace()
             require(pos < text.length) { "JSON 意外结束" }
             return when (text[pos]) {
-                '{' -> obj()
-                '[' -> array()
+                '{' -> obj(depth)
+                '[' -> array(depth)
                 '"' -> string()
                 't' -> literal("true", true)
                 'f' -> literal("false", false)
@@ -89,7 +93,7 @@ internal object Json {
             }
         }
 
-        private fun obj(): Map<String, Any?> {
+        private fun obj(depth: Int): Map<String, Any?> {
             val result = LinkedHashMap<String, Any?>()
             pos++
             skipSpace()
@@ -103,7 +107,8 @@ internal object Json {
                 val key = string()
                 skipSpace()
                 expect(':')
-                result[key] = value()
+                require(!strict || key !in result) { "JSON 对象有重复键" }
+                result[key] = value(depth + 1)
                 skipSpace()
                 if (peek() == ',') {
                     pos++
@@ -114,7 +119,7 @@ internal object Json {
             }
         }
 
-        private fun array(): List<Any?> {
+        private fun array(depth: Int): List<Any?> {
             val result = ArrayList<Any?>()
             pos++
             skipSpace()
@@ -123,7 +128,7 @@ internal object Json {
                 return result
             }
             while (true) {
-                result += value()
+                result += value(depth + 1)
                 skipSpace()
                 if (peek() == ',') {
                     pos++
@@ -158,7 +163,10 @@ internal object Json {
                             else -> throw IllegalArgumentException("JSON 转义无效：\\$escaped")
                         }
                     }
-                    else -> out.append(char)
+                    else -> {
+                        require(!strict || char >= ' ') { "JSON 字符串含控制字符" }
+                        out.append(char)
+                    }
                 }
             }
         }
@@ -169,6 +177,7 @@ internal object Json {
             while (pos < text.length && (text[pos].isDigit() || text[pos] in ".eE+-")) pos++
             val literal = text.substring(start, pos)
             require(literal.isNotEmpty() && literal != "-") { "JSON 在第 $start 个字符处无法解析" }
+            require(!strict || literal.matches(numberFormat)) { "JSON 数字格式有误" }
             return if (literal.any { it in ".eE" }) literal.toDouble() else literal.toLong()
         }
 

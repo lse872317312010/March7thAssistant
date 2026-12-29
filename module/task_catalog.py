@@ -63,6 +63,7 @@ TASK_MENUS = {
         "_open_universe_homepage": "打开模拟宇宙项目主页（停止维护）",
     },
     "challenge": {
+        "challenge": "运行已启用的模式 ⭐",
         "forgottenhall": "混沌回忆",
         "purefiction": "虚构叙事",
         "apocalyptic": "末日幻影",
@@ -74,7 +75,7 @@ TASKS = (
     Task("power", "按体力计划、培养目标、默认副本的顺序消耗开拓力。", ("power_enable",), "power", ("power",), touch=True),
     Task("daily", "完成当天的每日实训。", ("daily_enable",), "daily", ("daily",), touch=True),
     Task("activity", "检查签到、双倍掉落和活动热点。", ("activity_enable",), "activity", ("activity",)),
-    Task("reward", "检查并领取已选的日常奖励。", ("reward_enable",), "reward", ("reward", "redemption"), touch=True),
+    Task("reward", "检查并领取已选的日常奖励。", ("reward_enable",), "reward", plan.PAGE_RETRY_STEPS["reward"], touch=True),
     Task("fight", "按地图路线清理大世界敌人。", ("fight_enable",), "fight", ("fight",), tuple(TASK_MENUS["fight"].items()),
          (("ranged", "远程一号位锄地"), ("acheron", "黄泉一号位锄地"), ("reward_only", "仅获取特殊物品"))),
     Task("echo", "按所选星期挑战历战余响。", ("echo_of_war_enable",), "echo", ("echo",), touch=True),
@@ -83,14 +84,14 @@ TASKS = (
     Task("universe", "获取差分宇宙积分，或按配置运行模拟宇宙。", ("weekly_divergent_enable",), "divergent",
          ("weekly_divergent", "divergent_count", "universe"), tuple(TASK_MENUS["universe"].items())),
     Task("challenge", "分别配置混沌回忆、虚构叙事和末日幻影。",
-         ("forgottenhall_enable", "purefiction_enable", "apocalyptic_enable"), "forgottenhall",
+         ("forgottenhall_enable", "purefiction_enable", "apocalyptic_enable"), "challenge",
          ("forgottenhall", "purefiction", "apocalyptic"), tuple(TASK_MENUS["challenge"].items())),
     Task("assets", "处理每月兑换、光锥叠加和遗器清理。", ("asset_manager_enable",), "assets",
-         ("resin", "ember", "lc3", "relic_cleanup")),
+         plan.PAGE_RETRY_STEPS["assets"]),
 )
 BY_ID = {task.id: task for task in TASKS}
 # Only operations without an existing one-shot CLI action use a scoped routine.
-PAGE_ACTIONS = ("activity", "echo", "reward", "assets")
+PAGE_ACTIONS = ("activity", "echo", "reward", "assets", "challenge")
 
 
 def step_page(step_id):

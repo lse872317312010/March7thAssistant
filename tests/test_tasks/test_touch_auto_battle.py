@@ -171,7 +171,7 @@ def battle_scene(monkeypatch):
     monkeypatch.setattr(power.log, "warning", Mock())
 
     controller = AdbGameController(SimpleNamespace(), logger=Mock())
-    controller._service = SimpleNamespace(request=scene.request)
+    controller._service = SimpleNamespace(request=scene.request, client=SimpleNamespace(hello={}))
     controller._display_id = controller._game_display_id = 2
     controller._watching = True
     monkeypatch.setattr(controller, "_poll_events", lambda **_: None)

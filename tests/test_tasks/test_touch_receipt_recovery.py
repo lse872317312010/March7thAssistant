@@ -1,7 +1,6 @@
 """从兑换和邮件入口注入故障，保留实际导航、模板匹配、文字定位及 ADB 输入。"""
 import importlib
 from pathlib import Path
-from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -92,6 +91,8 @@ class ReceiptGame:
         self.engine.screenshot = frame.crop((x, y, x + width, y + height))
         self.engine.screenshot_pos = (x, y, width, height)
         self.engine.screenshot_scale_factor = 1
+        # 模拟截图绕过 capture_frame，成功取帧时也要更新设备帧号，取消手势后才能再次定位。
+        self.controller._frame_seq += 1
         return self.engine.screenshot, self.engine.screenshot_pos, 1
 
     def recognize(self):
@@ -181,14 +182,10 @@ def receipt_game(monkeypatch):
             return result
 
         engine.find_image_element = match
-        controller = object.__new__(AdbGameController)
-        controller._lock = RLock()
-        controller._pointer_down = False
-        controller._failure = None
-        controller._interactive = True
-        controller._display_id, controller._tap_ms = 87, 50
-        controller._frame_seq = controller._min_seq = 0
-        controller._poll_events = lambda: None
+        controller = AdbGameController(cfg)
+        state.controller = controller
+        controller._display_id = 87
+        controller._poll_events = lambda *, force=False: None
 
         def available():
             state.disrupt("dispatch")

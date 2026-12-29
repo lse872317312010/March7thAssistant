@@ -6,8 +6,9 @@ from PySide6.QtCore import (QAbstractAnimation, QCoreApplication, QEasingCurve, 
                             QSignalBlocker, Signal, QSize, Qt, QTimer, QVariantAnimation)
 from PySide6.QtGui import QCursor, QIcon, QMouseEvent
 from PySide6.QtWidgets import QGraphicsOpacityEffect
-from qfluentwidgets import NavigationTreeWidget, ToolButton, ToolTipFilter, setCustomStyleSheet
+from qfluentwidgets import NavigationTreeWidget, ToolButton, ToolTipFilter, isDarkTheme, setCustomStyleSheet
 
+from app.common.holiday import current_holiday_key, holiday_clock, holiday_image
 from app.components.window_frame import hold_sidebar_frame
 from app.overview import style
 from module.localization import tr
@@ -52,6 +53,7 @@ class WindowSidebar(QObject):
         self._pageBounds = None
         self._pendingNormalGeometry = None
         self._frame = ExitStack()
+        self._present = None
         self._flowerPressed = False
         self._pointer = None
         self._keyboardFocus = False
@@ -79,7 +81,8 @@ class WindowSidebar(QObject):
         self.fade.setDuration(140)
         self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.animation = QVariantAnimation(self)
-        self.animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        # 降低中段的峰值速度，避免连续两帧横跨整段导航文字。
+        self.animation.setEasingCurve(QEasingCurve.Type.InOutSine)
         self.animation.valueChanged.connect(self._layoutAtWidth)
         self.animation.finished.connect(self._finishSlide)
         self.button.installEventFilter(self)
@@ -87,6 +90,7 @@ class WindowSidebar(QObject):
         window.installEventFilter(self)
         self._watchWindowHandle()
         self._setWidth(initial_width)
+        holiday_clock().changed.connect(self.retranslateUi)
         self.retranslateUi()
         self.button.show()
         if window.underMouse():
@@ -96,8 +100,15 @@ class WindowSidebar(QObject):
     def retranslateUi(self):
         compact = self.targetWidth == COMPACT_WIDTH
         label = tr("展开侧边栏") if compact else tr("收起侧边栏")
-        motif = 'evernight-brooch' if self.window._evernight_active else 'march-clasp'
-        self.button.setIcon(QIcon(f'./assets/app/images/sidebar/{motif}.svg'))
+        evernight = self.window._evernight_active
+        mode = 'evernight' if evernight else 'dark' if isDarkTheme() else 'light'
+        decoration = holiday_image(current_holiday_key(), 'sidebar', mode)
+        if decoration.isNull():
+            motif = 'evernight-brooch' if evernight else 'march-clasp'
+            icon = QIcon(f'./assets/app/images/sidebar/{motif}.svg')
+        else:
+            icon = QIcon(decoration)
+        self.button.setIcon(icon)
         self.button.setAccessibleName(label)
         self.button.setToolTip(label)
 
@@ -165,7 +176,8 @@ class WindowSidebar(QObject):
 
     def _layoutAtWidth(self, width):
         window = self.window
-        if self.navigation.width() != width:
+        changed = self.navigation.width() != width
+        if changed:
             self._setWidth(width)
         if self._pageBounds is None or not self._isNormalWindow():
             window.hBoxLayout.activate()
@@ -174,6 +186,9 @@ class WindowSidebar(QObject):
         minimum = self.minimumPageWidth + width
         if window.minimumWidth() > minimum:
             window.setMinimumWidth(minimum)
+        # 移动窗口前先准备好同一宽度的标题和导航，避免系统搬动旧文字。
+        if changed and self._present is not None:
+            self._present()
         # 让系统窗口的左边缘就是图标栏的左边缘，连同 Mica 背景一起收放。
         window.setGeometry(target)
         window.setMinimumWidth(minimum)
@@ -187,6 +202,7 @@ class WindowSidebar(QObject):
             self._layoutAtWidth(self.targetWidth)
         finally:
             self._pageBounds = None
+            self._present = None
             self._frame.close()
         self._updateVisibility()
         self.settled.emit()
@@ -199,14 +215,16 @@ class WindowSidebar(QObject):
         self.animation.stop()
         window = self.window
         self._updateVisibility(sliding=True)
+        distance = abs(target - self.navigation.width())
+        animate = distance > 0 and style.animations_enabled()
         if self._pageBounds is None and self._isNormalWindow():
             self._restoreNormalWindow()
             self._pageBounds = window.geometry().adjusted(self.navigation.width(), 0, 0, 0)
-            self._frame.enter_context(hold_sidebar_frame(window))
+            if animate:
+                self._present = self._frame.enter_context(hold_sidebar_frame(window))
         self.targetWidth = target
         self.retranslateUi()
-        distance = abs(self.targetWidth - self.navigation.width())
-        if not distance or not style.animations_enabled():
+        if not animate:
             self._finishSlide()
             return
         with QSignalBlocker(self.animation):

@@ -36,7 +36,7 @@ ACTION_ICONS = {
     "universe": "UiIcon.PLANET", "fight": "UiIcon.MAP", "forgottenhall": "UiIcon.TROPHY",
     "purefiction": "UiIcon.TROPHY", "apocalyptic": "UiIcon.TROPHY", "redemption": "UiIcon.TICKET",
     "character_export": "UiIcon.EXPORT", "game": "FIF.PLAY", "screen_test": "UiIcon.COMPASS",
-    "kitchen": "UiIcon.FOOD", "autoplot": "UiIcon.PEOPLE_CHAT", "screenshot": "FIF.CAMERA", "notify": "UiIcon.SEND",
+    "dreamland": "UiIcon.SOUND_WAVE", "kitchen": "UiIcon.FOOD", "autoplot": "UiIcon.PEOPLE_CHAT", "screenshot": "FIF.CAMERA", "notify": "UiIcon.SEND",
     "app_update": "UiIcon.REFRESH", "game_update": "UiIcon.REFRESH", "game_pre_download": "UiIcon.CLOUD_DOWNLOAD",
     "mobileui_update": "UiIcon.REFRESH",
     "unknowable": "UiIcon.WAND",
@@ -114,12 +114,13 @@ def _edit_lock(config):
 
 def available_actions(config):
     from module.config.platform import InvalidGameConnection, get_control_backend
+    from module.connection_values import is_touch_device
     from utils.tasks import supported_tasks
     try:
         tasks = supported_tasks(config)
         if "fight" in tasks:
             tasks.update(HOME_EXTRA_TASKS)
-        if get_control_backend(config) != "adb":
+        if not is_touch_device(get_control_backend(config)):
             tasks["autoplot"] = TOOLS["autoplot"]
     except InvalidGameConnection:
         tasks = {}

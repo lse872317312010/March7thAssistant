@@ -86,8 +86,7 @@ class HelpInterface(QWidget):
         self.toc.entryClicked.connect(self._tocClicked)
         self.toc.currentMoved.connect(self._ensureTocVisible)
         self.supportCard.faqClicked.connect(lambda: self.showDocument("FAQ", remember=True))
-        self.supportCard.qqClicked.connect(self._openQQ)
-        self.supportCard.logsClicked.connect(self._openLogs)
+        self.supportCard.reportClicked.connect(self._report)
         self.searchPage.hitClicked.connect(self.openHit)
         self.searchPage.suggestionClicked.connect(self.searchBox.setText)
         self.badge.changed.connect(self._refreshBadge)
@@ -126,6 +125,13 @@ class HelpInterface(QWidget):
         elif page.dirty:
             page.restyle()
         return page
+
+    def prewarmDocument(self, doc_id):
+        """后台预热指定文档页，不切换当前文档，也不清除更新日志未读标记。"""
+        doc_id = self._canonical(doc_id)
+        if doc_id is None:
+            return None
+        return self._page(doc_id)
 
     def currentPage(self):
         return self.pages.get(self.current)
@@ -204,18 +210,9 @@ class HelpInterface(QWidget):
         except Exception as exc:
             log.warning(f"帮助文档的链接无法打开：{target}，{exc}")
 
-    def _openQQ(self):
-        from module.docs.support import QQ_GROUP_URL
-        QDesktopServices.openUrl(QUrl(QQ_GROUP_URL))
-
-    def _openLogs(self):
-        try:
-            from module.docs.support import support_actions
-            folder = support_actions().log_folder
-        except Exception as exc:
-            log.warning(f"找不到日志文件夹：{exc}")
-            return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+    def _report(self):
+        from app.run.report import open_report
+        open_report(self._window())
 
     # 搜索 ---------------------------------------------------------------
 

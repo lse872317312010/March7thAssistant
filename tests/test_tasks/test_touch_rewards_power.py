@@ -78,7 +78,7 @@ def test_echo_entry_uses_button_below_title():
     "start_page, target_page, panel_delay, missed, deadline, stop, expected_drags, expected_error",
     [
         (0, 0, 1.2, (), None, False, [], None),
-        (1, 0, 0, (), None, False, [True, True, True, False, False], None),
+        (1, 0, 0, (), None, False, [True, True, True, True, False, False], None),
         (0, 1, 0, (1,), None, False, [True, True], None),
         (0, 0, 300, (), None, False, [], "未能确认侵蚀隧洞列表"),
         (0, 1, 0, (), 1, False, [True], "生存索引查找副本超时"),
@@ -87,8 +87,15 @@ def test_echo_entry_uses_button_below_title():
     ids=["late-panel", "target-above-viewport", "missed-drag", "panel-never-switched",
          "deadline-during-drag", "stop-during-drag"],
 )
+@pytest.mark.parametrize("catalog_order", ["original", "newest", "reversed"])
 def test_touch_power_reentry_search(monkeypatch, start_page, target_page, panel_delay, missed, deadline, stop,
-                                    expected_drags, expected_error):
+                                    expected_drags, expected_error, catalog_order):
+    # 独立的模拟目录：调换展示顺序不能改变游戏内翻页、漏手势恢复或最终点击。
+    original = ("霜风之径", "迅拳之径", "漂泊之径", "圣颂之径", "野焰之径", "密伶之径")
+    newest = (original[-1], *original[:-1])
+    order = {"original": original, "newest": newest, "reversed": tuple(reversed(original))}[catalog_order]
+    catalog = {"无": "跳过", **{title: "说明" for title in order}}
+    monkeypatch.setattr(power, "get_raw_instance_names", lambda: {power.CAVERN: catalog})
     name = "密伶之径"
     page = start_page
     now = 0.0
@@ -1278,3 +1285,30 @@ def test_touch_power_uses_extended_screenshot_timeout(monkeypatch):
     monkeypatch.setattr(power, "_run_instance", fake_run_instance)
     assert power.run_weekly_echo() is True
     assert seen == [power.SCREENSHOT_TIMEOUT]
+
+
+def test_event_instance_does_not_supplement_even_if_enabled(monkeypatch):
+    monkeypatch.setattr(power, "cfg", SimpleNamespace(use_reserved_trailblaze_power=True, use_fuel=True,
+                                                       instance_names_challenge_count={power.GOLDEN_CALYX: 1}))
+    monkeypatch.setattr(power, "screen", Mock())
+    monkeypatch.setattr(power, "_select_category", Mock())
+    monkeypatch.setattr(power, "read_power", Mock(return_value=9))
+    supplement = Mock()
+    enter = Mock()
+    monkeypatch.setattr(power, "_supplement", supplement)
+    monkeypatch.setattr(power, "_enter_instance", enter)
+    assert list(power._run_instance(power.GOLDEN_CALYX, "回忆之蕾", 2, natural_power_only=True)) == []
+    supplement.assert_not_called()
+    enter.assert_not_called()
+
+
+def test_event_instance_requires_bounded_count_and_valid_type(monkeypatch):
+    runner = Mock(return_value=iter([1, 2]))
+    monkeypatch.setattr(power, "_run_instance", runner)
+    monkeypatch.setattr(power, "get_raw_instance_names", lambda: {power.GOLDEN_CALYX: ["回忆之蕾"]})
+    assert power.run_event_instance(power.GOLDEN_CALYX, "回忆之蕾", 3) == 3
+    runner.assert_called_once_with(power.GOLDEN_CALYX, "回忆之蕾", 3, natural_power_only=True)
+    with pytest.raises(ValueError):
+        power.run_event_instance(power.GOLDEN_CALYX, "回忆之蕾", 0)
+    with pytest.raises(power.PowerError):
+        power.run_event_instance(power.ORNAMENT, "任意副本", 3)

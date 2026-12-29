@@ -10,7 +10,7 @@ import pytest
 import shiboken6
 from PySide6.QtCore import QDateTime, QObject, QPoint, QSize, Qt, QThread, QTimer
 from PySide6.QtWidgets import QApplication, QPushButton, QSystemTrayIcon, QWidget
-from qfluentwidgets import Theme, qconfig, setTheme, setThemeColor
+from qfluentwidgets import InfoBarIcon, Theme, qconfig, setTheme, setThemeColor
 from ruamel.yaml import YAML
 
 from app.common.design_tokens import EVERNIGHT_RED, MARCH7TH_PINK
@@ -24,6 +24,7 @@ from module.localization import tr
 from module.overview.run_data import Outcome
 from module.setup import tasks
 from module.setup.run_plan import RunPlan, RunInfo
+from module.setup.validation import SetupWarning
 from tests.test_app.test_language_switch import window
 
 LEFT = Qt.MouseButton.LeftButton
@@ -32,11 +33,11 @@ LEFT = Qt.MouseButton.LeftButton
 class FakeSetupModel(setup.SetupModel):
     """固定设备、游戏和定时数据，任务名及选项仍取当前语言的实际目录。"""
 
-    def __init__(self, window, mode="local", first=True, windows=True):
+    def __init__(self, window, mode="local", first=True, windows=True, platform="win32"):
         QObject.__init__(self, window)
         self.window = window
         self.config = cfg
-        self.mode, self._first, self.windows = mode, first, windows
+        self.mode, self._first, self.windows, self.platform = mode, first, windows, platform
         self.enabled = tasks.preset_tasks("recommended", self._available())
         self.selected = ("侵蚀隧洞", "睿治之径")
         self._game = self._cloud_before = None
@@ -47,14 +48,15 @@ class FakeSetupModel(setup.SetupModel):
         self.calls = []
 
     def backends(self):
-        return tuple(replace(o, available=self.windows) if o.value == "local" else o for o in options())
+        # 默认按 Windows 的三张卡片布局测试；windows=False 时本地客户端置灰，相当于 Linux。
+        return tuple(replace(o, available=self.windows) if o.value == "local" else o for o in options(self.platform))
 
     def backend(self):
         return self.mode
 
     def set_backend(self, value):
         if self.block:
-            return Outcome(False, tr("请先停止任务，再切换游戏运行位置"))
+            return SetupWarning(tr("请先停止任务，再切换游戏运行位置"))
         self.calls.append(("backend", value))
         self.mode = value
         return Outcome(True)
@@ -147,8 +149,8 @@ def panel(qtbot, isolated_layout, monkeypatch, tmp_path):
     monkeypatch.setattr(cfg, "config", deepcopy(cfg._account_defaults))
     monkeypatch.setattr(cfg, "config_path", str(tmp_path / "config.yaml"))
 
-    def make(mode="local", first=True, windows=True):
-        model = FakeSetupModel(window, mode, first, windows)
+    def make(mode="local", first=True, windows=True, platform="win32"):
+        model = FakeSetupModel(window, mode, first, windows, platform)
         dialog = SetupDialog(model, window)
         dialog.open()
         QApplication.processEvents()
@@ -229,6 +231,33 @@ def test_keyboard_tasks_drafts_schedule_and_done(panel, qtbot):
     click(qtbot, dialog.runButton)
     assert events == [True, "run"] and model.calls[-1] == "finish"
     qtbot.waitUntil(lambda: not shiboken6.isValid(dialog))
+
+
+def test_setup_warning_and_failure_do_not_depend_on_text(panel, qtbot, monkeypatch):
+    model, dialog = panel()
+    step = dialog.currentStep()
+    for result, icon in ((SetupWarning("同一提示"), InfoBarIcon.WARNING),
+                         (Outcome(False, "同一提示"), InfoBarIcon.ERROR)):
+        monkeypatch.setattr(model, "set_backend", Mock(return_value=result))
+        click(qtbot, dialog.nextButton)
+        assert dialog.currentStep() is step
+        assert step.errorStrip.isVisible() and step.errorStrip.iconWidget._icon == icon
+
+
+def test_invalid_game_selection_warns_without_changing_path(panel, qtbot, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QFileDialog
+
+    model, dialog = panel()
+    click(qtbot, dialog.nextButton)
+    game = dialog.currentStep().page()
+    original = game.path()
+    other = tmp_path / "other.exe"
+    other.touch()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(other), ""))
+    click(qtbot, game.browseButton)
+    assert game.path() == original and game.missing.isVisible()
+    assert game.missing.iconWidget._icon == InfoBarIcon.WARNING
+    assert game.missing.textLabel.text() == model.check_game(other)
 
 
 def test_search_skip_epic_error_and_reopen(panel, qtbot):
@@ -494,6 +523,7 @@ def test_full_window_from_disclaimer_to_saved_setup(qtbot, isolated_layout, tmp_
         running = window._setup_dialog
         click(qtbot, running.nextButton)
         assert running.currentIndex() == 0 and running.currentStep().errorStrip.isVisible()
+        assert running.currentStep().errorStrip.iconWidget._icon == InfoBarIcon.WARNING
         click(qtbot, running.closeButton)
         monkeypatch.setattr(window.runController, "setDesktopTwinHosting", Mock())
         monkeypatch.setattr(window.toolsInterface, "setDesktopTwinHosting", Mock())
@@ -538,3 +568,39 @@ def test_real_window_releases_overlay_only_after_device_query(window, qtbot, mon
     finally:
         release.set()
     qtbot.waitUntil(lambda: not shiboken6.isValid(dialog), timeout=3000)
+
+
+@pytest.mark.parametrize("apple", [True, False])
+def test_mac_wizard_offers_playcover_without_choosing_it(panel, qtbot, monkeypatch, apple):
+    from app.tools.adb_service import PASS, CheckResult
+    monkeypatch.setattr("app.content.backend.supported_platform", lambda: apple)
+    checks = []
+    monkeypatch.setattr("app.tools.playcover_service.run_environment_checks",
+                        lambda report: checks.append(report(CheckResult("chip", PASS, "Apple Silicon"))))
+    model, dialog = panel("local", windows=False, platform="darwin")
+    step = dialog.currentStep()
+    assert list(step.cards) == ["playcover", "cloud", "adb"]
+    # 配置里的本地客户端在 Mac 上不能用，默认选云游戏，不替用户选实验性的 PlayCover。
+    assert step.value() == "cloud" and step.cards["playcover"].option.available is apple
+    click(qtbot, step.cards["playcover"])
+    if not apple:
+        assert step.value() == "cloud" and "Apple Silicon" in step.cards["playcover"].toolTip()
+        return
+    assert step.value() == "playcover"
+    click(qtbot, dialog.nextButton)
+    assert model.calls[-1] == ("backend", "playcover")
+    game = dialog.currentStep()
+    assert game.titleLabel.text() == tr("准备 PlayCover")
+    card = game.page().environmentCard
+    # 第一次进入这一步时自动检查一次。
+    qtbot.waitUntil(lambda: card.checkButton.text() == tr("重新检查"), timeout=5000)
+    assert len(checks) == 1 and card.results["chip"].status == PASS
+    click(qtbot, dialog.nextButton)
+    assert dialog.currentStep() is not game and len(checks) == 1
+
+
+def test_run_mode_summary_names_backends_hidden_on_this_platform():
+    model = SimpleNamespace(backend=lambda: "local")
+    assert setup.SetupModel.step_text(model, "run_mode") == (tr("本地客户端"), "success")
+    model = SimpleNamespace(backend=lambda: "playcover")
+    assert setup.SetupModel.step_text(model, "run_mode") == ("PlayCover", "success")

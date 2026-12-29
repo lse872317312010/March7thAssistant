@@ -6,6 +6,7 @@ import platform
 import re
 import subprocess
 from utils.logger.logger import Logger
+from utils.memory_diagnostics import ocr_memory_usage, report_memory
 from typing import Optional
 from PIL import Image, ImageDraw
 import atexit
@@ -27,8 +28,7 @@ OCR_WARMUP_HARD_LIMIT = 30.0
 # 这个值越小，峰值越低，但 full GC 触发越频繁；这里先取一个对 OCR 热路径
 # 较低侵入的经验值 20，优先解决长时间任务中的内存峰值问题。
 OCR_PERIODIC_FULL_GC_INTERVAL = 20
-# OpenVINO 存在内存泄漏问题，每隔此时间（秒）重新初始化一次 OCR 实例以释放内存
-OCR_OPENVINO_REINIT_INTERVAL = 240
+OCR_MEMORY_CHECK_INTERVAL = 10
 
 OCR_MODE_AUTO = "auto"
 OCR_MODE_GPU = "gpu"
@@ -36,6 +36,8 @@ OCR_MODE_ONNX_DML = "onnx_dml"
 OCR_MODE_CPU = "cpu"
 OCR_MODE_OPENVINO_CPU = "openvino_cpu"
 OCR_MODE_ONNX_CPU = "onnx_cpu"
+# Android 端 NCNN CPU 推理模式（不暴露到桌面端配置枚举）
+OCR_MODE_NCNN_CPU = "ncnn_cpu"
 
 OCR_MODE_CHOICES = {
     OCR_MODE_AUTO,
@@ -57,13 +59,14 @@ class OCR:
         self._dml_fallback = False  # 是否已降级到 CPU 模式
         self._selected_mode = OCR_MODE_AUTO  # 配置中的 OCR 模式
         self._resolved_mode = OCR_MODE_AUTO  # 实际生效的 OCR 模式（可能因环境回退）
-        self._using_openvino = False  # 当前是否使用 OpenVINO 引擎
-        self._openvino_fallback = False  # 是否已从 OpenVINO 降级到 ONNXRuntime
+        self._using_ncnn = False  # 当前是否使用 NCNN 引擎（Android）
+        self._ncnn_fallback = False  # 是否已从 NCNN 降级到 ONNXRuntime
+        self._last_runtime_params = None  # 保留最近一次传入的 runtime_params，供运行时降级复用
+        self._next_memory_check = None  # 仅监测原计划使用 OpenVINO 的会话，包括降级后
         self._cfg = None  # 配置对象引用，延迟获取避免循环导入
         self.ocr_time = 0.0
         self.ocr_count = 0
         self._periodic_gc_interval = OCR_PERIODIC_FULL_GC_INTERVAL
-        self._openvino_last_reinit = 0.0  # 上次 OpenVINO 重初始化的时间戳
         self._slow_count = 0  # DML 连续慢速计数，达到阈值才降级
         self._slow_threshold = OCR_SLOW_THRESHOLD  # 单次慢速阈值（秒），可被配置覆盖
 
@@ -83,48 +86,33 @@ class OCR:
         if self.ocr_count % self._periodic_gc_interval == 0:
             gc.collect()
 
-    def _is_memory_low(self, threshold_gb: float = 1.0) -> bool:
-        """检查当前可用物理内存是否低于阈值（默认 1GB）。"""
+    def _is_memory_low(self) -> bool:
+        """可用物理内存低于 1 GiB 时优先使用 ONNXRuntime CPU。"""
         try:
             import psutil
-            available_gb = psutil.virtual_memory().available / (1024 ** 3)
-            if available_gb < threshold_gb:
-                self.logger.warning(f"可用物理内存不足：{available_gb:.2f} GB < {threshold_gb} GB")
-                return True
-            return False
-        except Exception as e:
-            self.logger.warning(f"检查内存失败：{e}")
+            return psutil.virtual_memory().available < 1024 ** 3
+        except Exception as error:
+            self.logger.debug(f"无法读取可用物理内存：{error}")
             return False
 
-    def _maybe_fallback_openvino_due_to_memory(self):
-        """若当前使用 OpenVINO 且可用物理内存不足，立即降级到 ONNXRuntime(CPU)。"""
-        if not self._using_openvino or self._openvino_fallback:
+    def _check_ocr_memory(self, now):
+        """降级后继续检测和限频告警，不反复重建引擎。"""
+        if self._next_memory_check is None or now < self._next_memory_check:
             return
-        if self._is_memory_low():
-            self.logger.warning("可用内存不足，正在从 OpenVINO 降级到 ONNXRuntime(CPU)...")
-            self.exit_ocr()
-            self.instance_ocr(force_onnx=True)
-            self.logger.info("已因内存不足切换到 ONNXRuntime(CPU) 模式")
+        self._next_memory_check = now + OCR_MEMORY_CHECK_INTERVAL
+        if not self._is_memory_low():
+            return
+        report_memory(self.logger, f"OCR({self._resolved_mode})")
+        if self._resolved_mode == OCR_MODE_OPENVINO_CPU:
+            self._switch_to_onnx()
 
-    def _maybe_reinit_openvino(self):
-        """若当前使用 OpenVINO 且距上次（重）初始化已超过阈值，则重新初始化以释放内存。
-
-        OpenVINO 推理引擎存在内存持续增长问题，定期销毁并重建实例是目前
-        最直接的缓解手段。重初始化期间不影响当前正在处理的识别结果。
-        """
-        if not self._using_openvino or self._openvino_fallback:
-            return
-        now = time.monotonic()
-        if self._openvino_last_reinit == 0.0:
-            # 首次记录初始化时间，不立即重建
-            self._openvino_last_reinit = now
-            return
-        if now - self._openvino_last_reinit >= OCR_OPENVINO_REINIT_INTERVAL:
-            self.logger.info("OpenVINO 内存回收：正在重新初始化 OCR 实例...")
-            self.exit_ocr()
-            self.instance_ocr()
-            self._openvino_last_reinit = time.monotonic()
-            self.logger.info("OpenVINO OCR 实例已重新初始化")
+    def _switch_to_onnx(self):
+        before = ocr_memory_usage()
+        self.exit_ocr()
+        self.instance_ocr(force_onnx=True)
+        self._next_memory_check = time.monotonic() + OCR_MEMORY_CHECK_INTERVAL
+        self.logger.info(f"OpenVINO 已切换至 ONNXRuntime(CPU)。"
+                         f"切换前：{before}；切换后：{ocr_memory_usage()}")
 
     def _disable_openvino_telemetry(self):
         """在导入 OpenVINO 前显式关闭 telemetry，避免额外统计和写入用户目录。"""
@@ -195,6 +183,7 @@ class OCR:
             options.add_session_config_entry("mlas.disable_kleidiai", "1")
             return options
 
+        OrtInferSession._march7th_original_init_sess_opts = staticmethod(original_init)
         OrtInferSession._init_sess_opts = staticmethod(init_session_options)
         OrtInferSession._march7th_kleidiai_disabled = True
 
@@ -643,36 +632,98 @@ class OCR:
 
         return prefer_engine, use_dml, resolve_mode_for_engine(prefer_engine, use_dml_flag=use_dml)
 
+    def _try_init_ncnn(self, base_params, ncnn_config):
+        """尝试按 ncnn_config 初始化 Android NCNN OCR；任何异常或探测拦截均返回 None 以便回退 ORT。"""
+        from module.ocr.ncnn_engine import NcnnProbeGuard, build_ncnn_rapidocr
+
+        probe_path = ncnn_config.get("probe_path")
+        probe_key = ncnn_config.get("probe_key")
+        guard = NcnnProbeGuard(probe_path, probe_key) if probe_path and probe_key else None
+        need_probe = True
+        if guard is not None:
+            allowed, block_reason = guard.check()
+            if not allowed:
+                self.logger.warning(block_reason)
+                return None
+            need_probe = not guard.is_verified()
+            if need_probe:
+                guard.begin_probe()
+
+        try:
+            engine = build_ncnn_rapidocr(base_params, ncnn_config)
+            if need_probe:
+                try:
+                    engine.warmup_and_verify()
+                except Exception:
+                    engine.close()
+                    raise
+                if guard is not None:
+                    guard.mark_verified()
+            return engine
+        except Exception as exc:
+            if guard is not None:
+                guard.mark_python_failure(str(exc))
+            self.logger.warning(f"NCNN 初始化失败，已自动回退到 ONNXRuntime(CPU)：{exc}")
+            return None
+
     def instance_ocr(self, log_level: str = "error", force_cpu: bool = False, force_onnx: bool = False,
-                     *, runtime_params=None):
+                     *, runtime_params=None, ncnn_config=None):
         """实例化OCR，若ocr实例未创建，则创建之"""
         if self.ocr is None:
             try:
                 self.logger.debug("开始初始化OCR...")
                 start_time = time.monotonic()
-                from rapidocr import EngineType, LangDet, ModelType, OCRVersion, RapidOCR
+                if runtime_params is not None:
+                    self._last_runtime_params = runtime_params
                 self._selected_mode = self._get_selected_mode()
                 self._load_thresholds()
+
+                if ncnn_config and not force_onnx and not getattr(self, "_ncnn_fallback", False):
+                    ncnn_base_params = {
+                        "Global.use_cls": False,
+                        "Global.min_height": 155,
+                        "Global.log_level": log_level,
+                    }
+                    ncnn_engine = self._try_init_ncnn(ncnn_base_params, ncnn_config)
+                    if ncnn_engine is not None:
+                        self.ocr = ncnn_engine
+                        self._use_dml = False
+                        self._next_memory_check = None
+                        self._using_ncnn = True
+                        self._resolved_mode = OCR_MODE_NCNN_CPU
+                        elapsed_time = time.monotonic() - start_time
+                        self.logger.debug(
+                            f"初始化OCR完成（NCNN CPU，threads={getattr(ncnn_engine, 'num_threads', '?')}），耗时: {elapsed_time:.2f} 秒"
+                        )
+                        atexit.register(self.exit_ocr)
+                        return
+                    self._ncnn_fallback = True
+                    force_onnx = True
+
+                from rapidocr import EngineType, LangDet, ModelType, OCRVersion, RapidOCR
+                self._using_ncnn = False
                 prefer_engine, use_dml, resolved_mode = self._resolve_engine(
                     self._selected_mode,
                     force_cpu=force_cpu,
                     force_onnx=force_onnx,
                 )
+                monitor_memory = prefer_engine == EngineType.OPENVINO
+                if monitor_memory and self._is_memory_low():
+                    report_memory(self.logger, "OCR 初始化")
+                    self.logger.info("可用内存低于 1 GiB，跳过 OpenVINO，直接使用 ONNXRuntime(CPU)")
+                    prefer_engine = EngineType.ONNXRUNTIME
+                    resolved_mode = OCR_MODE_ONNX_CPU
                 self._resolved_mode = resolved_mode
 
                 if force_cpu:
                     self._dml_fallback = True
                     self.logger.warning("强制使用 CPU 模式初始化 OCR")
-                if force_onnx:
-                    self._openvino_fallback = True
-                    self.logger.info("强制使用 ONNXRuntime(CPU) 初始化 OCR")
 
                 self._use_dml = use_dml
                 self.logger.debug(f"OCR 模式：配置={self._selected_mode}，生效={self._resolved_mode}")
                 self.logger.debug(f"DML 支持：{'启用' if use_dml else '禁用'}")
 
-                self._using_openvino = (prefer_engine == EngineType.OPENVINO)
-                if self._using_openvino:
+                if prefer_engine == EngineType.OPENVINO:
                     self._disable_openvino_telemetry()
                     self._disable_openvino_runtime_cache()
 
@@ -697,8 +748,9 @@ class OCR:
                     "Cls.engine_type": prefer_engine,
                     "Rec.engine_type": prefer_engine,
                 }
-                if runtime_params:
-                    params.update(runtime_params)
+                resolved_runtime_params = runtime_params() if callable(runtime_params) else runtime_params
+                if resolved_runtime_params:
+                    params.update(resolved_runtime_params)
 
                 # 891
                 machine = self._normalize_machine()
@@ -714,6 +766,7 @@ class OCR:
                     self.ocr = RapidOCR(params=params)
                 except Exception as e_engine:
                     if prefer_engine == EngineType.OPENVINO:
+                        report_memory(self.logger, "OCR 初始化", error=e_engine)
                         self.logger.debug(f"使用引擎 OpenVINO 初始化 OCR 失败: {e_engine}")
                         prefer_engine = EngineType.ONNXRUNTIME
                         self._resolved_mode = OCR_MODE_ONNX_CPU
@@ -738,6 +791,7 @@ class OCR:
                     try:
                         warmup_elapsed = self._warmup_dml()
                     except Exception as we:
+                        report_memory(self.logger, "OCR DML 预热", error=we)
                         self.logger.warning(f"DML 预热失败: {we}，降级到 CPU 模式")
                         self._disable_gpu_acceleration()
                         self.ocr = None
@@ -753,20 +807,25 @@ class OCR:
                         self.instance_ocr(force_cpu=True)
                         return
 
-                if self._using_openvino:
-                    self._openvino_last_reinit = time.monotonic()
-                    # 初始化后立即检查可用内存，不足 1GB 则降级
-                    self._maybe_fallback_openvino_due_to_memory()
+                self._next_memory_check = 0.0 if monitor_memory else None
+                if self._resolved_mode == OCR_MODE_OPENVINO_CPU:
+                    # 模型加载本身也可能使可用内存跌破阈值。
+                    self._check_ocr_memory(time.monotonic())
                 atexit.register(self.exit_ocr)
             except Exception as e:
+                report_memory(self.logger, "OCR 初始化", error=e)
                 self.logger.error(f"初始化OCR失败：{e}")
                 raise RuntimeError("初始化OCR失败")
 
     def exit_ocr(self):
         """退出OCR实例，清理资源"""
         self._slow_count = 0  # 连续慢速计数以单次实例生命周期为界，重建后重新累计
+        self._using_ncnn = False
         if self.ocr is not None:
             try:
+                close_fn = getattr(self.ocr, "close", None)
+                if callable(close_fn):
+                    close_fn()
                 self.ocr = None
                 gc.collect()
                 self.logger.debug("OCR资源已释放")
@@ -808,7 +867,7 @@ class OCR:
         return type(img).__name__
 
     def run(self, img, max_retries=3, *, recognition_only=False):
-        """执行OCR识别，支持Image对象、文件路径和np.ndarray对象"""
+        """执行 OCR 识别。重试和降级均失败时向调用方传递原始异常。"""
         self.instance_ocr()
         try:
             # start_time = time.monotonic()
@@ -833,20 +892,26 @@ class OCR:
                 try:
                     # 记录开始时间，用于检测 DML 是否过慢
                     start_time = time.monotonic()
+                    thread_time = getattr(time, "thread_time", None)
+                    cpu_start = thread_time() if callable(thread_time) else None
                     # 连续 OCR 压测表明，峰值内存主要就在这一条调用链里产生：
                     # RapidOCR 会先构造包含原图引用和中间结果的输出对象，再转换
                     # 为 JSON 风格的 Python 结构。后续 replace_strings/convert_format
                     # 只是在此基础上继续处理，并不是主要的内存来源。
                     original_dict = self._infer(img, recognition_only)
-                    elapsed_time = time.monotonic() - start_time
+                    finished_at = time.monotonic()
+                    elapsed_time = finished_at - start_time
+                    cpu_elapsed = max(0.0, thread_time() - cpu_start) if cpu_start is not None else None
                     # self.logger.debug(f"OCR执行耗时: {elapsed_time:.2f} 秒")
                     self.ocr_time += elapsed_time
                     self.ocr_count += 1
 
                     # 非 DML 引擎（如 Android/CPU 的 onnx_cpu、openvino_cpu）出现单次长卡顿时输出诊断日志
                     if not self._use_dml and elapsed_time >= self._slow_threshold:
+                        cpu_diagnostic = f"{cpu_elapsed:.2f}s" if cpu_elapsed is not None else "不可用"
                         self.logger.warning(
-                            f"OCR 推理耗时较长：{elapsed_time:.2f}s（引擎={getattr(self, '_resolved_mode', 'unknown')}，"
+                            f"OCR 推理耗时较长：{elapsed_time:.2f}s（线程CPU={cpu_diagnostic}，"
+                            f"引擎={getattr(self, '_resolved_mode', 'unknown')}，"
                             f"尺寸={self._describe_image_shape(img)}）"
                         )
 
@@ -875,10 +940,7 @@ class OCR:
                     # 成功路径最适合触发周期性回收：此时本轮 OCR 的业务处理已经完成，
                     # 主流程通常不会再需要 RapidOCR 生成的中间对象，可以优先压低峰值。
                     self._maybe_collect_garbage()
-                    # 临时关闭 OpenVINO 定期重初始化入口，保留函数以便后续恢复。
-                    # self._maybe_reinit_openvino()
-                    # OpenVINO 执行后检查可用内存，不足 1GB 则降级
-                    self._maybe_fallback_openvino_due_to_memory()
+                    self._check_ocr_memory(finished_at)
                     return results
                 except Exception as e:
                     # 检查是否为编码错误（直接或通过异常链）
@@ -889,6 +951,7 @@ class OCR:
                     # 其他 ONNXRuntimeError 直接降级到 CPU 模式，不重试
                     if "ONNXRuntimeError" in type(e).__name__ or "ONNXRuntimeError" in str(e):
                         if self._use_dml and not self._dml_fallback:
+                            report_memory(self.logger, "OCR(onnx_dml)", error=e)
                             self.logger.warning(f"OCR 执行出现 ONNX 错误: {e}，直接降级到 CPU 模式...")
                             self._disable_gpu_acceleration()
                             self.exit_ocr()
@@ -904,14 +967,28 @@ class OCR:
                             except Exception as cpu_e:
                                 self.logger.error(f"CPU 模式仍然失败: {cpu_e}")
                                 raise
-                    # OpenVINO 执行失败时降级到 ONNXRuntime
-                    if self._using_openvino and not self._openvino_fallback:
-                        self.logger.warning(f"OpenVINO 执行失败: {e}，尝试降级到 ONNXRuntime...")
+                    # NCNN 执行失败时降级到 ONNXRuntime
+                    if getattr(self, "_using_ncnn", False) and not getattr(self, "_ncnn_fallback", False):
+                        self.logger.warning(f"NCNN 执行失败: {e}，尝试降级到 ONNXRuntime(CPU)...")
+                        self._ncnn_fallback = True
                         self.exit_ocr()
-                        self.instance_ocr(force_onnx=True)
+                        self.instance_ocr(force_onnx=True, runtime_params=getattr(self, "_last_runtime_params", None))
                         try:
                             original_dict = self._infer(img, recognition_only)
-                            self.logger.info("已切换到 ONNXRuntime 模式")
+                            self.logger.info("已切换到 ONNXRuntime(CPU) 模式")
+                            results = self.replace_strings(original_dict)
+                            self._maybe_collect_garbage()
+                            return results
+                        except Exception as onnx_e:
+                            self.logger.error(f"ONNXRuntime 模式仍然失败: {onnx_e}")
+                            raise
+                    # OpenVINO 执行失败时降级到 ONNXRuntime
+                    if self._resolved_mode == OCR_MODE_OPENVINO_CPU:
+                        report_memory(self.logger, "OCR(openvino_cpu)", error=e)
+                        self.logger.warning(f"OpenVINO 执行失败: {e}，尝试降级到 ONNXRuntime...")
+                        self._switch_to_onnx()
+                        try:
+                            original_dict = self._infer(img, recognition_only)
                             results = self.replace_strings(original_dict)
                             self._maybe_collect_garbage()
                             return results
@@ -926,21 +1003,16 @@ class OCR:
                 self._disable_gpu_acceleration()
                 self.exit_ocr()
                 self.instance_ocr(force_cpu=True)
-                try:
-                    original_dict = self._infer(img, recognition_only)
-                    self.logger.info("CPU 模式执行成功")
-                    return self.replace_strings(original_dict)
-                except Exception as e:
-                    if self._is_unicode_error(e):
-                        self.logger.error(f"CPU 模式仍然失败: {e}")
-                        return "{}"
-                    raise
+                original_dict = self._infer(img, recognition_only)
+                self.logger.info("CPU 模式执行成功")
+                return self.replace_strings(original_dict)
 
-            self.logger.error(f"OCR 重试 {max_retries} 次后仍失败: {last_error}")
-            return "{}"
+            if last_error is not None:
+                raise last_error
+            raise ValueError("max_retries 必须大于 0")
         except Exception as e:
-            self.logger.error(e)
-            return "{}"
+            report_memory(self.logger, f"OCR({getattr(self, '_resolved_mode', 'unknown')})", error=e)
+            raise
 
     def replace_strings(self, results):
         """替换OCR结果中的错误字符串，并记录所有替换详情到日志"""
@@ -968,14 +1040,29 @@ class OCR:
                         new_text = new_text.replace(old_str, new_str)
                         details.append(f'direct: "{old_str}" -> "{new_str}" ({count}次)')
 
-                # 条件替换：仅在目标替换字符串不已存在时才执行
+                # 补全短词干时一并吸收已有的前后缀，避免缺引号时重复补上整段地名。
                 for old_str, new_str in conditional.items():
-                    if not old_str:
+                    if not old_str or old_str not in new_text:
                         continue
-                    # 只有在 new_str 不在文本中且 old_str 存在时才替换
-                    if new_str not in new_text and old_str in new_text:
-                        count = new_text.count(old_str)
-                        new_text = new_text.replace(old_str, new_str)
+                    pattern = re.escape(old_str)
+                    if old_str in new_str:
+                        prefix, _, suffix = new_str.partition(old_str)
+                        punctuation = "「」『』\"'“”‘’—-·:：，,。"
+                        decoration = f"[{re.escape(punctuation)}]*"
+
+                        def affix_pattern(parts):
+                            # 最长重叠优先；标点可以缺失或错读，主体只匹配规范名称已有的字。
+                            return "(?:" + "|".join(
+                                "".join(decoration if char in punctuation else re.escape(char) for char in part)
+                                for part in parts
+                            ) + ")"
+
+                        before = affix_pattern(prefix[index:] for index in range(len(prefix) + 1))
+                        after = affix_pattern(suffix[:length] for length in range(len(suffix), -1, -1))
+                        pattern = before + pattern + after
+                    corrected, count = re.subn(pattern, lambda _: new_str, new_text)
+                    if corrected != new_text:
+                        new_text = corrected
                         details.append(f'conditional: "{old_str}" -> "{new_str}" ({count}次)')
 
                 # 如果发生了替换，更新并记录详细信息

@@ -1,4 +1,5 @@
 """ADB 界面用到的工具准备、设备发现、环境检查和错误指引。"""
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ import requests
 
 from module.config import cfg
 from module.config.platform import get_control_backend, get_ui_profile
+from module.connection_values import is_touch_device
 from module.game.adb import AdbGameController
 from module.game.adb_transport import (
     RESOLUTION, Adb, AdbError, check_adb_environment, find_managed_adb, get_adb_game_client, list_adb_devices,
@@ -24,16 +26,43 @@ from module.logger import log
 from module.update.download_proxy import get_update_download_requests_proxies
 
 
+@dataclass(frozen=True)
+class _PlatformToolsPackage:
+    url: str
+    size: int
+    sha256: str
+    executable: str
+    files: tuple[str, ...]
+
+
 DEFAULT_NETWORK_PORT = 5555
 MUMU_ADDRESS = "127.0.0.1:16384"
 _PLATFORM_TOOLS_VERSION = "37.0.1"
-_PLATFORM_TOOLS_URL = f"https://dl.google.com/android/repository/platform-tools_r{_PLATFORM_TOOLS_VERSION}-win.zip"
-# 大小取自 Google SDK 索引，SHA-256 与 WinGet 清单核对。
-_PLATFORM_TOOLS_SIZE = 8_044_989
-_PLATFORM_TOOLS_SHA256 = "45f4d63113e895ebde0c90f194099a4676b6ac653bd28d54314a9e022bbc1a99"
-_PLATFORM_TOOLS_FILES = (
-    "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "libwinpthread-1.dll", "NOTICE.txt", "source.properties",
-)
+_PLATFORM_TOOLS_PACKAGES = {
+    "win32": _PlatformToolsPackage(
+        url=f"https://dl.google.com/android/repository/platform-tools_r{_PLATFORM_TOOLS_VERSION}-win.zip",
+        # 大小取自 Google SDK 索引，SHA-256 与 WinGet 清单核对。
+        size=8_044_989,
+        sha256="45f4d63113e895ebde0c90f194099a4676b6ac653bd28d54314a9e022bbc1a99",
+        executable="adb.exe",
+        files=(
+            "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "libwinpthread-1.dll",
+            "NOTICE.txt", "source.properties",
+        ),
+    ),
+    "darwin": _PlatformToolsPackage(
+        url=f"https://dl.google.com/android/repository/platform-tools_r{_PLATFORM_TOOLS_VERSION}-darwin.zip",
+        # 大小与 SHA-256 取自 Google 官方 platform-tools_r37.0.1-darwin.zip。
+        size=16_110_554,
+        sha256="ee39ad5967e95c2a07f04dbcbde96b1a0c916ba376096db5d2f498b7727a5d1d",
+        executable="adb",
+        files=("adb", "NOTICE.txt", "source.properties"),
+    ),
+}
+
+
+def supports_adb_download() -> bool:
+    return sys.platform in _PLATFORM_TOOLS_PACKAGES
 
 # 环境检查项的固定顺序。resolution 只对模拟器报告。
 CHECK_KEYS = ("adb", "server", "device", "android", "inject", "service", "display", "game", "resolution")
@@ -93,7 +122,7 @@ def display_connection(config=None):
     try:
         profile = get_ui_profile(config).name
     except ValueError as exc:
-        profile = "touch_720" if backend == "adb" else "pc_1080"
+        profile = "touch_720" if is_touch_device(backend) else "pc_1080"
         error = error or str(exc)
     return SimpleNamespace(control_backend=backend, ui_profile=profile, error=error)
 
@@ -106,11 +135,11 @@ def backend_changes(backend, config=None):
     """切换设备后端要写入的配置。
 
     本地和云游戏沿用旧开关 `cloud_game_enable`，`control_backend` 留空，
-    没用过 ADB 的配置文件因此保持原样。ADB 需要显式后端和触屏形态。
+    没用过触屏设备的配置文件因此保持原样。ADB 和 PlayCover 需要显式后端和触屏形态。
     """
     config = cfg if config is None else config
-    if backend == "adb":
-        return {"control_backend": "adb", "ui_profile": "touch_720"}
+    if is_touch_device(backend):
+        return {"control_backend": backend, "ui_profile": "touch_720"}
     changes = {}
     cloud = backend == "cloud"
     if config.get_value("control_backend") is not None:
@@ -120,7 +149,7 @@ def backend_changes(backend, config=None):
         changes["cloud_game_enable"] = cloud
     profile = config.get_value("ui_profile")
     if profile not in (None, "pc_1080", "touch_720") or (
-            current_backend(config) == "adb" and profile == "touch_720"):
+            is_touch_device(current_backend(config)) and profile == "touch_720"):
         changes["ui_profile"] = "pc_1080"
     return changes
 
@@ -128,7 +157,7 @@ def backend_changes(backend, config=None):
 # ---------- 工具准备 ----------
 
 def download_adb(adb_path, *, cancelled) -> Path | None:
-    """从 Google 安装 Windows adb，完整校验后才将目录提供给自动查找。"""
+    """从 Google 安装 adb，完整校验后才将目录提供给自动查找。"""
     if cancelled():
         return None
     try:
@@ -136,19 +165,25 @@ def download_adb(adb_path, *, cancelled) -> Path | None:
     except AdbError as error:
         if error.code != "adb_not_found":
             raise
+    package_spec = _PLATFORM_TOOLS_PACKAGES.get(sys.platform)
+    if package_spec is None:
+        raise AdbError("adb_not_found", tr("未找到 adb"))
     root = managed_adb_directory()
     try:
         root.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".download-", dir=root) as directory:
             staging = Path(directory)
             archive = staging / "platform-tools.zip"
-            if not _download_platform_tools(archive, cancelled) or cancelled():
+            if not _download_platform_tools(archive, package_spec, cancelled) or cancelled():
                 return None
             with ZipFile(archive) as package:
-                for name in _PLATFORM_TOOLS_FILES:
+                for name in package_spec.files:
                     package.extract(f"platform-tools/{name}", staging)
             unpacked = staging / "platform-tools"
-            Adb(unpacked / "adb.exe").run("version")
+            executable = unpacked / package_spec.executable
+            if sys.platform != "win32":
+                os.chmod(executable, 0o755)
+            Adb(executable).run("version")
             if cancelled():
                 return None
             if path := find_managed_adb():
@@ -158,7 +193,7 @@ def download_adb(adb_path, *, cancelled) -> Path | None:
             installed = root / f"platform-tools-{_PLATFORM_TOOLS_VERSION}-{suffix}"
             unpacked.rename(installed)
             log.info(f"已安装 adb {_PLATFORM_TOOLS_VERSION}：{installed}")
-            return installed / "adb.exe"
+            return (installed / package_spec.executable).resolve()
     except requests.RequestException as error:
         log.warning(f"下载 adb 失败（{type(error).__name__}）")
         raise AdbError("adb_download_failed", tr("下载 adb 失败")) from error
@@ -172,13 +207,13 @@ def download_adb(adb_path, *, cancelled) -> Path | None:
         raise AdbError("adb_install_failed", tr("安装 adb 失败")) from error
 
 
-def _download_platform_tools(path: Path, cancelled) -> bool:
+def _download_platform_tools(path: Path, package_spec: _PlatformToolsPackage, cancelled) -> bool:
     # requests 的读取超时按单次读取计，另限制慢速下载的总耗时。
     deadline = monotonic() + 45
     digest = sha256()
     size = 0
     with requests.get(
-        _PLATFORM_TOOLS_URL, stream=True, timeout=(5, 10),
+        package_spec.url, stream=True, timeout=(5, 10),
         proxies=get_update_download_requests_proxies(), allow_redirects=False,
     ) as response:
         response.raise_for_status()
@@ -191,11 +226,11 @@ def _download_platform_tools(path: Path, cancelled) -> bool:
                 if monotonic() >= deadline:
                     raise requests.Timeout()
                 size += len(chunk)
-                if size > _PLATFORM_TOOLS_SIZE:
+                if size > package_spec.size:
                     break
                 digest.update(chunk)
                 file.write(chunk)
-    if size != _PLATFORM_TOOLS_SIZE or digest.hexdigest() != _PLATFORM_TOOLS_SHA256:
+    if size != package_spec.size or digest.hexdigest() != package_spec.sha256:
         raise AdbError("adb_download_failed", tr("下载文件校验失败"))
     return True
 
@@ -254,14 +289,20 @@ def _install_guide(client):
     return tr("在设备上安装{game}，并先手动登录一次账号。").format(game=tr(client.title))
 
 
-def error_guide(code, state=None):
+def error_guide(code, state=None, *, manual_action=None):
     """错误码对应的下一步做法。未收录的错误码返回通用提示。"""
     if code == "game_not_installed":
         return _install_guide(configured_game_client())
+    if code == "manual_action_required":
+        if manual_action == "exit_dialog":
+            return tr("请在游戏退出确认框中选择取消，然后重新运行任务。")
+        if manual_action == "login":
+            return tr("请在手机或模拟器上完成登录或安全验证，然后重新运行任务。")
+        return tr("请打开游戏，检查并处理屏幕上的提示，然后重新运行任务。")
     if code == "device_not_ready" and state == "unauthorized":
         return tr("手机上会弹出“允许 USB 调试吗？”，勾选“一律允许”后点“确定”。没有弹窗时重新插拔数据线，"
                   "或在开发者选项里点“撤销 USB 调试授权”后再连接。")
-    if code == "adb_not_found" and sys.platform == "win32":
+    if code == "adb_not_found" and supports_adb_download():
         return tr("在“Android 设备”中下载 adb，或在“高级设置”里选择已有的 adb。")
     guides = {
         "adb_not_found": tr("安装 Android Platform-Tools 并把它加入 PATH，或在“高级设置”里指定 adb 的位置，"
@@ -288,7 +329,7 @@ def error_guide(code, state=None):
         "cloud_paid_time_disabled": tr("云·星穹铁道要求用星云币时长才能进入游戏。确定要用的话，"
                                        "在本页“云·星穹铁道”里打开“使用付费时长”。"),
         "cloud_time_unreadable": tr("在设备上打开云·星穹铁道，确认大厅能正常显示免费时长，然后重新运行。"),
-        "cloud_queue_timeout": tr("排队超过了“最大排队等待时间”。可以错开高峰再运行，或在本页“云·星穹铁道”里调大这个时间。"),
+        "cloud_queue_timeout": tr("排队超过了“最大排队等待时间”。可以错开高峰再运行，或在本页“云·星穹铁道”里调大这个时间或设为“无限制”。"),
         "cloud_queue_time_config": tr("在本页“云·星穹铁道”里重新设置“最大排队等待时间”。"),
         "cloud_app_start_timeout": tr("在设备上打开云·星穹铁道，看看是否需要登录、网络是否正常、有没有弹窗挡住，然后重新运行。"),
         "cloud_app_input_unconfirmed": tr("云·星穹铁道的页面一直没有响应点按。在设备上打开它，关掉弹窗后重新运行。"),
@@ -308,8 +349,9 @@ def error_guide(code, state=None):
         "touch_unresponsive": tr("多次点按标题界面仍无响应。请先确认游戏里没有弹窗挡住画面；若画面正常却点不动，"
                                  "请在开发者选项里打开对应品牌的模拟点击/权限开关（如 OPPO、一加、真我的“禁止权限监控”或“禁用系统优化”，"
                                  "小米、红米的“USB 调试（安全设置）”），再重新连接重试。"),
-        "manual_action_required": tr("在手机屏幕或模拟器窗口里完成登录，然后重新运行任务。"
-                                     "登录界面这时留在手机屏幕上是正常现象。"),
+        "display_scale_abnormal": tr("检测到游戏已进入标题画面，但画面存在缩放或模糊导致无法识别按钮。"
+                                     "请先彻底退出游戏后台，关闭系统省电模式、护眼模式、智能分辨率，以及手机自带游戏助手/游戏空间的"
+                                     "分辨率调节、超分、低功耗画质选项（或将游戏移出游戏空间），再重新运行任务。"),
         "disconnected": tr("设备连接断开了。检查数据线，或确认模拟器还在运行，重新连接后再运行任务。"),
         "game_exited": tr("游戏进程被关闭了，可能是系统清理了后台。请把游戏加入自启动和省电白名单，"
                           "不要在最近任务里一键清理，然后重新运行任务。"),

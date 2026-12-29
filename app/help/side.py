@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, 
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import isDarkTheme, setFont
 
+from app.common.holiday import holiday_clock
 from app.common.mascot import Mascot, load_mascot
 from app.overview.style import accent, brand, css, hint_gradient, text_color, tone
 from app.overview.widgets import LinkButton
@@ -221,17 +222,16 @@ class TocView(QWidget):
 
 
 class SupportCard(QWidget):
-    """「没找到答案？」：引导去常见问题，或带上日志去 QQ 群提问。"""
+    """「没找到答案？」：引导去常见问题，或直接上报问题。"""
 
     faqClicked = Signal()
-    qqClicked = Signal()
-    logsClicked = Signal()
+    reportClicked = Signal()
     MASCOT_HEIGHT = 100
     TEXT_LEFT = 84
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._pixmap = None
+        holiday_clock().changed.connect(self.update)
         self.titleLabel = QLabel(self)
         setFont(self.titleLabel, 13, QFont.Weight.DemiBold)
         self.bodyLabel = QLabel(self)
@@ -260,19 +260,17 @@ class SupportCard(QWidget):
         color = css(accent(evernight))
         self.titleLabel.setStyleSheet(f"color: {css(text_color())}; background: transparent;")
         self.bodyLabel.setStyleSheet(f"color: {css(text_color(secondary=True))}; background: transparent;")
-        text = html.escape(tr("换个说法搜索，或带上日志去 QQ 群提问"))
-        # 「日志」「QQ 群」做成链接；译文里找不到对应词时只显示文字。
-        for key, word in (("log-folder", tr("日志")), ("qq", tr("QQ 群"))):
-            escaped = html.escape(word)
-            if escaped and escaped in text:
-                text = text.replace(escaped, f'<a href="{key}" style="color: {color}; text-decoration: none;">{escaped}</a>', 1)
+        text = html.escape(tr("换个说法搜索，或者直接上报问题"))
+        # 「上报问题」做成链接；译文里找不到对应词时只显示文字。
+        word = html.escape(tr("上报问题"))
+        if word and word in text:
+            text = text.replace(word, f'<a href="report" style="color: {color}; text-decoration: none;">{word}</a>', 1)
         self.bodyLabel.setText(text)
         self.faqButton.setEvernight(evernight)
-        self._pixmap = None
         self.update()
 
-    def _link(self, key):
-        (self.logsClicked if key == "log-folder" else self.qqClicked).emit()
+    def _link(self, _key):
+        self.reportClicked.emit()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -282,14 +280,11 @@ class SupportCard(QWidget):
         path.addRoundedRect(rect, 10, 10)
         evernight = is_evernight()
         painter.fillPath(path, hint_gradient(rect, evernight))
-        if self._pixmap is None:
-            self._pixmap = load_mascot(Mascot.SERIOUS, self.MASCOT_HEIGHT, self.devicePixelRatioF(), evernight=evernight)
-        if self._pixmap is not None and not self._pixmap.isNull():
-            ratio = self._pixmap.devicePixelRatio() or 1
-            width = self._pixmap.width() / ratio
-            height = self._pixmap.height() / ratio
+        pixmap = load_mascot(Mascot.SERIOUS, self.MASCOT_HEIGHT, self.devicePixelRatioF(), evernight=evernight)
+        if not pixmap.isNull():
+            size = pixmap.deviceIndependentSize()
             painter.save()
             painter.setClipPath(path)
-            x = max(0.0, (self.TEXT_LEFT - width) / 2)
-            painter.drawPixmap(QPointF(x, rect.height() - height + 2), self._pixmap)
+            x = max(0.0, (self.TEXT_LEFT - size.width()) / 2)
+            painter.drawPixmap(QPointF(x, rect.height() - size.height() + 2), pixmap)
             painter.restore()

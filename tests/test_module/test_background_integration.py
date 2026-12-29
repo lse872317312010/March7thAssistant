@@ -100,17 +100,15 @@ def test_background_start_does_not_wait_when_game_is_not_running(monkeypatch):
     backend.wait_for_window.assert_not_called()
 
 
-def test_launcher_keeps_own_foreground_handler(monkeypatch):
+def test_launcher_uses_own_background_handler(monkeypatch):
     import module.automation.launcher_automation as module
-    monkeypatch.setattr(module,'cfg',config())
-    handler=Mock()
-    factory=Mock(return_value=handler)
-    game_factory=Mock(side_effect=AssertionError('launcher must not borrow game HWND'))
-    monkeypatch.setitem(sys.modules, 'module.automation.local_input', SimpleNamespace(LocalInput=factory))
-    monkeypatch.setattr(module,'get_game_controller',game_factory)
-    launcher=SimpleNamespace(logger=Mock())
+    import module.game as game_module
+    game_factory = Mock(side_effect=AssertionError('launcher must not borrow game controller'))
+    monkeypatch.setattr(game_module, 'get_game_controller', game_factory)
+    launcher = SimpleNamespace(logger=Mock())
     module.LauncherAutomation._init_input(launcher)
-    assert launcher.input_handler is handler
+    assert isinstance(launcher.input_handler, module.LauncherBackgroundInput)
+    assert launcher.input_handler.is_background is True
     game_factory.assert_not_called()
 
 
@@ -187,10 +185,11 @@ def test_cloud_selection_ignores_local_background_setting(monkeypatch):
     import module.game as game
     from module.automation.input_base import background_enabled
     from module.automation.cdp_input import CdpInput
+    from module.automation.webkit_input import WebKitCloudInput
     cfg=config('background',cloud=True)
     assert not background_enabled(cfg)
     monkeypatch.setattr(game,'cfg',cfg)
-    assert isinstance(game.get_game_controller().get_input_handler(),CdpInput)
+    assert isinstance(game.get_game_controller().get_input_handler(),(CdpInput,WebKitCloudInput))
 
 
 

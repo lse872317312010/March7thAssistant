@@ -83,6 +83,8 @@ EXCLUDED_TREES = {
 EXCLUDED_FILES = {
     'utils/paths.py': 'Single source of the paths.',
     'build.py': 'Build and packaging, not a desktop runtime entry point.',
+    'tools/macos/build_macos.py': 'macOS build and packaging tool, not a desktop runtime entry point.',
+    'tools/macos/verify_macos_bundle.py': 'macOS bundle verifier that asserts concrete filenames inside isolated test bundles.',
 }
 # Match the expression, not the entire file. A new open("temp") in main.py must still fail.
 OTHER_MEANINGS = {
@@ -95,6 +97,7 @@ OTHER_MEANINGS = {
     ('tasks/weekly/universe.py', 'os.path.join(cfg.universe_path, "logs")'),
     ('utils/temporary_graphics.py', 'os.environ.get("LOCALAPPDATA", "settings")'),  # OS fallback.
     ('module/docs/paths.py', '"Settings"'),  # English breadcrumb root printed in the manuals.
+    ('utils/issue_report.py', 'meta["settings"]'),  # Settings summary inside the uploaded meta.json.
 }
 
 # Only the dictionary keys identify a desktop page. Values and file operations are checked normally.

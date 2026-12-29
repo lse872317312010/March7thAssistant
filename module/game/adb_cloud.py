@@ -62,11 +62,12 @@ def is_cloud_floating_ball_open(image):
     return has_cloud_floating_ball_panel(_read_text(image))
 
 
-def raise_if_cloud_floating_ball(config, auto_instance, *, logger=None, take_screenshot=False):
-    """在 ADB / 安卓云·星穹铁道模式下，若检测到悬浮球面板展开则记日志并立即中断。"""
-    if not is_adb_cloud_mode(config) or auto_instance is None:
-        return
-    pause_ctl.check_stop()
+def _cloud_screen_rows(config, auto_instance, *, take_screenshot=False):
+    """取整屏画面并 OCR 一次，返回识别出来的文字行；取不到画面或识别失败时返回 None。
+
+    画面已是整屏且尺寸正确时直接复用，不额外截图。触摸被拒等不可恢复的错误原样抛出，
+    只有取帧类的临时失败才当成没看到。
+    """
     resolution = get_ui_profile(config).resolution
     frame = getattr(auto_instance, "screenshot", None)
     need_capture = take_screenshot or frame is None or getattr(frame, "size", None) != resolution
@@ -80,27 +81,141 @@ def raise_if_cloud_floating_ball(config, auto_instance, *, logger=None, take_scr
             except AdbError as error:
                 if not error.frame_only and error.code not in _TRANSIENT_FRAME_ERRORS:
                     raise
-                log.debug(f"ADB 云悬浮球检测取帧失败：{error}")
+                log.debug(f"ADB 云 App 界面取帧失败：{error}")
                 captured = False
             except Exception as error:
-                log.debug(f"ADB 云悬浮球检测取帧失败：{error}")
+                log.debug(f"ADB 云 App 界面取帧失败：{error}")
                 captured = False
             if captured:
                 frame = getattr(auto_instance, "screenshot", None)
     if frame is None or getattr(frame, "size", None) != resolution:
-        return
+        return None
     try:
-        detected = is_cloud_floating_ball_open(frame)
+        return _read_text(frame)
     except RunStopRequested:
         raise
     except Exception as error:
-        log.debug(f"ADB 云悬浮球检测识别失败：{error}")
+        log.debug(f"ADB 云 App 界面文字识别失败：{error}")
+        return None
+
+
+def raise_if_cloud_floating_ball(config, auto_instance, *, logger=None, take_screenshot=False):
+    """在 ADB / 安卓云·星穹铁道模式下，若检测到悬浮球面板展开则记日志并立即中断。"""
+    if not is_adb_cloud_mode(config) or auto_instance is None:
         return
-    if not detected:
+    pause_ctl.check_stop()
+    rows = _cloud_screen_rows(config, auto_instance, take_screenshot=take_screenshot)
+    if rows is None:
         return
-    error = cloud_floating_ball_error()
-    (logger or log).error(str(error))
-    raise error
+    if has_cloud_floating_ball_panel(rows):
+        error = cloud_floating_ball_error()
+        (logger or log).error(str(error))
+        raise error
+
+
+# 云 App 的退出确认弹窗：标题几种写法都见过，按钮固定是「继续游戏」和「退出游戏」。
+_EXIT_CONFIRM_TITLES = ("确认退出游戏", "是否确认退出游戏", "是否退出游戏")
+_EXIT_CONFIRM_STAY = ("继续游戏", "取消")
+# 右边那个按钮必须明写着「退出」，不能拿普通确认框的「确定」「确认」顶替。
+_EXIT_CONFIRM_LEAVE = ("退出游戏", "退出")
+
+
+def exit_confirm_continue_point(rows):
+    """整屏 OCR 里若出现退出确认弹窗，返回「继续游戏」这一行；没有则返回 None。
+
+    三块文字必须同属一个面板：标题在上、左边是留下的按钮、右边是明写的「退出游戏」，
+    标题的横向位置还要夹在两个按钮之间。普通确认框的左按钮不点，标题和按钮挤在同一行、
+    或者两个按钮都跑到标题左边的也不算。
+    """
+    for title in rows:
+        if title.text.strip("？?！!。") not in _EXIT_CONFIRM_TITLES:
+            continue
+        for stay in rows:
+            if stay.text not in _EXIT_CONFIRM_STAY:
+                continue
+            # 按钮整块要在标题下方，标题和按钮同高、按钮在标题上面都不算同一个面板。
+            if not (0 <= stay.top - title.bottom <= 220):
+                continue
+            if not any(leave.text in _EXIT_CONFIRM_LEAVE
+                       and abs(leave.point[1] - stay.point[1]) <= 40
+                       and leave.point[0] - stay.point[0] > 0
+                       and abs(leave.point[0] - stay.point[0]) <= 500
+                       and stay.point[0] < title.point[0] < leave.point[0]
+                       for leave in rows):
+                continue
+            return stay
+    return None
+
+
+def _click_exit_confirm(row, auto_instance, logger=None):
+    """点「继续游戏」。点按失败按已知临时错误降级成 False，不可恢复的输入错误照旧抛出。"""
+    click = getattr(auto_instance, "mouse_click", None)
+    if not callable(click):
+        return False
+    was_paused = pause_ctl.is_paused()
+    paused_before = pause_ctl.paused_seconds
+    pause_ctl.checkpoint()
+    if was_paused or pause_ctl.paused_seconds != paused_before:
+        return False
+    deadline = input_deadline.get()
+    if deadline is not None and time.monotonic() >= deadline:
+        return False
+    try:
+        delivered = click(*row.point)
+    except RunStopRequested:
+        raise
+    except AdbError as error:
+        # 触摸被系统拒绝这类错误不能吞：吞了以后任务只会拿一句切屏超时收场。
+        if not error.frame_only and error.code not in _TRANSIENT_FRAME_ERRORS:
+            raise
+        log.debug(f"ADB 云 App 退出确认弹窗点按失败：{error}")
+        return False
+    except Exception as error:
+        log.debug(f"ADB 云 App 退出确认弹窗点按失败：{error}")
+        return False
+    if not delivered:
+        log.debug("ADB 云 App 退出确认弹窗的点按没有送达")
+        return False
+    (logger or log).info("检测到云 App 的退出确认弹窗，已点「继续游戏」继续任务")
+    return True
+
+
+def dismiss_exit_confirm_on_screen(config, auto_instance, *, logger=None, take_screenshot=False):
+    """任务阶段兜底：拿当前整屏画面看一眼，有退出确认弹窗就点继续游戏。
+
+    画面不是整屏或还没有画面时可以补一次截图；取帧失败一律当没看到，不影响主流程。
+    """
+    if not is_adb_cloud_mode(config) or auto_instance is None:
+        return False
+    pause_ctl.check_stop()
+    rows = _cloud_screen_rows(config, auto_instance, take_screenshot=take_screenshot)
+    if rows is None:
+        return False
+    point = exit_confirm_continue_point(rows)
+    if point is None:
+        return False
+    return _click_exit_confirm(point, auto_instance, logger=logger)
+
+
+def handle_unknown_cloud_screen(config, auto_instance, *, logger=None):
+    """识别不出界面时兜底：整屏只识别一次，先看退出确认弹窗，再看悬浮球面板。
+
+    弹窗能点掉就返回 True；悬浮球面板展开则照原样抛错；都不是返回 False。
+    """
+    if not is_adb_cloud_mode(config) or auto_instance is None:
+        return False
+    pause_ctl.check_stop()
+    rows = _cloud_screen_rows(config, auto_instance)
+    if rows is None:
+        return False
+    point = exit_confirm_continue_point(rows)
+    if point is not None:
+        return _click_exit_confirm(point, auto_instance, logger=logger)
+    if has_cloud_floating_ball_panel(rows):
+        error = cloud_floating_ball_error()
+        (logger or log).error(str(error))
+        raise error
+    return False
 
 
 @dataclass(frozen=True)
@@ -149,11 +264,41 @@ def _has_active_pass(rows):
                and int(match[1]) > 0 for row in rows)
 
 
+_CLOUD_LOBBY_ANCHOR_WORDS = (
+    "开通畅玩卡", "星云币时长", "购买即赠畅玩卡", "畅玩卡", "通行证ID", "行证ID", "立享快速进入游戏",
+)
+_CLOUD_START_NORMAL_ROI = (900, 590, 1250, 705)
+_CLOUD_START_WIDE_ROI = (420, 320, 1270, 715)
+
+
+def _ocr_summary(rows, limit=120):
+    """生成脱敏后的精简 OCR 文本摘要，供云队列选择与异常回退排查记录。"""
+    from utils.privacy import scrub_text
+
+    if not rows:
+        return ""
+    joined = " | ".join(row.text for row in rows if getattr(row, "text", None))
+    cleaned = scrub_text(joined)
+    return cleaned[:limit]
+
+
+def _is_abnormal_lobby_layout(rows, text):
+    """识别跨密度迁屏导致控件放大/遮挡「免费时长」的异常云游戏大厅布局。"""
+    wide_start = _find(rows, ("开始游戏",), _CLOUD_START_WIDE_ROI)
+    if wide_start is None:
+        return False
+    if not any(word in text for word in _CLOUD_LOBBY_ANCHOR_WORDS):
+        return False
+    normal_start = _find(rows, ("开始游戏",), _CLOUD_START_NORMAL_ROI)
+    return normal_start is None or "免费时长" not in text
+
+
 class CloudAppStartup:
-    def __init__(self, config, timeout, deadline, notify=None):
+    def __init__(self, config, timeout, deadline, notify=None, rebuild_lobby=None):
         self.config = config
         # notify(state, progress)：大厅、排队、进入游戏时通知控制器，安卓 App 首页据此显示进度。
         self.notify = notify
+        self.rebuild_lobby = rebuild_lobby
         self.timeout = timeout
         self.deadline = deadline
         self.queue_deadline = None
@@ -163,6 +308,8 @@ class CloudAppStartup:
         self.attempts = defaultdict(int)
         self.retry_at = defaultdict(float)
         self.wallet_misses = 0
+        self.layout_anomalies = 0
+        self.layout_rebuilt = False
         self.paid_time = None
         self.pass_active = False
         self.state = None
@@ -244,8 +391,17 @@ class CloudAppStartup:
             return True
         text = "\n".join(row.text for row in rows)
 
+        # 退出确认弹窗不属于启动流程的任何一页。万一它压在大厅或队列上，先点「继续游戏」再说，
+        # 否则后面的倒计时、排队判断全被挡住，最后只能超时。
+        # 走统一的 _click：受启动截止时间、点击冷却和次数限制约束，触摸被拒也会原样报出来。
+        stay = exit_confirm_continue_point(rows)
+        if stay is not None:
+            self._click("exit_confirm", stay, inputs)
+            return True
+
         if any(word in text for word in ("账号密码", "短信验证码", "安全验证")):
-            raise AdbError("manual_action_required", tr("云 App 需要登录或安全验证，本次任务已中断，请先在设备上完成登录"))
+            raise AdbError("manual_action_required", tr("云 App 需要登录或安全验证，本次任务已中断，请先在设备上完成登录"),
+                           manual_action="login")
         if "是否使用星云币时长进入游戏" in text:
             if not self.use_paid:
                 cancel = _find(rows, ("暂不使用",), (160, 180, 1120, 680))
@@ -294,18 +450,25 @@ class CloudAppStartup:
             prior = self.pass_active or (self.use_paid and (self.paid_time or 0) > 0)
             queue = priority if prior else normal
             if queue:
+                log.debug(
+                    f"ADB 云 App 队列选择：target={queue.text} pass={self.pass_active} "
+                    f"use_paid={self.use_paid} paid_time={self.paid_time} summary={_ocr_summary(rows)}"
+                )
                 self._click("select_queue", queue, inputs)
             return True
         if any(word in text for word in ("正在排队", "排队中", "前方还有", "预计等待", "退出排队")):
             if self.queue_deadline is None:
                 try:
-                    minutes = float(getattr(self.config, "cloud_game_max_queue_time", 60))
+                    raw = getattr(self.config, "cloud_game_max_queue_time", 0)
+                    if isinstance(raw, bool):
+                        raise ValueError
+                    minutes = float(raw)
                     seconds = minutes * 60
                     if not math.isfinite(seconds) or minutes < 0:
                         raise ValueError
                 except (TypeError, ValueError, OverflowError) as error:
                     raise AdbError("cloud_queue_time_config", tr("cloud_game_max_queue_time 必须是有限的非负分钟数")) from error
-                self.queue_deadline = time.monotonic() + seconds
+                self.queue_deadline = math.inf if minutes == 0 else time.monotonic() + seconds
                 self.deadline = self.queue_deadline
             if not self.queue_finished:
                 # 已进入排队，之前的点击已生效；重回大厅后使用新的重试额度，排队总时限沿用。
@@ -337,8 +500,13 @@ class CloudAppStartup:
         if entry:
             self._click("login_entry", entry, inputs)
             return True
-        start = _find(rows, ("开始游戏",), (900, 590, 1250, 705))
+        start = _find(rows, ("开始游戏",), _CLOUD_START_NORMAL_ROI)
         if start and "免费时长" in text:
+            self.layout_anomalies = 0
+            if self.state == "queue":
+                log.warning(
+                    f"ADB 云 App 从排队界面回退到大厅（attempts={dict(self.attempts)}，summary={_ocr_summary(rows)}）"
+                )
             self._state("lobby", "ADB 云 App 已登录，准备进入游戏")
             free, paid = _minutes(rows, "免费时长"), _minutes(rows, "星云币时长")
             self.paid_time = paid
@@ -355,6 +523,27 @@ class CloudAppStartup:
                     raise AdbError("cloud_time_exhausted", tr("云 App 的免费时长和星云币时长均已用完，本次任务已中断"))
             self._click("start", start, inputs)
             return True
+        if _is_abnormal_lobby_layout(rows, text):
+            # 严禁在缺少免费时长信息或控件错位时盲点开始游戏，优先尝试一次受控冷重建。
+            self.layout_anomalies += 1
+            if self.layout_anomalies >= 2:
+                if not self.layout_rebuilt and callable(self.rebuild_lobby):
+                    self.layout_rebuilt = True
+                    self.layout_anomalies = 0
+                    self.attempts.clear()
+                    self.retry_at.clear()
+                    self.wallet_misses = 0
+                    rebuilt = self.rebuild_lobby(self.deadline)
+                    if rebuilt:
+                        self.next_read = time.monotonic() + 4
+                        return True
+                if self.layout_rebuilt or self.layout_anomalies >= 3:
+                    raise AdbError(
+                        "cloud_time_unreadable",
+                        tr("检测到云游戏大厅排版异常，无法确认免费时长，本次启动已中断，请彻底关闭云·星穹铁道后重试"),
+                    )
+            return True
+        self.layout_anomalies = 0
         return False
 
     def timeout_error(self):

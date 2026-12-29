@@ -3,11 +3,13 @@ from qfluentwidgets import FluentIcon as FIF
 from app.common.icon import UiIcon
 from app.card.comboboxsettingcard2 import (
     ComboBoxSettingCard2,
+    ComboBoxSettingCardHoliday,
     ComboBoxSettingCardLanguage,
     ComboBoxSettingCardTheme,
 )
 from app.card.switchsettingcard1 import SwitchSettingCard1
 from app.card.pushsettingcard1 import DualPushSettingCard
+from app.card.fontsettingcard import FontSettingCard
 from app.pages.common import elide_label
 from module.config import cfg
 from module.localization import tr
@@ -37,6 +39,17 @@ def build(host):
     )
     host.themeCard = ComboBoxSettingCardTheme(host.window)
     host.themeCard.setParent(host.card_parent)
+    host.holidayThemeCard = ComboBoxSettingCardHoliday(host.window, parent=host.card_parent)
+    host.uiFontCard = FontSettingCard(
+        "ui_font", FIF.FONT, tr('界面字体'),
+        tr('选择界面显示使用的字体，重启后生效'),
+        parent=host.card_parent,
+    )
+    host.codeFontCard = FontSettingCard(
+        "code_font", FIF.CODE, tr('代码字体'),
+        tr('用于日志、帮助代码块和运行提示，重启后生效'),
+        parent=host.card_parent,
+    )
     host.closeWindowActionCard = ComboBoxSettingCard2(
         "close_window_action",
         FIF.CLOSE,
