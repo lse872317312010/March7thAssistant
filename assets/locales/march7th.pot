@@ -6554,6 +6554,22 @@ msgstr ""
 msgid "ADB 会话尚未启动，请先启动游戏"
 msgstr ""
 
+#: module/game/adb.py:987
+msgid "当前虚拟屏不支持触屏画面复核"
+msgstr ""
+
+#: module/game/adb.py:994
+msgid "Android 触点释放未确认，请结束当前会话后重试"
+msgstr ""
+
+#: module/game/adb.py:1018
+msgid "ADB 设备端服务返回了无效的输入回执"
+msgstr ""
+
+#: module/game/adb.py:1336
+msgid "ADB 设备端没有提供有效的帧时间"
+msgstr ""
+
 #: module/game/adb.py:363
 msgid "ADB 设备端服务返回了无效的帧"
 msgstr ""

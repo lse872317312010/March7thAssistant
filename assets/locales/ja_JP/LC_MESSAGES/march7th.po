@@ -6793,6 +6793,22 @@ msgstr ""
 msgid "ADB 会话尚未启动，请先启动游戏"
 msgstr "ADB セッションが開始されていません。先にゲームを起動してください。"
 
+#: module/game/adb.py:987
+msgid "当前虚拟屏不支持触屏画面复核"
+msgstr "現在の仮想ディスプレイではタッチ前に画面を再確認できません。"
+
+#: module/game/adb.py:994
+msgid "Android 触点释放未确认，请结束当前会话后重试"
+msgstr "Android でタッチの解除を確認できませんでした。現在のセッションを終了してから、もう一度お試しください。"
+
+#: module/game/adb.py:1018
+msgid "ADB 设备端服务返回了无效的输入回执"
+msgstr "ADB デバイスサービスから無効な入力確認応答が返されました。"
+
+#: module/game/adb.py:1336
+msgid "ADB 设备端没有提供有效的帧时间"
+msgstr "ADB デバイスから有効なフレームのタイムスタンプを取得できませんでした。"
+
 #: module/game/adb.py:363
 msgid "ADB 设备端服务返回了无效的帧"
 msgstr "ADB デバイスサービスから無効なフレームが返されました。"

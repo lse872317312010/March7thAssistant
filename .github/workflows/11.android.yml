@@ -195,6 +195,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      # pytest-qt loads QtGui even for offscreen Android import tests.
+      - name: Install host libraries for APK cold start tests
+        if: ${{ !inputs.version-code }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libdbus-1-3
+
       # Test the embedded source, not a reconstruction from the checkout.
       # Keep the debug artifact available for diagnosis even if this check fails.
       - name: Verify packaged Python cold start

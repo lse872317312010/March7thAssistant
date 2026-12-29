@@ -6732,6 +6732,22 @@ msgstr "無法讀取裝置端 JAR：{path}。請先構建 Android/device-service
 msgid "ADB 会话尚未启动，请先启动游戏"
 msgstr "ADB 會話尚未啟動，請先啟動遊戲"
 
+#: module/game/adb.py:987
+msgid "当前虚拟屏不支持触屏画面复核"
+msgstr "目前的虛擬螢幕不支援在觸控前再次核對畫面"
+
+#: module/game/adb.py:994
+msgid "Android 触点释放未确认，请结束当前会话后重试"
+msgstr "無法確認 Android 觸控點是否已釋放，請結束目前的工作階段後再試"
+
+#: module/game/adb.py:1018
+msgid "ADB 设备端服务返回了无效的输入回执"
+msgstr "ADB 裝置端服務傳回了無效的輸入確認回應"
+
+#: module/game/adb.py:1336
+msgid "ADB 设备端没有提供有效的帧时间"
+msgstr "ADB 裝置端未提供有效的影格時間戳記"
+
 #: module/game/adb.py:363
 msgid "ADB 设备端服务返回了无效的帧"
 msgstr "ADB 裝置端服務返回了無效的幀"
