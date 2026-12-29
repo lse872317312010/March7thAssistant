@@ -42,3 +42,22 @@ jobs:
           set -euo pipefail
           curl --retry 5 --retry-all-errors -fLsS "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$FILE" -o public.apk
           echo "$DIGEST  public.apk" | sha256sum -c -
+      - name: Put the verified single download link first on the Release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/501664016" --jq '.body' > current.md
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          text = Path("current.md").read_text()
+          url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{os.environ['TAG']}/{os.environ['FILE']}"
+          if text.startswith("**[下载含 APK 的 ZIP]") and "r29.7z.001" in text and "\n适用于 Android 10" in text:
+              intro = f"**[直接下载签名 APK]({url})**\n\n也可点击下方 Assets 中的 `{os.environ['FILE']}`，下载后直接安装，无需解压。\n\n"
+              Path("single.md").write_text(intro + text[text.index("适用于 Android 10"):].rstrip() + "\n")
+          PY
+          if test -s single.md; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/501664016" -f tag_name="$TAG" -F body=@single.md --silent
+          fi
