@@ -45,7 +45,7 @@ WINDOWS_TARGETS = {
 # 兑换码沿用 Windows 的 main.py redemption 子任务。
 WINDOWS_REDEEM = "tasks.daily.redemption.Redemption.start"
 APP_TASKS = {"ROUTINE": "routine", "DAILY": "daily", "POWER": "power", "REDEEM": "redemption", "CURRENCY_WARS_LOOP": "currencywarsloop"}
-# 界面契约里设置对照表的 108 个键（ADB 与网页版共用同一份校验集合）。
+# 界面契约里设置对照表的 111 个键（ADB 与网页版共用同一份校验集合）。
 SETTING_KEYS = {
     "power_enable", "power_plan", "power_plan_keep", "power_plan_continue", "instance_type", "instance_names",
     "use_reserved_trailblaze_power", "use_fuel", "prefer_fuel_tickets", "build_target_enable", "build_target_scheme",
@@ -68,6 +68,7 @@ SETTING_KEYS = {
     "currencywars_enable", "currencywars_type", "currencywars_time_limit",
     "currencywars_rank_difficulty", "currencywars_unfinished_match",
     "currencywars_bonus_enable", "currencywars_fast_mode", "currencywars_inmatch_guide",
+    "currencywars_profile", "currencywars_loss_limit", "currencywars_claim_weekly",
     "currencywars_strategy", "currencywars_investment_priority", "currencywars_remembrance_trailblazer_name",
     "weekly_divergent_enable", "weekly_divergent_type", "weekly_divergent_level",
     "weekly_divergent_bonus_enable", "divergent_auto_save_enable",
@@ -142,7 +143,7 @@ def test_single_steps_use_the_routine_step_names(entry):
 
 def test_setting_keys_match_the_contract_and_exist_in_the_template(entry):
     assert entry.SETTING_KEYS == SETTING_KEYS
-    assert len(SETTING_KEYS) == 108
+    assert len(SETTING_KEYS) == 111
     template = YAML(typ="safe").load((ROOT / "assets" / "config" / "config.example.yaml").read_text(encoding="utf-8"))
     assert SETTING_KEYS <= template.keys()
     assert entry.FIXED_SETTINGS.keys() <= template.keys()
@@ -2078,7 +2079,15 @@ def test_close_still_shuts_down_when_restoring_audio_fails(entry, monkeypatch):
     assert ("audioRecoveryPending", False) not in bridge.calls
 
 
-def test_currency_wars_startup_keeps_page_recognition_and_login_retry_notice(entry, device, monkeypatch):
+@pytest.fixture
+def touch_device(device):
+    module.game.adb_transport.ServiceClient.return_value.hello["features"].extend(
+        ["input_frame_age_guard", "input_frame_guard", "touch_release_receipt"]
+    )
+    return device
+
+
+def test_currency_wars_startup_keeps_page_recognition_and_login_retry_notice(entry, touch_device, monkeypatch):
     from tasks.touch import currency_wars
 
     bridge = Bridge()
@@ -2097,7 +2106,7 @@ def test_currency_wars_startup_keeps_page_recognition_and_login_retry_notice(ent
 
 
 @pytest.mark.parametrize("stopped", [False, True])
-def test_currency_wins_reported_before_a_later_stop_or_failure(entry, device, monkeypatch, stopped):
+def test_currency_wins_reported_before_a_later_stop_or_failure(entry, touch_device, monkeypatch, stopped):
     from tasks.touch import currency_wars
     from utils.pause import RunStopRequested
 
@@ -2518,15 +2527,20 @@ def test_uncaught_bad_zip_during_task_returns_apk_corrupted(entry, device, monke
 
 
 @pytest.mark.parametrize("task,modern", [("CURRENCY_WARS_LOOP", True), ("CURRENCY_WARS_LOOP", False), ("DAILY", True)])
-def test_one_click_uses_calibrated_virtual_screen_when_supported(entry, device, monkeypatch, task, modern):
+def test_one_click_uses_calibrated_virtual_screen_when_supported(entry, touch_device, monkeypatch, task, modern):
     from tasks.touch import currency_wars
     from tasks.touch.currency_wars_guard import recheck_points
 
     controller = module.game.get_game_controller.return_value
-    if modern:
-        module.game.adb_transport.ServiceClient.return_value.hello["features"].append("input_frame_age_guard")
+    if not modern:
+        module.game.adb_transport.ServiceClient.return_value.hello["features"] = ["keep_awake"]
     monkeypatch.setattr(currency_wars, "run_loop", Mock(return_value=True))
     monkeypatch.setattr(rewards, "run_daily_training", Mock(return_value=True))
+    if task == "CURRENCY_WARS_LOOP" and not modern:
+        assert start(entry, task, Bridge()) == "unsupported"
+        controller.prepare_display.assert_not_called()
+        currency_wars.run_loop.assert_not_called()
+        return
     assert start(entry, task, Bridge()) == "success"
     if task == "CURRENCY_WARS_LOOP" and modern:
         controller.enable_touch_calibration.assert_called_once_with(recheck_points)
@@ -2535,11 +2549,10 @@ def test_one_click_uses_calibrated_virtual_screen_when_supported(entry, device, 
 
 
 @pytest.mark.parametrize("client", ["cn", "global", "cloud", "bilibili"])
-def test_one_click_defers_static_launcher_frames(entry, device, monkeypatch, client):
+def test_one_click_defers_static_launcher_frames(entry, touch_device, monkeypatch, client):
     from tasks.touch import currency_wars
 
     controller = module.game.get_game_controller.return_value
-    module.game.adb_transport.ServiceClient.return_value.hello["features"].append("input_frame_age_guard")
     steps = []
     controller.enable_touch_calibration.side_effect = lambda *_: steps.append("guard")
     controller.finish_game_startup.side_effect = lambda: steps.append("ready")
@@ -2549,3 +2562,20 @@ def test_one_click_defers_static_launcher_frames(entry, device, monkeypatch, cli
         assert steps == ["ready", "guard", "loop"]
     else:
         assert steps == ["guard", "ready", "loop"]
+
+
+@pytest.mark.parametrize("feature", ["input_frame_guard", "input_frame_age_guard", "touch_release_receipt"])
+def test_incomplete_service_cannot_bypass_touch_receipts(entry, touch_device, feature):
+    module.game.adb_transport.ServiceClient.return_value.hello["features"].remove(feature)
+    assert start(entry, "CURRENCY_WARS_LOOP", Bridge()) == "unsupported"
+    module.game.get_game_controller.return_value.prepare_display.assert_not_called()
+
+
+def test_invalid_touch_roster_rejected_before_device_start(entry, touch_device):
+    bridge = Bridge()
+    bridge.openDevice = Mock()
+    invalid = '{"version":1,"base":"s2_anaxa_high","stars":{"非法角色":3}}'
+    assert start(entry, "CURRENCY_WARS_LOOP", bridge, currencywars_type="normal",
+                 currencywars_strategy="s2_anaxa_high", currencywars_profile=invalid) == "runtime_error"
+    bridge.openDevice.assert_not_called()
+    assert any(call[:2] == ("log", "ERROR") and "策略配置" in call[2] for call in bridge.calls)

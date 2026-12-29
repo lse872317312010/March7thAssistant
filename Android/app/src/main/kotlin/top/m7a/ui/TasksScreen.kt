@@ -85,8 +85,15 @@ internal fun TasksScreen(
                     }
                 },
                 Modifier.fillMaxWidth(), icon = M7Icons.Play, style = ActionStyle.START,
-                enabled = !state.busy && state.permission != PermissionState.CHECKING,
+                enabled = !state.busy && state.permission != PermissionState.CHECKING && state.config.warsRankAllowed,
             )
+            PanelCard(padding = PaddingValues(0.dp)) {
+                SettingRow(
+                    tr(R.string.cw_touch_settings), icon = M7Icons.Settings, value = touchWarsSummary(state.config),
+                    summary = if (state.config.warsRankAllowed) null else tr(R.string.cw_touch_bad_rank),
+                    onClick = { navigator.openRoute(Route(SubPage.TASK, taskPageArg(TaskPage.CURRENCY_WARS))) },
+                )
+            }
         }
         when (section) {
             TasksSection.REGULAR -> RegularTaskList(state, catalog, device, navigator)

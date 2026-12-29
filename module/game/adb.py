@@ -238,10 +238,14 @@ class AdbGameController(GameControllerBase):
             if isinstance(to_pid, int) and to_pid > 0:
                 self._game_pid = to_pid
         elif name == "device_state":
+            previous = self._interactive, self._keyguard_locked
             if "interactive" in event:
                 self._interactive = bool(event["interactive"])
             if "keyguard_locked" in event:
                 self._keyguard_locked = bool(event["keyguard_locked"])
+            if previous != (self._interactive, self._keyguard_locked):
+                # 同一批事件可能已熄屏又亮屏，最终状态正常也不能复用原来的点击依据。
+                self._invalidate_input_frame(event.get("frame_seq", 0) + 1)
         elif name == "device_wake":
             if event.get("tripped"):
                 self._wake_tripped = True
@@ -992,20 +996,22 @@ class AdbGameController(GameControllerBase):
                          f"display_id={self._display_id} frame_seq={self._frame_seq}")
         return self._failure
 
-    def _input_receipt(self, command, action, response, *, strict):
+    def _input_receipt(self, command, action, response, *, strict, verified_image_ns=None):
         """区分派发结果与清理回执。已取消的手势也可能改变了游戏画面。"""
         delivered = response.get("delivered")
         release = response.get("release")
         terminal = command in ("tap", "swipe", "cancel_sdk_exit") or action == "up"
         stamp = response.get("input_ns")
-        valid_stamp = type(stamp) is int and stamp > 0 and (self._input_ns is None or stamp >= self._input_ns)
+        # 只比较设备端时间。新手势的派发或取消必定晚于它所复核的那张图。
+        valid_stamp = (type(stamp) is int and stamp > 0 and (self._input_ns is None or stamp >= self._input_ns)
+                       and (verified_image_ns is None or stamp > verified_image_ns))
         if strict:
             display = response.get("display_id")
             expected = ("up" if terminal else None) if delivered is True else "cancel"
             if (type(delivered) is not bool or release != expected or not valid_stamp
                     or type(display) is not int or display != self._display_id):
                 raise self._unconfirmed_release(command, action, f"delivered={delivered} release={release} "
-                                                f"input_ns={stamp} display_id={display}")
+                                                f"input_ns={stamp} verified_image_ns={verified_image_ns} display_id={display}")
         elif type(delivered) is not bool or (delivered and self._display_id != 0 and not valid_stamp):
             if action == "up":
                 return False  # 旧服务不确定的 UP 由 finally 锁定会话。
@@ -1045,6 +1051,7 @@ class AdbGameController(GameControllerBase):
 
         with self._lock:
             action = params.get("action")
+            verified_image_ns = None
             if action in ("up", "move") and not self._pointer_down:
                 return rejected("pointer_not_down")
             if action != "up":
@@ -1067,7 +1074,7 @@ class AdbGameController(GameControllerBase):
                 if (self._frame_seq if source_seq is None else source_seq) < self._input_frame_floor:
                     return rejected("stale_input_frame")
                 if self._touch_guard is not None and command in ("tap", "swipe", "touch"):
-                    reason = self._touch_guard.verify(self, command, params, source_seq)
+                    reason, verified_image_ns = self._touch_guard.verify(self, command, params, source_seq)
                     if reason:
                         self._invalidate_input_frame()
                         return rejected(reason)
@@ -1094,12 +1101,14 @@ class AdbGameController(GameControllerBase):
                         return rejected("budget_expired")
                     attempted_at = now
                     response, _ = self._call(command, timeout=timeout, display_id=self._display_id, **params)
-                delivered = self._input_receipt(command, action, response, strict=strict or "release" in response)
+                delivered = self._input_receipt(command, action, response, strict=strict or "release" in response,
+                                                verified_image_ns=verified_image_ns)
                 release_confirmed = delivered or response.get("release") == "cancel"
                 return delivered or rejected("not_delivered", delivered=False)
             except AdbError as error:
                 if error.touch_receipt is not None:
-                    self._input_receipt(command, action, dict(error.touch_receipt, delivered=False), strict=True)
+                    self._input_receipt(command, action, dict(error.touch_receipt, delivered=False), strict=True,
+                                        verified_image_ns=verified_image_ns)
                     release_confirmed = True  # 只确认已经取消，仍向上层报告原始异常。
                     raise
                 if strict and (action == "up" or error.code in {"inject_failed", "internal"}):
@@ -1326,6 +1335,10 @@ class AdbGameController(GameControllerBase):
             if type(age) is not int or age < 0:
                 raise AdbError("invalid_response", tr("ADB 设备端没有提供有效的帧时间"), frame_only=True)
             image.info["adb_captured_at"] = now - age / 1000
+            # FrameSequencer 仅在 ImageReader 时钟与设备 System.nanoTime() 可比时置位。
+            image_ns = header.get("image_ns")
+            if header.get("timestamp_comparable") is True and type(image_ns) is int and image_ns > 0:
+                image.info["adb_image_ns"] = image_ns
         return seq, image
 
     def _capture_emulator(self, pixels):

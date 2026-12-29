@@ -40,7 +40,7 @@ internal enum class TaskPage(val title: Int, val tasks: List<TaskId>) {
     /** 领取奖励两种运行方式都有；活动和资产管理只有网页版会执行。 */
     fun availableIn(mode: RunMode): Boolean = when (this) {
         REWARDS -> true
-        // 触屏循环从任务列表直接开始，网页版单独提供策略设置页。
+        // 手机端的设置入口紧跟一键开刷按钮，不再重复列在每周分组。
         CURRENCY_WARS -> mode == RunMode.WEBVIEW_CLOUD
         ACTIVITY, ASSETS -> mode == RunMode.WEBVIEW_CLOUD
         else -> tasks.any { it.isSupportedIn(mode) }
@@ -308,9 +308,13 @@ internal enum class CurrencyWarsPreset(
 internal val CurrencyWarsDifficulty.isHigherDifficulty: Boolean
     get() = this != CurrencyWarsDifficulty.LOWEST
 
+/** 标准博弈没有晋升点封顶档。旧设置需用户重新选择，避免悄悄沿用当前职级。 */
+internal val TaskConfig.warsRankAllowed: Boolean
+    get() = currencyWarsType == CurrencyWarsType.OVERCLOCK || currencyWarsDifficulty != CurrencyWarsDifficulty.PROMOTION_CAP
+
 /** 较高职级难度搭配通用策略（且未启用局内推荐攻略）时，应提醒调整策略。 */
 internal fun TaskConfig.needsCurrencyWarsStrategyGuidance(): Boolean =
-    !currencyWarsInmatchGuide &&
+    (runMode == RunMode.ADB || !currencyWarsInmatchGuide) &&
         currencyWarsStrategy == CurrencyWarsStrategy.DEFAULT &&
         currencyWarsDifficulty.isHigherDifficulty
 

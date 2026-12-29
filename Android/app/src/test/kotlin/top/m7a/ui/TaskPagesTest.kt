@@ -193,13 +193,22 @@ class TaskPagesTest {
     }
 
     @Test
+    fun touchOnlyOffersPromotionInOverclockAndDoesNotRelyOnWebGuide() {
+        val touch = TaskConfig(currencyWarsDifficulty = CurrencyWarsDifficulty.PROMOTION_CAP, currencyWarsInmatchGuide = true)
+        assertTrue(touch.warsRankAllowed)
+        assertFalse(touch.copy(currencyWarsType = CurrencyWarsType.NORMAL).warsRankAllowed)
+        assertTrue(touch.needsCurrencyWarsStrategyGuidance())
+        assertFalse(touch.copy(runMode = RunMode.WEBVIEW_CLOUD).needsCurrencyWarsStrategyGuidance())
+    }
+
+    @Test
     fun currencyWarsStrategyGuidanceMatchesDifficultyAndStrategy() {
         assertFalse(CurrencyWarsDifficulty.LOWEST.isHigherDifficulty)
         assertTrue(CurrencyWarsDifficulty.CURRENT.isHigherDifficulty)
         assertTrue(CurrencyWarsDifficulty.HIGHEST.isHigherDifficulty)
         assertTrue(CurrencyWarsDifficulty.PROMOTION_CAP.isHigherDifficulty)
 
-        val base = TaskConfig()
+        val base = TaskConfig(runMode = RunMode.WEBVIEW_CLOUD)
         assertFalse(base.needsCurrencyWarsStrategyGuidance())
         for (difficulty in listOf(
             CurrencyWarsDifficulty.CURRENT,

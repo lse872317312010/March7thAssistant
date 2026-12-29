@@ -6,6 +6,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from module.automation.input_base import limit_input_deadline, observe_input_dispatch
+from module.game.adb_transport import AdbError
 from module.game.adb_viewport import FULL_VIEWPORT, normalize_viewport
 from tasks.touch import currency_wars
 from tasks.touch.currency_wars_guard import recheck_points
@@ -193,3 +194,71 @@ def test_ocr_only_reused_once_for_identical_new_samples(device, monkeypatch, cas
         auto.screenshot = c.capture_frame()[0]
         war._perform_frame_ocr()
         assert perform.call_count == 2
+
+
+@pytest.mark.parametrize("during_check", [False, True])
+@pytest.mark.parametrize("asleep", [False, True])
+def test_lock_and_unlock_in_same_event_batch_invalidates_source(device, s1, during_check, asleep):
+    c = device.controller
+    original = c.capture_frame()[0].info["adb_frame_seq"]
+
+    def lock_unlock():
+        s1.event("device_state", interactive=not asleep, keyguard_locked=True, frame_seq=s1.sequence)
+        s1.event("device_state", interactive=True, keyguard_locked=False, frame_seq=s1.sequence)
+        device.on_frame = None
+
+    if during_check:
+        device.on_frame = lock_unlock
+    else:
+        lock_unlock()
+    sent = Mock()
+    with observe_input_dispatch(sent, frame_sequence=original):
+        assert not device.inputs.mouse_click(640, 360)
+    sent.assert_not_called()
+    assert c._input_frame_floor > original and not device.calls
+    assert c.capture_frame(fresh=True)
+    assert device.inputs.mouse_click(640, 360)
+
+
+@pytest.mark.parametrize("bad_clock", [
+    {"timestamp_comparable": False}, {"timestamp_comparable": 1}, {"image_ns": True}, {"image_ns": 0},
+])
+def test_new_touch_requires_comparable_clock_on_verification_frame(device, s1, monkeypatch, bad_clock):
+    assert device.controller.capture_frame()
+    original = s1.reply
+
+    def reply(request):
+        header, data = original(request)
+        if request["cmd"] == "frame":
+            header.update(bad_clock)
+        return header, data
+
+    monkeypatch.setattr(s1, "reply", reply)
+    assert not device.inputs.mouse_click(640, 360)
+    assert not device.calls and device.controller._failure is None
+
+
+@pytest.mark.parametrize("release", ["up", "cancel", "error"])
+@pytest.mark.parametrize("offset", [-1, 0])
+def test_receipt_must_postdate_actual_verified_frame(device, s1, monkeypatch, release, offset):
+    c = device.controller
+    source_ns = c.capture_frame()[0].info["adb_image_ns"]
+    original = s1.reply
+
+    def reply(request):
+        header, data = original(request)
+        if request["cmd"] == "tap":
+            assert s1.image_ns + offset > source_ns
+            header.update(input_ns=s1.image_ns + offset)
+            if release != "up":
+                header.update(delivered=False, release="cancel")
+            if release == "error":
+                header = {"error": dict(header, code="inject_failed", message="test")}
+        return header, data
+
+    monkeypatch.setattr(s1, "reply", reply)
+    for _ in range(2):
+        with pytest.raises(AdbError) as caught:
+            device.inputs.mouse_click(640, 360)
+        assert caught.value.code == "touch_release_uncertain"
+    assert len(device.calls) == 1

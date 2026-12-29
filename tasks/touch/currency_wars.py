@@ -9,16 +9,18 @@ from module.game.adb_transport import AdbError
 from module.logger import log
 from module.screen import screen
 from tasks.touch import currency_wars_ocr as recognition
+from tasks.touch.currency_wars_rank import TouchRankFrame, TouchRankMixin
+from tasks.touch.currency_wars_runtime import Progress, TouchRuntimeMixin, run_session
+from tasks.touch.currency_wars_reward import TouchRewardMixin, touch_reward_page
 from tasks.weekly.currency_wars import ACTIVE_PAGES, CurrencyWars, CurrencyWarsReadTimeout, CurrencyWarsRecoverable, CurrencyWarsUnavailable
 from tasks.weekly.currency_wars_touch import observed_point, same_display_frames
 from tasks.weekly.currency_wars_ui import (
     DETAIL_EQUIP, DETAIL_RECOMMEND, DETAIL_SELL, EMPLOYEE_NAME, HALO_CONFIRM, INVESTMENT_CONFIRM, SUPPLY_CONFIRM,
     TEA_RETURN, BoardLayout, EmployeeHeader, Frame, Page, ShopLayout, template,
 )
-from utils.pause import pause_ctl
 
 
-class TouchFrame(Frame):
+class TouchFrame(TouchRankFrame, Frame):
     encounter_centers = (594, 1326)
     rechecked_exit = False
     active_exit_settle_area = recognition.EXIT_SETTLE.area
@@ -265,6 +267,10 @@ class TouchFrame(Frame):
 
     @cached_property
     def halo_detail_close(self):
+        return self.panel_close_icon
+
+    @cached_property
+    def panel_close_icon(self):
         # 独立卡片的叉号可能在卡片右上角而非屏幕最右侧。只使用实际匹配且唯一的图标。
         import cv2
         import numpy as np
@@ -327,7 +333,7 @@ class TouchFrame(Frame):
         # 面板淡入或 OCR 漏字时，背景的商店、出战仍可能可读。等下一帧核实再操作。
         if page in (Page.BOARD, Page.BENCH_FULL, Page.SHOP) and self.employee_header is self.compact_header:
             return Page.CONFLICT
-        return page
+        return touch_reward_page(self, page)
 
     def detail_dismiss_point(self):
         if self.page not in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT):
@@ -365,15 +371,17 @@ class TouchFrame(Frame):
         return page in (Page.CHOICE, Page.TEA) and self.has("返回备战界面", area=TEA_RETURN, contains=True)
 
 
-class TouchCurrencyWars(CurrencyWars):
+class TouchCurrencyWars(TouchRuntimeMixin, TouchRankMixin, TouchRewardMixin, CurrencyWars):
     frame_type = TouchFrame
     ui_profile = "touch_720"
 
     def __init__(self, *, on_summary=None):
         super().__init__()
+        self.progress = Progress()
         self.wins = 0
         self.on_summary = on_summary
         self._ocr_sample = None
+        self._ocr_lines = {}
 
     def _perform_frame_ocr(self):
         # 静态菜单常连续产生相同画面。只复用一次完整识别，始终重新分类并使用新帧的时序。
@@ -390,7 +398,10 @@ class TouchCurrencyWars(CurrencyWars):
                 image.info["adb_ocr_reused"] = True
                 auto.ocr_result = result
                 return
-        super()._perform_frame_ocr()
+        from module.ocr.ncnn_engine import reuse_unchanged_lines
+
+        with reuse_unchanged_lines(self._ocr_lines):
+            super()._perform_frame_ocr()
         if auto.ocr_result:
             self._ocr_sample = time.monotonic(), image, deepcopy(auto.ocr_result)
 
@@ -406,6 +417,7 @@ class TouchCurrencyWars(CurrencyWars):
             summary = f"货币战争本局战败，本轮已胜利 {self.wins} 局"
         else:
             return
+        self.progress.outcomes += 1
         log.info(summary)
         if self.on_summary:
             self.on_summary(summary)
@@ -665,10 +677,4 @@ def recognize_start_page(image):
 
 
 def run_loop(*, on_summary=None):
-    war = TouchCurrencyWars(on_summary=on_summary)
-    deadline = war.run_deadline()
-    while True:
-        pause_ctl.checkpoint()
-        if not war.start(loop=True, run_deadline=deadline):
-            log.error(f"货币战争自动刷取已停止，本轮已胜利 {war.wins} 局。请查看上一条对局记录。")
-            return False
+    return run_session(TouchCurrencyWars(on_summary=on_summary))

@@ -1,4 +1,6 @@
 """在货币战争触屏输入前，用新帧复核 OCR 定位的控件，避免再做一轮整屏 OCR。"""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from numbers import Real
 
 import cv2
@@ -8,6 +10,77 @@ from PIL import Image
 
 _SIZE = (1280, 720)
 _SEARCH = 8
+
+
+_decision = ContextVar("currency_wars_decision", default=None)
+
+
+@contextmanager
+def protect_decision(frame):
+    """仅在当前手势内携带本次决策所依赖的观察。"""
+    token = _decision.set(frame)
+    try:
+        yield
+    finally:
+        _decision.reset(token)
+
+
+def _evidence(frame, points):
+    from tasks.weekly.currency_wars_ui import Page
+
+    page = frame.page
+    if page == Page.RANK:
+        from tasks.touch.currency_wars_rank import BADGE, RETURN, UP
+        from tasks.weekly.currency_wars_ui import RANK_MODE, RANK_TIER
+        yield BADGE
+        if frame.badge_area:
+            yield frame.badge_area
+        yield RANK_MODE
+        yield RANK_TIER
+        yield UP
+        yield RETURN
+    elif page in (Page.BOARD, Page.BENCH_FULL, Page.SHOP):
+        layout = frame.board_layout
+        yield frame.stage_area
+        # 商店卡的落点在肖像上，远离商品名、星级和价格，单查落点无法排除自动刷新。
+        if page == Page.SHOP:
+            yield layout.gold
+            shop = frame.shop_layout
+            x, y = (v * 1.5 for v in points[0])
+            column = int((x - shop.left) // shop.pitch)
+            if 0 <= column < 5 and y < 440:
+                yield shop.area(column, 0, 282, 245, 335)
+                yield shop.area(column, 61, 61, 181, 125)
+            else:
+                yield shop.refresh_cost
+        elif len(points) == 2:
+            # 拖动时同时检查起点和目标格周围的角色外观。
+            for x, y in points:
+                x, y = int(x * 1.5), int(y * 1.5)
+                yield max(0, x - 53), max(0, y - 60), min(1920, x + 53), min(1080, y + 50)
+        elif points[0][0] < 180 and points[0][1] > 490:
+            yield layout.gold
+            yield layout.exp
+            yield layout.xp_cost
+    elif page in (Page.DETAIL, Page.PARTNER_DETAIL):
+        yield frame.employee_header.name
+    elif page in (Page.WEEKLY, Page.HOME):
+        from tasks.touch.currency_wars_reward import score_area
+        if area := score_area(frame):
+            yield area
+
+
+def _same_evidence(previous, current, points):
+    frame = _decision.get()
+    if frame is None:
+        return True
+    for area in _evidence(frame, points):
+        box = tuple(round(v / 1.5) for v in area)
+        delta = cv2.absdiff(np.asarray(previous.crop(box)), np.asarray(current.crop(box)))
+        # 局部字形或徽章改变即放弃旧决策，不能被大面积不变的底色稀释。
+        if cv2.blur((delta.max(axis=2) > 48).astype(np.float32), (9, 9)).max() > .20:
+            return False
+    return True
 
 
 def _same_scene(previous, current):
@@ -82,7 +155,7 @@ def recheck_points(previous, current, points):
             return None
         if any(not isinstance(v, Real) or isinstance(v, bool) or not 0 <= v < limit for v, limit in zip(point, _SIZE)):
             return None
-    if not _same_scene(previous, current):
+    if not _same_scene(previous, current) or not _same_evidence(previous, current, points):
         return None
     result = []
     for x, y in points:

@@ -110,17 +110,31 @@ internal fun CurrencyWarsPage(context: PageContext) {
     PageScaffold(
         tr(R.string.task_currency_wars), context,
         bottom = {
-            StartBar(
-                context,
-                listOf(
-                    StartChoice(TaskId.CURRENCY_WARS_LOOP, tr(R.string.run_loop), M7Icons.Repeat, primary = false),
-                    StartChoice(TaskId.CURRENCY_WARS, tr(R.string.run_once), M7Icons.Play),
-                ),
-                idle = false, note = tr(R.string.cw_loop_note),
-            )
+            if (context.web) {
+                StartBar(
+                    context,
+                    listOf(
+                        StartChoice(TaskId.CURRENCY_WARS_LOOP, tr(R.string.run_loop), M7Icons.Repeat, primary = false),
+                        StartChoice(TaskId.CURRENCY_WARS, tr(R.string.run_once), M7Icons.Play),
+                    ),
+                    idle = false, note = tr(R.string.cw_loop_note),
+                )
+            } else {
+                StartBar(
+                    context, listOf(StartChoice(TaskId.CURRENCY_WARS_LOOP, tr(R.string.currency_wars_start), M7Icons.Play)),
+                    idle = false, ready = config.warsRankAllowed,
+                    note = if (config.warsRankAllowed) tr(R.string.cw_touch_limit, config.currencyWarsLossLimit)
+                    else tr(R.string.cw_touch_bad_rank),
+                )
+            }
         },
     ) {
-        WeeklyIntro(M7Icons.Coins, tr(R.string.cw_intro), context.state.stamp(Stamp.CURRENCY_WARS))
+        if (context.web) {
+            WeeklyIntro(M7Icons.Coins, tr(R.string.cw_intro), context.state.stamp(Stamp.CURRENCY_WARS))
+        } else {
+            PageIntro(M7Icons.Coins, touchWarsSummary(config), detail = tr(R.string.cw_touch_intro))
+            if (!config.warsRankAllowed) Notice(NoticeLevel.WARNING, tr(R.string.cw_touch_bad_rank))
+        }
         if (config.needsCurrencyWarsStrategyGuidance()) {
             Notice(
                 NoticeLevel.WARNING,
@@ -129,11 +143,13 @@ internal fun CurrencyWarsPage(context: PageContext) {
                 onAction = if (enabled) ({ showPresetPicker = true }) else null,
             )
         }
-        PanelCard(padding = PaddingValues(0.dp)) {
-            SwitchRow(
-                tr(R.string.include_main), config.currencyWarsEnable, { update(config.copy(currencyWarsEnable = it)) },
-                summary = tr(R.string.cw_include_summary), enabled = enabled,
-            )
+        if (context.web) {
+            PanelCard(padding = PaddingValues(0.dp)) {
+                SwitchRow(
+                    tr(R.string.include_main), config.currencyWarsEnable, { update(config.copy(currencyWarsEnable = it)) },
+                    summary = tr(R.string.cw_include_summary), enabled = enabled,
+                )
+            }
         }
         SectionHeader(tr(R.string.cw_presets), tr(R.string.cw_presets_note))
         PanelCard {
@@ -170,29 +186,51 @@ internal fun CurrencyWarsPage(context: PageContext) {
                 enabled = enabled, onClick = { picker = CwPicker.STRATEGY },
             )
             RowDivider()
-            SwitchRow(
-                tr(R.string.cw_inmatch_guide), config.currencyWarsInmatchGuide,
-                {
-                    if (it) dismissedGuidance = false
-                    update(config.copy(currencyWarsInmatchGuide = it))
-                },
-                summary = tr(R.string.cw_inmatch_guide_summary), enabled = enabled,
-            )
+            if (context.web) {
+                SwitchRow(
+                    tr(R.string.cw_inmatch_guide), config.currencyWarsInmatchGuide,
+                    {
+                        if (it) dismissedGuidance = false
+                        update(config.copy(currencyWarsInmatchGuide = it))
+                    },
+                    summary = tr(R.string.cw_inmatch_guide_summary), enabled = enabled,
+                )
+            } else {
+                CurrencyWarsProfileRow(context)
+            }
             RowDivider()
             SettingRow(
                 tr(R.string.cw_investment), value = tr(config.currencyWarsInvestment.title), summary = tr(R.string.cw_investment_summary),
                 enabled = enabled, onClick = { picker = CwPicker.INVESTMENT },
             )
-            RowDivider()
-            SettingRow(
-                tr(R.string.cw_unfinished), value = tr(config.currencyWarsUnfinished.title), summary = tr(R.string.cw_unfinished_summary),
-                enabled = enabled, onClick = { picker = CwPicker.UNFINISHED },
-            )
-            RowDivider()
-            SwitchRow(
-                tr(R.string.cw_bonus), config.currencyWarsBonusEnable, { update(config.copy(currencyWarsBonusEnable = it)) },
-                summary = tr(R.string.cw_bonus_summary), enabled = enabled,
-            )
+            if (context.web) {
+                RowDivider()
+                SettingRow(
+                    tr(R.string.cw_unfinished), value = tr(config.currencyWarsUnfinished.title), summary = tr(R.string.cw_unfinished_summary),
+                    enabled = enabled, onClick = { picker = CwPicker.UNFINISHED },
+                )
+                RowDivider()
+                SwitchRow(
+                    tr(R.string.cw_bonus), config.currencyWarsBonusEnable, { update(config.copy(currencyWarsBonusEnable = it)) },
+                    summary = tr(R.string.cw_bonus_summary), enabled = enabled,
+                )
+            }
+        }
+        if (!context.web) {
+            SectionHeader(tr(R.string.cw_touch_loop))
+            PanelCard(padding = PaddingValues(0.dp)) {
+                StepperRow(
+                    tr(R.string.cw_loss_limit), config.currencyWarsLossLimit, TaskConfig.CURRENCY_WARS_LOSS_RANGE,
+                    { update(config.copy(currencyWarsLossLimit = it)) },
+                    summary = tr(R.string.cw_loss_limit_summary), enabled = enabled,
+                )
+                RowDivider()
+                SwitchRow(
+                    tr(R.string.cw_claim_weekly), config.currencyWarsClaimWeekly,
+                    { update(config.copy(currencyWarsClaimWeekly = it)) },
+                    summary = tr(R.string.cw_claim_summary), enabled = enabled,
+                )
+            }
         }
         ExpandableGroup(
             tr(R.string.section_advanced),
@@ -229,7 +267,9 @@ internal fun CurrencyWarsPage(context: PageContext) {
             onDismiss = ::close,
         )
         CwPicker.DIFFICULTY -> EnumDialog(
-            tr(R.string.cw_difficulty), CurrencyWarsDifficulty.entries, config.currencyWarsDifficulty, { tr(it.title) },
+            tr(R.string.cw_difficulty),
+            CurrencyWarsDifficulty.entries.filter { context.web || config.copy(currencyWarsDifficulty = it).warsRankAllowed },
+            config.currencyWarsDifficulty, { tr(it.title) },
             onSelect = {
                 val changed = it != config.currencyWarsDifficulty
                 update(config.copy(currencyWarsDifficulty = it))

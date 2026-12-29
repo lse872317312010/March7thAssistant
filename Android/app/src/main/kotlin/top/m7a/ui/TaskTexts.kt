@@ -65,6 +65,8 @@ internal val CurrencyWarsStrategy.title: Int
         CurrencyWarsStrategy.DEFAULT -> R.string.cw_strategy_default
         CurrencyWarsStrategy.S2_ANAXA_HIGH -> R.string.cw_strategy_anaxa_high
         CurrencyWarsStrategy.S2_ANAXA_A820 -> R.string.cw_strategy_anaxa_a820
+        CurrencyWarsStrategy.S2_FIREFLY_HANYA -> R.string.cw_strategy_firefly
+        CurrencyWarsStrategy.S2_SERVAL_HANYA -> R.string.cw_strategy_serval
     }
 
 internal val CurrencyWarsStrategy.detail: Int
@@ -72,6 +74,8 @@ internal val CurrencyWarsStrategy.detail: Int
         CurrencyWarsStrategy.DEFAULT -> R.string.cw_strategy_default_detail
         CurrencyWarsStrategy.S2_ANAXA_HIGH -> R.string.cw_strategy_anaxa_high_detail
         CurrencyWarsStrategy.S2_ANAXA_A820 -> R.string.cw_strategy_anaxa_a820_detail
+        CurrencyWarsStrategy.S2_FIREFLY_HANYA -> R.string.cw_strategy_firefly_detail
+        CurrencyWarsStrategy.S2_SERVAL_HANYA -> R.string.cw_strategy_serval_detail
     }
 
 internal val CurrencyWarsUnfinished.title: Int

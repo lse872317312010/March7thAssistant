@@ -111,6 +111,9 @@ class TaskModelTest {
         "currencywars_fast_mode" to false,
         "currencywars_inmatch_guide" to false,
         "currencywars_strategy" to "default",
+        "currencywars_profile" to "",
+        "currencywars_loss_limit" to 3,
+        "currencywars_claim_weekly" to true,
         "currencywars_investment_priority" to "strategy",
         "currencywars_remembrance_trailblazer_name" to "",
         "weekly_divergent_enable" to false,
@@ -244,6 +247,8 @@ class TaskModelTest {
         currencyWarsFastMode = true,
         currencyWarsInmatchGuide = true,
         currencyWarsStrategy = CurrencyWarsStrategy.S2_ANAXA_A820,
+        currencyWarsLossLimit = 4,
+        currencyWarsClaimWeekly = false,
         currencyWarsInvestment = CurrencyWarsInvestment.CATALOG,
         currencyWarsTrailblazerName = "星",
         weeklyDivergentEnable = true,
@@ -293,7 +298,7 @@ class TaskModelTest {
         val settings = TaskConfig().toSettings(catalog)
 
         assertEquals(defaultSettings, settings)
-        assertEquals(108, settings.size)
+        assertEquals(111, settings.size)
         assertEquals("6", settings["instance_team_number"])
     }
 
@@ -373,8 +378,11 @@ class TaskModelTest {
             "currencywars_unfinished_match" to "resume",
             "currencywars_bonus_enable" to true,
             "currencywars_fast_mode" to true,
-            "currencywars_inmatch_guide" to true,
+            "currencywars_inmatch_guide" to false,
             "currencywars_strategy" to "s2_anaxa_a820",
+            "currencywars_profile" to "",
+            "currencywars_loss_limit" to 4,
+            "currencywars_claim_weekly" to false,
             "currencywars_investment_priority" to "catalog",
             "currencywars_remembrance_trailblazer_name" to "星",
             "weekly_divergent_enable" to true,
@@ -540,6 +548,9 @@ class TaskModelTest {
             TaskConfig(activityGardenOfPlentyType = InstanceType.CAVERN),
             TaskConfig(memoryOneTeam = emptyList()),
             TaskConfig(memoryOneTeam = listOf(ChallengeMember("March7th", -2))),
+            TaskConfig(currencyWarsLossLimit = 0),
+            TaskConfig(currencyWarsLossLimit = 6),
+            TaskConfig(currencyWarsProfile = "字".repeat(3000)),
             TaskConfig(currencyWarsTimeLimit = -1),
             TaskConfig(currencyWarsTimeLimit = 1441),
             TaskConfig(currencyWarsTrailblazerName = "a".repeat(25)),
@@ -621,7 +632,7 @@ class TaskModelTest {
         assertEquals(webConfig, decoded)
         assertEquals(RunMode.WEBVIEW_CLOUD, decoded.runMode)
         assertTrue(decoded.isValid)
-        assertEquals(108, decoded.toSettings(catalog).size)
+        assertEquals(111, decoded.toSettings(catalog).size)
 
         // 网页版云游戏开放全部 14 项电脑版任务；ADB 触屏增加货币战争循环。
         assertEquals(14, WEBVIEW_CLOUD_TASKS.size)

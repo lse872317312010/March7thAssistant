@@ -159,6 +159,7 @@ SETTING_KEYS = frozenset({
     "currencywars_enable", "currencywars_type", "currencywars_time_limit",
     "currencywars_rank_difficulty", "currencywars_unfinished_match",
     "currencywars_bonus_enable", "currencywars_fast_mode", "currencywars_inmatch_guide",
+    "currencywars_profile", "currencywars_loss_limit", "currencywars_claim_weekly",
     "currencywars_strategy", "currencywars_investment_priority", "currencywars_remembrance_trailblazer_name",
     # 差分宇宙
     "weekly_divergent_enable", "weekly_divergent_type", "weekly_divergent_level",
@@ -1653,6 +1654,15 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
             raise RunStopRequested()
         module_name, entry = TASK_TARGETS[task]
         values = build_settings(settings, run_mode=RUN_MODE_ADB)
+        if task == "CURRENCY_WARS_LOOP" and values["currencywars_profile"]:
+            # 在创建虚拟屏、启动游戏之前报出阵容名称、节点和角色配置错误。
+            from tasks.touch.currency_wars_profile import resolve_profile
+            from tasks.weekly import currency_wars_strategy as policy
+            mode = values["currencywars_type"]
+            selected = policy.resolve_strategy(values["currencywars_strategy"])
+            if selected == policy.A820_ANAXA and mode == "overclock":
+                selected = policy.HIGH_ANAXA
+            resolve_profile(values["currencywars_profile"], selected, mode)
         cfg.set_values(values)
         cloud = values.get("adb_game_client") == "cloud"
         # 同进程内从网页云游戏切回 ADB 时，需要同步回触屏 720p 的输入和界面图。
@@ -1696,6 +1706,11 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
             raise RunStopRequested()
         session = _AppSession(ServiceClient(port, token), bridge)
         check_service_hello(session.client.hello)
+        guarded = task == "CURRENCY_WARS_LOOP"
+        if guarded:
+            required = {"input_frame_guard", "input_frame_age_guard", "touch_release_receipt"}
+            if not required.issubset(session.client.hello.get("features", ())):
+                raise AdbError("unsupported", "设备服务无法核验新帧和触点释放，请重启手机助手的设备服务并确认版本一致")
         preview_port = session.client.hello.get("preview_port")
         if type(preview_port) is int and 0 < preview_port <= 65535:
             bridge.previewReady(preview_port)
@@ -1707,7 +1722,6 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
             handler.capture_error_screen = controller.capture_error_frame
         controller.attach_virtual_session(environment, session, on_event=session.record_event)
         display_id = controller.prepare_display()
-        guarded = task == "CURRENCY_WARS_LOOP" and "input_frame_age_guard" in session.client.hello.get("features", ())
         # 原生大厅和渠道登录弹窗可能静止到下一次触摸才出帧，沿用启动流程自己的识别和校验。
         defer_guard = cloud or values.get("adb_game_client") == "bilibili"
         if guarded:

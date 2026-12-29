@@ -457,3 +457,37 @@ def test_bundled_ncnn_models_match_android_task_sha256():
     for key, (filename, expected) in android_task._NCNN_MODELS.items():
         path = model_dir / filename
         android_task._verify_sha256(path, expected, f"NCNN 模型 {key}")
+
+
+def test_ncnn_only_reuses_exact_text_crops_with_current_order_and_geometry():
+    from dataclasses import dataclass
+    from module.ocr.ncnn_engine import _recognize_lines
+
+    @dataclass
+    class Output:
+        imgs: list
+        txts: tuple
+        scores: tuple
+        word_results: tuple
+
+    read = []
+    def recognize(crops):
+        read.append(len(crops))
+        return Output(crops, tuple(str(int(i.sum())) for i in crops), (0.91,) * len(crops), (None,) * len(crops))
+
+    one = np.ones((8, 10, 3), np.uint8)
+    two = one * 2
+    three = one * 3
+    cache = {}
+    _recognize_lines(recognize, [one, two, three], cache)
+    changed = one.copy()
+    changed[0, 0, 0] += 1
+    current = [two, changed, three]
+    result = _recognize_lines(recognize, current, cache)
+    assert result.txts == ("480", "241", "720")
+    assert result.imgs is current and result.scores == (0.91,) * 3
+    _recognize_lines(recognize, [one, two, three.reshape(10, 8, 3)], cache)
+    _recognize_lines(recognize, [two, one], cache)
+    assert read == [3, 1, 2, 1]
+    _recognize_lines(recognize, [one, np.zeros((200, 640, 3), np.uint8)], cache)
+    assert len(cache) == 1

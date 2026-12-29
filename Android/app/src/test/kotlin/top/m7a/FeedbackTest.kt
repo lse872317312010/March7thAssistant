@@ -143,11 +143,13 @@ class FeedbackTest {
         val config = TaskConfig(
             supports = listOf(Support("1001", "好友甲"), Support("1002")),
             currencyWarsTrailblazerName = "星穹玩家",
+            currencyWarsProfile = "本地导入策略",
         )
         val settings = config.feedbackSettings()
         assertTrue(settings.contains("1001") && settings.contains("1002"))
         assertFalse(settings.contains("好友甲"))
         assertFalse(settings.contains("星穹玩家"))
+        assertFalse(settings.contains("本地导入策略"))
         assertTrue(settings.contains("\"currencyWarsTrailblazerName\":\"***\""))
         assertFalse(settings.contains("好友甲"))
         assertEquals(listOf(Support("1001", "***"), Support("1002")), decodeTaskConfig(settings).supports)

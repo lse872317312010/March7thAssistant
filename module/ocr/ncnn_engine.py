@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -18,6 +21,45 @@ _PERF_CAPACITY_RATIO = 0.60
 _ALL_BIG_FREQ_RATIO = 0.80
 _ALL_BIG_MIN_FREQ_KHZ = 2_500_000
 _CLUSTER_MERGE_RATIO = 0.95
+
+
+_line_cache = ContextVar("ncnn_line_cache", default=None)
+
+
+@contextmanager
+def reuse_unchanged_lines(cache):
+    """限定在同一任务的整屏 OCR 内，不影响局部复核和其他模式。"""
+    token = _line_cache.set(cache)
+    try:
+        yield
+    finally:
+        _line_cache.reset(token)
+
+
+def _recognize_lines(recognize, images, cache):
+    """重新检测文字框，仅复用上一帧逐字节相同的行，不存坐标或模型张量。"""
+    keys, missing = [], []
+    for index, image in enumerate(images):
+        key = None
+        if image.dtype == np.uint8 and 0 < image.nbytes <= 65536:
+            key = image.shape, image.tobytes()
+        keys.append(key)
+        if key not in cache:
+            missing.append(index)
+    # 至少重新推理一行，拿到当前帧的输出对象；单行与字框模式由调用者直接走原逻辑。
+    if not missing:
+        missing.append(0)
+    output = recognize([images[i] for i in missing])
+    fresh = dict(zip(missing, zip(output.txts, output.scores), strict=True))
+    lines = [fresh[i] if i in fresh else cache[key] for i, key in enumerate(keys)]
+    cache.clear()
+    available = 2 * 1024 * 1024
+    for key, line in zip(keys, lines):
+        if key is not None and len(key[1]) <= available and len(cache) < 128:
+            cache[key] = line
+            available -= len(key[1])
+    texts, scores = zip(*lines)
+    return replace(output, imgs=images, txts=texts, scores=scores, word_results=(None,) * len(images))
 
 
 class NcnnRuntimeError(RuntimeError):
@@ -527,6 +569,12 @@ def build_ncnn_rapidocr(
             self.return_single_char_box = cfg.Global.return_single_char_box
             self.cfg = cfg
             self.num_threads = num_threads
+
+        def recognize_txt(self, img):
+            cache = _line_cache.get()
+            if cache is None or self.return_word_box or len(img) < 2 or self.text_rec.rec_batch_num != 1:
+                return super().recognize_txt(img)
+            return _recognize_lines(super().recognize_txt, img, cache)
 
         def warmup_and_verify(self) -> None:
             det_out = self.text_det.session(np.zeros((1, 3, 64, 64), dtype=np.float32))

@@ -121,6 +121,8 @@ enum class CurrencyWarsStrategy(val value: String) {
     DEFAULT("default"),
     S2_ANAXA_HIGH("s2_anaxa_high"),
     S2_ANAXA_A820("s2_anaxa_a820"),
+    S2_FIREFLY_HANYA("s2_firefly_hanya"),
+    S2_SERVAL_HANYA("s2_serval_hanya"),
 }
 
 /** 货币战争投资环境和策略选择优先级。 */
@@ -247,7 +249,7 @@ data class TaskConfig(
     val assetEmberSpecialPass: Boolean = false,
     val assetEmberRegularPass: Boolean = false,
     val assetEmberTracksOfDestiny: Boolean = false,
-    // ---- 货币战争（网页版 PC） ----
+    // ---- 货币战争 ----
     val currencyWarsEnable: Boolean = false,
     val currencyWarsType: CurrencyWarsType = CurrencyWarsType.OVERCLOCK,
     val currencyWarsTimeLimit: Int = DEFAULT_TIME_LIMIT_MINUTES,
@@ -259,6 +261,10 @@ data class TaskConfig(
     val currencyWarsStrategy: CurrencyWarsStrategy = CurrencyWarsStrategy.DEFAULT,
     val currencyWarsInvestment: CurrencyWarsInvestment = CurrencyWarsInvestment.STRATEGY,
     val currencyWarsTrailblazerName: String = "",
+    // 仅供手机触屏循环使用，切到网页版时保留但不应用。
+    val currencyWarsProfile: String = "",
+    val currencyWarsLossLimit: Int = 3,
+    val currencyWarsClaimWeekly: Boolean = true,
     // ---- 差分宇宙（网页版 PC） ----
     val weeklyDivergentEnable: Boolean = false,
     val weeklyDivergentType: DivergentType = DivergentType.CYCLE,
@@ -326,6 +332,8 @@ data class TaskConfig(
             activityGardenOfPlentyType in InstanceType.gardenOfPlentyChoices &&
             isValidChallengeTeam(memoryOneTeam) &&
             currencyWarsTimeLimit in 0..MAX_TIME_LIMIT_MINUTES &&
+            currencyWarsLossLimit in CURRENCY_WARS_LOSS_RANGE &&
+            currencyWarsProfile.toByteArray().size <= MAX_PROFILE_BYTES &&
             currencyWarsTrailblazerName.length <= MAX_TRAILBLAZER_NAME_LENGTH &&
             currencyWarsTrailblazerName.none { it.code < 32 } &&
             weeklyDivergentLevel in 1..MAX_DIVERGENT_LEVEL &&
@@ -385,6 +393,8 @@ data class TaskConfig(
         const val DEFAULT_TIME_LIMIT_MINUTES = 240
         const val MAX_TIME_LIMIT_MINUTES = 1440
         const val MAX_TRAILBLAZER_NAME_LENGTH = 24
+        val CURRENCY_WARS_LOSS_RANGE = 1..5
+        const val MAX_PROFILE_BYTES = 8192
         const val MAX_DIVERGENT_LEVEL = 6
         const val MAX_FORGOTTEN_HALL_LEVEL = 12
         const val MAX_PURE_FICTION_LEVEL = 4
@@ -573,8 +583,11 @@ fun TaskConfig.toSettings(catalog: Catalog): Map<String, Any> = linkedMapOf(
     "currencywars_unfinished_match" to currencyWarsUnfinished.value,
     "currencywars_bonus_enable" to currencyWarsBonusEnable,
     "currencywars_fast_mode" to currencyWarsFastMode,
-    "currencywars_inmatch_guide" to currencyWarsInmatchGuide,
+    "currencywars_inmatch_guide" to (runMode == RunMode.WEBVIEW_CLOUD && currencyWarsInmatchGuide),
     "currencywars_strategy" to currencyWarsStrategy.value,
+    "currencywars_profile" to activeCurrencyWarsProfile,
+    "currencywars_loss_limit" to if (runMode == RunMode.ADB) currencyWarsLossLimit else 3,
+    "currencywars_claim_weekly" to (runMode != RunMode.ADB || currencyWarsClaimWeekly),
     "currencywars_investment_priority" to currencyWarsInvestment.value,
     "currencywars_remembrance_trailblazer_name" to currencyWarsTrailblazerName,
     "weekly_divergent_enable" to weeklyDivergentEnable,
@@ -693,6 +706,9 @@ fun TaskConfig.encode(): String = Json.encode(
         "currencyWarsFastMode" to currencyWarsFastMode,
         "currencyWarsInmatchGuide" to currencyWarsInmatchGuide,
         "currencyWarsStrategy" to currencyWarsStrategy.name,
+        "currencyWarsProfile" to currencyWarsProfile,
+        "currencyWarsLossLimit" to currencyWarsLossLimit,
+        "currencyWarsClaimWeekly" to currencyWarsClaimWeekly,
         "currencyWarsInvestment" to currencyWarsInvestment.name,
         "currencyWarsTrailblazerName" to currencyWarsTrailblazerName,
         "weeklyDivergentEnable" to weeklyDivergentEnable,
@@ -904,6 +920,10 @@ internal fun decodeStoredConfig(text: String): TaskConfig? {
         currencyWarsInmatchGuide = flag("currencyWarsInmatchGuide", default.currencyWarsInmatchGuide),
         currencyWarsStrategy = CurrencyWarsStrategy.entries.firstOrNull { it.name == root["currencyWarsStrategy"] }
             ?: default.currencyWarsStrategy,
+        currencyWarsProfile = (root["currencyWarsProfile"] as? String)
+            ?.takeIf { it.toByteArray().size <= TaskConfig.MAX_PROFILE_BYTES }.orEmpty(),
+        currencyWarsLossLimit = number("currencyWarsLossLimit", TaskConfig.CURRENCY_WARS_LOSS_RANGE, default.currencyWarsLossLimit),
+        currencyWarsClaimWeekly = flag("currencyWarsClaimWeekly", default.currencyWarsClaimWeekly),
         currencyWarsInvestment = CurrencyWarsInvestment.entries.firstOrNull { it.name == root["currencyWarsInvestment"] }
             ?: default.currencyWarsInvestment,
         currencyWarsTrailblazerName = rawTrailblazer,

@@ -233,6 +233,7 @@ internal fun readFeedbackFrames(directory: File): List<FeedbackFrame> = readFeed
 internal fun TaskConfig.feedbackSettings(): String = copy(
     supports = supports.map { if (it.owner.isEmpty()) it else it.copy(owner = "***") },
     currencyWarsTrailblazerName = if (currencyWarsTrailblazerName.isEmpty()) "" else "***",
+    currencyWarsProfile = "", // 导入文件只在本机使用，反馈不包含其内容。
 ).encode()
 
 private const val MB = 1024L * 1024

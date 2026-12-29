@@ -1257,7 +1257,8 @@ public final class DeviceService implements Watchdog.Host {
                     sequencer.invalidateInputBefore(fields.optLong("first_frame_seq", frameSeq + 1));
                 } else if ("task_display_changed".equals(type) || "move_back_started".equals(type)
                         || "move_back_frame_timeout".equals(type) || "sdk_window_shown".equals(type)
-                        || "sdk_window_gone".equals(type) || "device_wake".equals(type) && fields.optBoolean("interactive_after")) {
+                        || "sdk_window_gone".equals(type) || "device_state".equals(type)
+                        || "device_wake".equals(type) && fields.optBoolean("interactive_after")) {
                     sequencer.invalidateInputBefore(frameSeq + 1);
                 }
                 Iterator<String> keys = fields.keys();
