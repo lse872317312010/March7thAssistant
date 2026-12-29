@@ -1,0 +1,44 @@
+name: Publish the signed Android r29 APK
+run-name: Publish the verified r29 APK to the existing Release
+on:
+  workflow_dispatch:
+  push:
+    branches: [release/r29-single-apk]
+permissions:
+  contents: write
+concurrency: publish-android-r29-single-apk
+jobs:
+  publish:
+    if: github.repository == 'lse872317312010/March7thAssistant' && github.ref == 'refs/heads/release/r29-single-apk'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      TAG: android-s2-oneclick-2026.12.29-r29-arm64
+      FILE: March7thAssistant-S2-OneClick-r29-arm64.apk
+      DIGEST: 4dff247e44a5c84bde1468bf98a269cf0f8048d7d92ccf86f353ac090a0e9d6c
+      SOURCE: 2d42f61139fe348e9f6112bf72a84521cc1708ed
+    steps:
+      - name: Read the existing signed build and verify its SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --retry 3 -fsSL "https://codeload.github.com/$GITHUB_REPOSITORY/zip/$SOURCE" -o original.zip
+          unzip -jq original.zip '*/r29.7z.00?'
+          7z x -so r29.7z.001 "$FILE" > "$FILE"
+          echo "$DIGEST  $FILE" | sha256sum -c -
+      - name: Upload one APK without overwriting any existing asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.id')" = 501664016
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$FILE"; then
+            gh release upload "$TAG" "$FILE" -R "$GITHUB_REPOSITORY"
+          fi
+      - name: Prove the public download matches the signed build
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --retry 5 --retry-all-errors -fLsS "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$FILE" -o public.apk
+          echo "$DIGEST  public.apk" | sha256sum -c -
