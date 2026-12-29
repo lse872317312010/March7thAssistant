@@ -1,0 +1,40 @@
+name: Publish verified Android r30 APK
+on:
+  push:
+    branches: [release/r30-single-apk]
+permissions:
+  contents: write
+concurrency: publish-android-r30
+jobs:
+  publish:
+    if: github.repository == 'lse872317312010/March7thAssistant' && github.ref == 'refs/heads/release/r30-single-apk'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      TAG: android-s2-oneclick-2026.12.29-r30-arm64
+      FILE: March7thAssistant-S2-OneClick-r30-arm64.apk
+      SOURCE: 625225928ffdadf91b6fb3aa25e4b69d8c1fca7a
+      RELEASE: 501722789
+      SHA256: 5d76292c1e4af29eed4d2cc6fd1daa4a70c2adcc122b35a8fcd57568f1fc77f9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Restore the signed package and verify its exact bytes
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/android-s2-oneclick-2026.12.29-r29-arm64/March7thAssistant-S2-OneClick-r29-arm64.apk" -o previous.apk
+          echo "4dff247e44a5c84bde1468bf98a269cf0f8048d7d92ccf86f353ac090a0e9d6c  previous.apk" | sha256sum -c -
+          zstd -d --long=27 --patch-from=previous.apk update.zst -o "$FILE"
+          echo "$SHA256  $FILE" | sha256sum -c -
+      - name: Upload exactly one APK to the matching draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE" > draft.json
+          jq -e '.draft and .tag_name == env.TAG and (.assets | length == 0)' draft.json
+          curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary "@$FILE" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE/assets?name=$FILE" > result.json
+          jq -e '.name == env.FILE and .state == "uploaded" and .digest == ("sha256:" + env.SHA256)' result.json
